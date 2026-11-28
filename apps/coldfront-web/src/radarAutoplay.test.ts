@@ -1,16 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { radarAutoplays } from "./radarAutoplay";
+import { initialRadarPlaying, playingAfterMotionChange } from "./radarAutoplay";
 
-describe("radarAutoplays", () => {
-  it("starts paused when the reader asked for reduced motion", () => {
-    expect(radarAutoplays({ matches: true })).toBe(false);
+describe("radar autoplay", () => {
+  it("starts paused when reduced motion matches", () => {
+    expect(initialRadarPlaying()).toBe(false);
+    expect(playingAfterMotionChange(true, { matches: true })).toBe(false);
   });
 
-  it("keeps autoplay when motion is allowed", () => {
-    expect(radarAutoplays({ matches: false })).toBe(true);
+  it("starts paused when matchMedia is unavailable", () => {
+    expect(initialRadarPlaying()).toBe(false);
+    expect(playingAfterMotionChange(true, null)).toBe(true);
   });
 
-  it("keeps autoplay where matchMedia is unavailable", () => {
-    expect(radarAutoplays(null)).toBe(true);
+  it("motion change pauses and never auto-starts", () => {
+    expect(playingAfterMotionChange(false, { matches: true })).toBe(false);
+    expect(playingAfterMotionChange(false, { matches: false })).toBe(false);
+  });
+
+  it("keeps explicit play when motion is allowed", () => {
+    expect(playingAfterMotionChange(true, { matches: false })).toBe(true);
   });
 });

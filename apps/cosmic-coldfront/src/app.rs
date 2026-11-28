@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cosmic::iced::keyboard::{self, Modifiers};
 use cosmic::iced::mouse::Button as MouseButton;
@@ -30,6 +30,8 @@ use crate::fl;
 use crate::mapload::{
     self, BasemapKind, LoadedFrame, MAP_VIEW_HEIGHT, MAP_VIEW_WIDTH, TileCache, WeatherBundle,
 };
+use crate::motion_settings;
+use crate::radar_autoplay::{initial_radar_playing, playing_after_motion_change};
 use crate::view;
 
 pub const APP_ID: &str = "io.github.drmaas.CosmicColdfront";
@@ -43,13 +45,8 @@ const WEATHER_REFRESH: Duration = Duration::from_secs(30 * 60);
 /// Debounce before fetching newly visible edge tiles. Short so pan feels like
 /// the web canvas (tiles stream in while the camera moves).
 const MAP_SETTLE: Duration = Duration::from_millis(50);
-/// Longest gap between paints while the camera moves. Pointer motion slides the
-/// last frame between these, so compose runs at most once per display frame.
-const GESTURE_FRAME: Duration = Duration::from_millis(16);
-/// Most pixels a gesture frame may compose. Larger views render smaller and the
-/// canvas scales them up until settle, so a fullscreen pan paints inside a
-/// frame instead of blocking the event loop on a resample.
-const GESTURE_PIXEL_BUDGET: f64 = 500_000.0;
+/// Poll host animation settings while the Radar tab is open (portal subscription).
+const SETTINGS_POLL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PopupTab {
@@ -117,10 +114,8 @@ pub struct AppModel {
     settled_height: u32,
     pixel_ratio: f64,
     gesturing: bool,
-    /// When a gesture last painted the map from cache.
-    gesture_paint_at: Option<Instant>,
-    /// A coalesced gesture paint is waiting out the frame budget.
-    gesture_paint_scheduled: bool,
+    animations_enabled: Option<bool>,
+    settings_watch_active: bool,
     /// Show the on-map pan/zoom hint until the first map gesture.
     gesture_hint: bool,
     pending_offsets: Vec<u32>,
@@ -214,12 +209,12 @@ pub enum Message {
     MapMove(Point),
     MapScroll(ScrollDelta),
     MapSettle(u64),
-    /// Deferred gesture paint, scheduled by [`AppModel::paint_gesture`].
-    GestureCompose,
     PrefetchDone {
         generation: u64,
         cache: Box<TileCache>,
     },
+    SettingsAnimations(Option<bool>),
+    PollSettingsAnimations,
     ScaleFactor(f64),
     Modifiers(Modifiers),
     WeatherReady(Box<WeatherLoaded>),
@@ -316,7 +311,7 @@ impl cosmic::Application for AppModel {
             radar_tiles: 0,
             shown_offset: 0,
             deferred_shown_offset: None,
-            playing: true,
+            playing: initial_radar_playing(),
             radar_speed: RadarSpeed::X1,
             radar_lookback: RadarLookback::Hours1,
             radar_frames: applet_radar_frames_lookback(RadarLookback::Hours1),
@@ -330,8 +325,8 @@ impl cosmic::Application for AppModel {
             settled_height: MAP_VIEW_HEIGHT,
             pixel_ratio: 1.0,
             gesturing: false,
-            gesture_paint_at: None,
-            gesture_paint_scheduled: false,
+            animations_enabled: None,
+            settings_watch_active: false,
             gesture_hint: true,
             pending_offsets: Vec::new(),
             frames_ready: Vec::new(),
@@ -398,6 +393,11 @@ impl cosmic::Application for AppModel {
         } else if self.config.has_weather_location() {
             subscriptions
                 .push(cosmic::iced::time::every(WEATHER_REFRESH).map(|_| Message::RefreshWeather));
+        }
+        if self.settings_watch_active && self.active_tab == PopupTab::Radar {
+            subscriptions.push(
+                cosmic::iced::time::every(SETTINGS_POLL).map(|_| Message::PollSettingsAnimations),
+            );
         }
         if self.popup.is_some()
             && self.active_tab == PopupTab::Radar
@@ -714,12 +714,19 @@ impl cosmic::Application for AppModel {
                     return self.refresh_visible_map();
                 }
             }
-            Message::GestureCompose => {
-                self.gesture_paint_scheduled = false;
-                if self.gesturing {
-                    self.gesture_paint_at = Some(Instant::now());
-                    self.paint_gesture_frame();
+            Message::SettingsAnimations(enabled) => {
+                if self.animations_enabled != enabled {
+                    self.animations_enabled = enabled;
+                    self.playing = playing_after_motion_change(self.playing, enabled);
                 }
+            }
+            Message::PollSettingsAnimations => {
+                if self.active_tab != PopupTab::Radar {
+                    return Task::none();
+                }
+                return cosmic::task::future(async move {
+                    Message::SettingsAnimations(motion_settings::read_animations_enabled().await)
+                });
             }
             Message::PrefetchDone { generation, cache } => {
                 if prefetch_absorb_allowed(generation, self.map_generation) {
@@ -932,6 +939,10 @@ impl AppModel {
         }
         if tab == PopupTab::Radar {
             self.radar_opened = true;
+            self.settings_watch_active = true;
+            tasks.push(cosmic::task::future(async move {
+                Message::SettingsAnimations(motion_settings::read_animations_enabled().await)
+            }));
             if self.place.is_some() && (self.map_handle.is_none() || self.frames_ready.is_empty()) {
                 tasks.push(self.reload_map(true));
             }
@@ -1415,38 +1426,21 @@ impl AppModel {
             return false;
         };
         let (view_width, view_height) = self.map_size();
-        // Gesture paints render below display resolution: a fullscreen frame at
-        // the display pixel ratio costs more than a frame budget to resample, so
-        // the canvas scales the gesture frame up until settle repaints sharp.
-        let render_scale = if self.gesturing {
-            gesture_render_scale(view_width, view_height)
-        } else {
-            1.0
-        };
-        let render_width = ((f64::from(view_width) * render_scale).round() as u32).max(1);
-        let render_height = ((f64::from(view_height) * render_scale).round() as u32).max(1);
         let (viewport, frac_scale) = mapload::viewport_for(
             place.latitude,
             place.longitude,
             self.zoom,
-            self.pan_x * render_scale,
-            self.pan_y * render_scale,
-            render_width,
-            render_height,
+            self.pan_x,
+            self.pan_y,
+            view_width,
+            view_height,
         );
         let kind = basemap_kind(&self.config);
-        // One device pixel per logical pixel while moving: on HiDPI that is a
-        // quarter of the resample and upload of the settled frame.
-        let pixel_ratio = if self.gesturing {
-            1.0
-        } else {
-            self.pixel_ratio
-        };
         let present = mapload::PresentScale {
             frac_scale,
-            view_width: render_width,
-            view_height: render_height,
-            pixel_ratio,
+            view_width,
+            view_height,
+            pixel_ratio: self.pixel_ratio,
         };
         if self.radar_mode == RadarMode::Relief {
             let Ok((ground, radar, radar_tiles)) = mapload::compose_relief_layers(
@@ -1739,48 +1733,15 @@ impl AppModel {
         }
     }
 
-    /// Repaint the live gesture camera from cache, coalesced to one paint per
-    /// [`GESTURE_FRAME`].
-    ///
-    /// Pointer motion arrives far faster than a fullscreen compose can run, so a
-    /// paint per event backs up the event loop and the map falls behind the
-    /// pointer. Between paints `board_transform` slides the last frame, which
-    /// keeps the motion immediate; the scheduled paint then catches up.
+    /// Mark the camera live. [`RadarStage`] applies `board_transform` until settle
+    /// repaints tiles once at the display pixel ratio.
     fn paint_gesture(&mut self) -> Task<cosmic::Action<Message>> {
         self.gesturing = true;
         self.gesture_hint = false;
-        let settle = self.schedule_settle();
-        if self.gesture_paint_scheduled {
-            return settle;
-        }
-        let now = Instant::now();
-        if gesture_paint_due(self.gesture_paint_at, now) {
-            self.gesture_paint_at = Some(now);
-            self.paint_gesture_frame();
-            return settle;
-        }
-        self.gesture_paint_scheduled = true;
-        let wait = self
-            .gesture_paint_at
-            .map(|last| GESTURE_FRAME.saturating_sub(now.duration_since(last)))
-            .unwrap_or_default();
-        Task::batch([
-            settle,
-            cosmic::task::future(async move {
-                tokio::time::sleep(wait).await;
-                Message::GestureCompose
-            }),
-        ])
-    }
-
-    /// Paint one gesture frame: relief orbit re-renders the heightfield, every
-    /// other gesture recomposes the viewport.
-    fn paint_gesture_frame(&mut self) {
         if matches!(self.drag, Some(DragState::Orbit { .. })) {
             self.paint_relief_from_cache();
-        } else {
-            let _ = self.recompose_current();
         }
+        self.schedule_settle()
     }
 
     fn schedule_settle(&mut self) -> Task<cosmic::Action<Message>> {
@@ -2084,14 +2045,8 @@ impl AppModel {
         self.drag.is_some()
     }
 
-    /// True while a gesture frame is painted below display resolution, so the
-    /// canvas should smooth it while scaling back up.
     pub(crate) fn gesture_low_res(&self) -> bool {
-        if !self.gesturing {
-            return false;
-        }
-        let (view_width, view_height) = self.map_size();
-        self.pixel_ratio > 1.0 || gesture_render_scale(view_width, view_height) < 1.0
+        false
     }
 
     /// Show the pan/zoom hint until the first map gesture paints a frame.
@@ -2256,20 +2211,6 @@ pub(crate) fn playback_advance_during_gesture(
 
 /// True when a gesture may paint now: immediately when nothing has painted yet,
 /// otherwise once [`GESTURE_FRAME`] has passed since the last paint.
-pub(crate) fn gesture_paint_due(last: Option<Instant>, now: Instant) -> bool {
-    last.is_none_or(|last| now.duration_since(last) >= GESTURE_FRAME)
-}
-
-/// Linear scale for a gesture frame: 1.0 when the view already fits
-/// [`GESTURE_PIXEL_BUDGET`], otherwise the factor that fits it.
-pub(crate) fn gesture_render_scale(view_width: u32, view_height: u32) -> f64 {
-    let pixels = f64::from(view_width.max(1)) * f64::from(view_height.max(1));
-    if pixels <= GESTURE_PIXEL_BUDGET {
-        return 1.0;
-    }
-    (GESTURE_PIXEL_BUDGET / pixels).sqrt().clamp(0.5, 1.0)
-}
-
 /// Next loop step over the full lookback list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaybackStep {
@@ -2307,12 +2248,13 @@ pub(crate) fn next_playback_step(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use coldfront_core::{RadarSpeed, applet_radar_interval_ms};
 
     use super::{
-        GESTURE_FRAME, GESTURE_PIXEL_BUDGET, PlaybackStep, format_panel_temperature,
-        gesture_paint_due, gesture_render_scale, merge_lookback_offsets, next_playback_step,
-        playback_advance_during_gesture, prefetch_absorb_allowed,
+        MAP_SETTLE, PlaybackStep, format_panel_temperature, merge_lookback_offsets,
+        next_playback_step, playback_advance_during_gesture, prefetch_absorb_allowed,
     };
 
     #[test]
@@ -2323,21 +2265,8 @@ mod tests {
     }
 
     #[test]
-    fn gesture_paint_waits_for_the_frame_budget() {
-        let now = std::time::Instant::now();
-        assert!(gesture_paint_due(None, now));
-        assert!(!gesture_paint_due(Some(now), now + GESTURE_FRAME / 2));
-        assert!(gesture_paint_due(Some(now), now + GESTURE_FRAME));
-    }
-
-    #[test]
-    fn gesture_frames_stay_inside_the_pixel_budget() {
-        assert!((gesture_render_scale(416, 220) - 1.0).abs() < 1e-9);
-        let fullscreen = gesture_render_scale(1872, 880);
-        assert!(fullscreen < 1.0);
-        let painted = f64::from(1872) * f64::from(880) * fullscreen * fullscreen;
-        assert!((painted - GESTURE_PIXEL_BUDGET).abs() < 1.0);
-        assert!((gesture_render_scale(8000, 4000) - 0.5).abs() < 1e-9);
+    fn gesture_pan_waits_for_settle_before_recompose() {
+        assert_eq!(MAP_SETTLE, Duration::from_millis(50));
     }
 
     #[test]

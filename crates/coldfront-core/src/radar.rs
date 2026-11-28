@@ -903,13 +903,8 @@ pub fn compose_viewport_radar_layer_decoded(
     radar: &[Option<&RgbaImage>],
 ) -> Result<Raster, Error> {
     let empty: Vec<Option<&RgbaImage>> = vec![None; radar.len().max(1)];
-    let output = compose_viewport_layers_decoded(
-        viewport,
-        &empty,
-        radar,
-        Rgba([0, 0, 0, 0]),
-        false,
-    )?;
+    let output =
+        compose_viewport_layers_decoded(viewport, &empty, radar, Rgba([0, 0, 0, 0]), false)?;
     Ok(Raster {
         width: output.width(),
         height: output.height(),

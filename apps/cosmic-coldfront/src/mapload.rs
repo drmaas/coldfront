@@ -10,13 +10,14 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use image::RgbaImage;
 use coldfront_core::{
     Alert, Error, Forecast, HttpClient, MapCamera, MapViewport, Place, RadarFrame, Raster,
-    compose_viewport_decoded, compose_viewport_ground_decoded, compose_viewport_radar_layer_decoded,
-    decode_tile_bytes, denoise_radar_png, has_resolved_coordinates, iem_tile_url, is_us_zip,
-    map_viewport, maptiler_tile_url, osm_tile_url, radar_frame_at, scale_raster, tile_camera,
+    compose_viewport_decoded, compose_viewport_ground_decoded,
+    compose_viewport_radar_layer_decoded, decode_tile_bytes, denoise_radar_png,
+    has_resolved_coordinates, iem_tile_url, is_us_zip, map_viewport, maptiler_tile_url,
+    osm_tile_url, radar_frame_at, scale_raster, tile_camera,
 };
+use image::RgbaImage;
 
 /// Compact Radar tab image. Near full popup content width so the on-map timeline
 /// (lookback · slider · Now · Play · speed) fits beside the zoom plate.

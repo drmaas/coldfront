@@ -58,30 +58,33 @@ fn motion_portal_subscription() -> Subscription<Message> {
 
     struct MotionPortal;
     Subscription::run_with(std::any::TypeId::of::<MotionPortal>(), |_| {
-        stream::channel(4, |mut output: futures::channel::mpsc::Sender<Message>| async move {
-            let initial = crate::motion::read_animations_enabled().await;
-            let _ = output.send(Message::AnimationsPref(initial)).await;
-            let Ok(settings) = Settings::new().await else {
-                std::future::pending::<()>().await;
-                return;
-            };
-            let Ok(mut changes) = settings
-                .receive_setting_changed_with_args::<bool>(
-                    "org.gnome.desktop.interface",
-                    "enable-animations",
-                )
-                .await
-            else {
-                std::future::pending::<()>().await;
-                return;
-            };
-            while let Some(item) = changes.next().await {
-                if let Ok(enabled) = item {
-                    let _ = output.send(Message::AnimationsChanged(enabled)).await;
+        stream::channel(
+            4,
+            |mut output: futures::channel::mpsc::Sender<Message>| async move {
+                let initial = crate::motion::read_animations_enabled().await;
+                let _ = output.send(Message::AnimationsPref(initial)).await;
+                let Ok(settings) = Settings::new().await else {
+                    std::future::pending::<()>().await;
+                    return;
+                };
+                let Ok(mut changes) = settings
+                    .receive_setting_changed_with_args::<bool>(
+                        "org.gnome.desktop.interface",
+                        "enable-animations",
+                    )
+                    .await
+                else {
+                    std::future::pending::<()>().await;
+                    return;
+                };
+                while let Some(item) = changes.next().await {
+                    if let Ok(enabled) = item {
+                        let _ = output.send(Message::AnimationsChanged(enabled)).await;
+                    }
                 }
-            }
-            std::future::pending::<()>().await;
-        })
+                std::future::pending::<()>().await;
+            },
+        )
     })
 }
 
@@ -765,8 +768,7 @@ impl cosmic::Application for AppModel {
             }
             Message::AnimationsPref(enabled) => {
                 if let Some(animations_enabled) = enabled {
-                    self.playing =
-                        playing_after_motion_change(self.playing, animations_enabled);
+                    self.playing = playing_after_motion_change(self.playing, animations_enabled);
                 }
             }
             Message::AnimationsChanged(animations_enabled) => {
@@ -1898,8 +1900,7 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: shown_offset,
             };
-            mapload::prefetch_around(&client, &cache, &kind, &request, &frames, next_offset)
-                .await;
+            mapload::prefetch_around(&client, &cache, &kind, &request, &frames, next_offset).await;
             Message::PrefetchDone {
                 generation,
                 cache: Box::new(cache),
@@ -2064,10 +2065,9 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: shown_offset,
             };
-            let _ = mapload::ensure_map_frames(
-                &client, &cache, &kind, &request, &attempted, &frames,
-            )
-            .await;
+            let _ =
+                mapload::ensure_map_frames(&client, &cache, &kind, &request, &attempted, &frames)
+                    .await;
             let (viewport, frac_scale) = mapload::viewport_for(
                 place.latitude,
                 place.longitude,
@@ -2383,7 +2383,7 @@ mod tests {
 
     use super::{
         DragState, GESTURE_FRAME, GESTURE_PIXEL_BUDGET, PlaybackStep, format_panel_temperature,
-        gesture_pan_zoom_uses_affine_only, gesture_paint_due, gesture_render_scale,
+        gesture_paint_due, gesture_pan_zoom_uses_affine_only, gesture_render_scale,
         initial_radar_playing, merge_lookback_offsets, next_playback_step,
         playback_advance_during_gesture, playing_after_motion_change, prefetch_absorb_allowed,
     };
@@ -2411,11 +2411,13 @@ mod tests {
             pan_x: 0.0,
             pan_y: 0.0,
         })));
-        assert!(!gesture_pan_zoom_uses_affine_only(&Some(DragState::Orbit {
-            start: Point::ORIGIN,
-            yaw: 0.0,
-            pitch: 0.0,
-        })));
+        assert!(!gesture_pan_zoom_uses_affine_only(&Some(
+            DragState::Orbit {
+                start: Point::ORIGIN,
+                yaw: 0.0,
+                pitch: 0.0,
+            }
+        )));
     }
 
     #[test]

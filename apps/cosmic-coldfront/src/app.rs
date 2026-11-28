@@ -51,6 +51,40 @@ const GESTURE_FRAME: Duration = Duration::from_millis(16);
 /// frame instead of blocking the event loop on a resample.
 const GESTURE_PIXEL_BUDGET: f64 = 500_000.0;
 
+fn motion_portal_subscription() -> Subscription<Message> {
+    use ashpd::desktop::settings::Settings;
+    use futures::{SinkExt, StreamExt};
+    use iced_futures::stream;
+
+    struct MotionPortal;
+    Subscription::run_with(std::any::TypeId::of::<MotionPortal>(), |_| {
+        stream::channel(4, |mut output: futures::channel::mpsc::Sender<Message>| async move {
+            let initial = crate::motion::read_animations_enabled().await;
+            let _ = output.send(Message::AnimationsPref(initial)).await;
+            let Ok(settings) = Settings::new().await else {
+                std::future::pending::<()>().await;
+                return;
+            };
+            let Ok(mut changes) = settings
+                .receive_setting_changed_with_args::<bool>(
+                    "org.gnome.desktop.interface",
+                    "enable-animations",
+                )
+                .await
+            else {
+                std::future::pending::<()>().await;
+                return;
+            };
+            while let Some(item) = changes.next().await {
+                if let Ok(enabled) = item {
+                    let _ = output.send(Message::AnimationsChanged(enabled)).await;
+                }
+            }
+            std::future::pending::<()>().await;
+        })
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PopupTab {
     #[default]
@@ -140,10 +174,12 @@ pub struct AppModel {
     relief_field: Option<EchoField>,
     pub(crate) relief_empty: bool,
     startup_fetch_done: bool,
+    /// GNOME reduced-motion portal: armed after the Radar tab opens once.
+    motion_portal_armed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum DragState {
+pub(crate) enum DragState {
     Pan {
         start: Point,
         pan_x: f64,
@@ -216,6 +252,8 @@ pub enum Message {
     MapSettle(u64),
     /// Deferred gesture paint, scheduled by [`AppModel::paint_gesture`].
     GestureCompose,
+    AnimationsPref(Option<bool>),
+    AnimationsChanged(bool),
     PrefetchDone {
         generation: u64,
         cache: Box<TileCache>,
@@ -316,7 +354,7 @@ impl cosmic::Application for AppModel {
             radar_tiles: 0,
             shown_offset: 0,
             deferred_shown_offset: None,
-            playing: true,
+            playing: initial_radar_playing(),
             radar_speed: RadarSpeed::X1,
             radar_lookback: RadarLookback::Hours1,
             radar_frames: applet_radar_frames_lookback(RadarLookback::Hours1),
@@ -350,6 +388,7 @@ impl cosmic::Application for AppModel {
             relief_field: None,
             relief_empty: false,
             startup_fetch_done: false,
+            motion_portal_armed: false,
         };
         (app, Task::none())
     }
@@ -398,6 +437,9 @@ impl cosmic::Application for AppModel {
         } else if self.config.has_weather_location() {
             subscriptions
                 .push(cosmic::iced::time::every(WEATHER_REFRESH).map(|_| Message::RefreshWeather));
+        }
+        if self.motion_portal_armed && self.popup.is_some() {
+            subscriptions.push(motion_portal_subscription());
         }
         if self.popup.is_some()
             && self.active_tab == PopupTab::Radar
@@ -721,6 +763,15 @@ impl cosmic::Application for AppModel {
                     self.paint_gesture_frame();
                 }
             }
+            Message::AnimationsPref(enabled) => {
+                if let Some(animations_enabled) = enabled {
+                    self.playing =
+                        playing_after_motion_change(self.playing, animations_enabled);
+                }
+            }
+            Message::AnimationsChanged(animations_enabled) => {
+                self.playing = playing_after_motion_change(self.playing, animations_enabled);
+            }
             Message::PrefetchDone { generation, cache } => {
                 if prefetch_absorb_allowed(generation, self.map_generation) {
                     self.tile_cache.absorb(&cache);
@@ -932,6 +983,9 @@ impl AppModel {
         }
         if tab == PopupTab::Radar {
             self.radar_opened = true;
+            if !self.motion_portal_armed {
+                self.motion_portal_armed = true;
+            }
             if self.place.is_some() && (self.map_handle.is_none() || self.frames_ready.is_empty()) {
                 tasks.push(self.reload_map(true));
             }
@@ -1190,7 +1244,7 @@ impl AppModel {
         let pixel_ratio = self.pixel_ratio;
         let shown_offset = self.shown_offset;
         let frames = self.radar_frames.clone();
-        let mut cache = self.tile_cache.clone();
+        let cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let client = match HttpClient::new() {
                 Ok(client) => client,
@@ -1221,7 +1275,7 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: first_offset,
             };
-            match mapload::ensure_map_frame(&client, &mut cache, &kind, &request, &frames).await {
+            match mapload::ensure_map_frame(&client, &cache, &kind, &request, &frames).await {
                 Ok(frame) => {
                     let mut pending: Vec<u32> = frames
                         .iter()
@@ -1269,7 +1323,7 @@ impl AppModel {
         let (view_width, view_height) = self.map_size();
         let pixel_ratio = self.pixel_ratio;
         let frames = self.radar_frames.clone();
-        let mut cache = self.tile_cache.clone();
+        let cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let client = match HttpClient::new() {
                 Ok(client) => client,
@@ -1291,7 +1345,7 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: offset,
             };
-            match mapload::ensure_map_frame(&client, &mut cache, &kind, &request, &frames).await {
+            match mapload::ensure_map_frame(&client, &cache, &kind, &request, &frames).await {
                 Ok(frame) => Message::OlderFrame {
                     generation,
                     zoom,
@@ -1558,7 +1612,7 @@ impl AppModel {
             .map(|frame| frame.offset_minutes)
             .filter(|offset| !self.frames_ready.contains(offset) && *offset != shown_offset)
             .collect();
-        let mut cache = self.tile_cache.clone();
+        let cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let client = match HttpClient::new() {
                 Ok(client) => client,
@@ -1582,7 +1636,7 @@ impl AppModel {
             };
             match mapload::ensure_map_frames(
                 &client,
-                &mut cache,
+                &cache,
                 &kind,
                 &request,
                 &extra_offsets,
@@ -1774,11 +1828,12 @@ impl AppModel {
     }
 
     /// Paint one gesture frame: relief orbit re-renders the heightfield, every
-    /// other gesture recomposes the viewport.
+    /// Relief orbit re-renders; pan and zoom slide the last frame via
+    /// `board_transform` until settle.
     fn paint_gesture_frame(&mut self) {
         if matches!(self.drag, Some(DragState::Orbit { .. })) {
             self.paint_relief_from_cache();
-        } else {
+        } else if !gesture_pan_zoom_uses_affine_only(&self.drag) {
             let _ = self.recompose_current();
         }
     }
@@ -1824,7 +1879,7 @@ impl AppModel {
         };
         let generation = self.map_generation;
         let frames = self.radar_frames.clone();
-        let mut cache = self.tile_cache.clone();
+        let cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let Ok(client) = HttpClient::new() else {
                 return Message::PrefetchDone {
@@ -1843,7 +1898,7 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: shown_offset,
             };
-            mapload::prefetch_around(&client, &mut cache, &kind, &request, &frames, next_offset)
+            mapload::prefetch_around(&client, &cache, &kind, &request, &frames, next_offset)
                 .await;
             Message::PrefetchDone {
                 generation,
@@ -1988,7 +2043,7 @@ impl AppModel {
         let shown_offset = self.shown_offset;
         let frames = self.radar_frames.clone();
         let attempted = self.pending_offsets.clone();
-        let mut cache = self.tile_cache.clone();
+        let cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let Ok(client) = HttpClient::new() else {
                 return Message::LookbackBatch {
@@ -2010,7 +2065,7 @@ impl AppModel {
                 offset_minutes: shown_offset,
             };
             let _ = mapload::ensure_map_frames(
-                &client, &mut cache, &kind, &request, &attempted, &frames,
+                &client, &cache, &kind, &request, &attempted, &frames,
             )
             .await;
             let (viewport, frac_scale) = mapload::viewport_for(
@@ -2242,6 +2297,17 @@ pub(crate) fn prefetch_absorb_allowed(task_generation: u64, current_generation: 
     task_generation == current_generation
 }
 
+pub(crate) fn initial_radar_playing() -> bool {
+    false
+}
+
+pub(crate) fn playing_after_motion_change(playing: bool, animations_enabled: bool) -> bool {
+    if !animations_enabled {
+        return false;
+    }
+    playing
+}
+
 pub(crate) fn playback_advance_during_gesture(
     gesturing: bool,
     shown_offset: u32,
@@ -2252,6 +2318,10 @@ pub(crate) fn playback_advance_during_gesture(
     } else {
         (next_offset, None)
     }
+}
+
+pub(crate) fn gesture_pan_zoom_uses_affine_only(drag: &Option<DragState>) -> bool {
+    !matches!(drag, Some(DragState::Orbit { .. }))
 }
 
 /// True when a gesture may paint now: immediately when nothing has painted yet,
@@ -2309,10 +2379,13 @@ pub(crate) fn next_playback_step(
 mod tests {
     use coldfront_core::{RadarSpeed, applet_radar_interval_ms};
 
+    use cosmic::iced::Point;
+
     use super::{
-        GESTURE_FRAME, GESTURE_PIXEL_BUDGET, PlaybackStep, format_panel_temperature,
-        gesture_paint_due, gesture_render_scale, merge_lookback_offsets, next_playback_step,
-        playback_advance_during_gesture, prefetch_absorb_allowed,
+        DragState, GESTURE_FRAME, GESTURE_PIXEL_BUDGET, PlaybackStep, format_panel_temperature,
+        gesture_pan_zoom_uses_affine_only, gesture_paint_due, gesture_render_scale,
+        initial_radar_playing, merge_lookback_offsets, next_playback_step,
+        playback_advance_during_gesture, playing_after_motion_change, prefetch_absorb_allowed,
     };
 
     #[test]
@@ -2328,6 +2401,29 @@ mod tests {
         assert!(gesture_paint_due(None, now));
         assert!(!gesture_paint_due(Some(now), now + GESTURE_FRAME / 2));
         assert!(gesture_paint_due(Some(now), now + GESTURE_FRAME));
+    }
+
+    #[test]
+    fn pan_and_zoom_gestures_skip_compose() {
+        assert!(gesture_pan_zoom_uses_affine_only(&None));
+        assert!(gesture_pan_zoom_uses_affine_only(&Some(DragState::Pan {
+            start: Point::ORIGIN,
+            pan_x: 0.0,
+            pan_y: 0.0,
+        })));
+        assert!(!gesture_pan_zoom_uses_affine_only(&Some(DragState::Orbit {
+            start: Point::ORIGIN,
+            yaw: 0.0,
+            pitch: 0.0,
+        })));
+    }
+
+    #[test]
+    fn radar_starts_paused_and_motion_pauses_only() {
+        assert!(!initial_radar_playing());
+        assert!(!playing_after_motion_change(false, true));
+        assert!(!playing_after_motion_change(true, false));
+        assert!(playing_after_motion_change(true, true));
     }
 
     #[test]

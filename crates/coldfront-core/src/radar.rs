@@ -773,45 +773,37 @@ fn blit_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<Vec<u8>>
             let Some(bytes) = tiles.get(index).and_then(Option::as_ref) else {
                 continue;
             };
-            let Some(tile) = decode_tile(bytes) else {
+            let Some(tile) = decode_tile_bytes(bytes) else {
                 continue;
             };
-            imageops::overlay(
-                image,
-                &tile,
-                i64::from(col * TILE_SIZE),
-                i64::from(row * TILE_SIZE),
-            );
+            blit_rgba_tile(image, &tile, col, row);
         }
     }
 }
 
-fn decode_tile(bytes: &[u8]) -> Option<RgbaImage> {
-    use std::collections::HashMap;
-    use std::hash::{Hash, Hasher};
-    use std::sync::Mutex;
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let key = hasher.finish();
-
-    static CACHE: Mutex<Option<HashMap<u64, RgbaImage>>> = Mutex::new(None);
-    if let Ok(mut guard) = CACHE.lock() {
-        let cache = guard.get_or_insert_with(HashMap::new);
-        if let Some(image) = cache.get(&key) {
-            return Some(image.clone());
-        }
-        let image = decode_tile_uncached(bytes)?;
-        if cache.len() > 96 {
-            cache.clear();
-        }
-        cache.insert(key, image.clone());
-        return Some(image);
-    }
-    decode_tile_uncached(bytes)
+fn blit_rgba_tile(image: &mut RgbaImage, tile: &RgbaImage, col: u32, row: u32) {
+    imageops::overlay(
+        image,
+        tile,
+        i64::from(col * TILE_SIZE),
+        i64::from(row * TILE_SIZE),
+    );
 }
 
-fn decode_tile_uncached(bytes: &[u8]) -> Option<RgbaImage> {
+fn blit_decoded_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<&RgbaImage>]) {
+    for row in 0..grid.span_y {
+        for col in 0..grid.span_x {
+            let index = (row * grid.span_x + col) as usize;
+            let Some(tile) = tiles.get(index).and_then(Option::as_ref) else {
+                continue;
+            };
+            blit_rgba_tile(image, tile, col, row);
+        }
+    }
+}
+
+/// Decode a PNG (or other image) tile to 256×256 RGBA for compositing.
+pub fn decode_tile_bytes(bytes: &[u8]) -> Option<RgbaImage> {
     let image = image::load_from_memory(bytes).ok()?.to_rgba8();
     if image.width() == TILE_SIZE && image.height() == TILE_SIZE {
         Some(image)
@@ -823,6 +815,106 @@ fn decode_tile_uncached(bytes: &[u8]) -> Option<RgbaImage> {
             imageops::FilterType::Triangle,
         ))
     }
+}
+
+fn compose_viewport_layers_decoded(
+    viewport: &MapViewport,
+    basemap: &[Option<&RgbaImage>],
+    radar: &[Option<&RgbaImage>],
+    clear: Rgba<u8>,
+    blit_basemap: bool,
+) -> Result<RgbaImage, Error> {
+    let grid = viewport.as_tile_window();
+    let width = grid.span_x.saturating_mul(TILE_SIZE);
+    let height = grid.span_y.saturating_mul(TILE_SIZE);
+    if width == 0 || height == 0 || viewport.view_width == 0 || viewport.view_height == 0 {
+        return Err(Error::Parse("map viewport is empty".into()));
+    }
+    let mut image = RgbaImage::from_pixel(width, height, clear);
+    if blit_basemap {
+        blit_decoded_tiles(&mut image, &grid, basemap);
+    }
+    blit_decoded_tiles(&mut image, &grid, radar);
+
+    let crop_w = viewport.view_width.min(width);
+    let crop_h = viewport.view_height.min(height);
+    let max_left = width.saturating_sub(crop_w);
+    let max_top = height.saturating_sub(crop_h);
+    let left = viewport.crop_x.min(max_left);
+    let top = viewport.crop_y.min(max_top);
+    let cropped = imageops::crop(&mut image, left, top, crop_w, crop_h).to_image();
+    if crop_w == viewport.view_width && crop_h == viewport.view_height {
+        Ok(cropped)
+    } else {
+        Ok(imageops::resize(
+            &cropped,
+            viewport.view_width,
+            viewport.view_height,
+            imageops::FilterType::Triangle,
+        ))
+    }
+}
+
+/// Same pixels as [`compose_viewport`], but tiles are already decoded.
+pub fn compose_viewport_decoded(
+    viewport: &MapViewport,
+    basemap: &[Option<&RgbaImage>],
+    radar: &[Option<&RgbaImage>],
+) -> Result<Raster, Error> {
+    let mut output = compose_viewport_layers_decoded(
+        viewport,
+        basemap,
+        radar,
+        Rgba([213, 227, 236, 255]),
+        true,
+    )?;
+    draw_pin(&mut output, viewport.pin_x, viewport.pin_y);
+    Ok(Raster {
+        width: output.width(),
+        height: output.height(),
+        pixels: output.into_raw(),
+    })
+}
+
+/// Same pixels as [`compose_viewport_ground`], with pre-decoded tiles.
+pub fn compose_viewport_ground_decoded(
+    viewport: &MapViewport,
+    basemap: &[Option<&RgbaImage>],
+) -> Result<Raster, Error> {
+    let empty: Vec<Option<&RgbaImage>> = vec![None; basemap.len().max(1)];
+    let mut output = compose_viewport_layers_decoded(
+        viewport,
+        basemap,
+        &empty,
+        Rgba([213, 227, 236, 255]),
+        true,
+    )?;
+    draw_pin(&mut output, viewport.pin_x, viewport.pin_y);
+    Ok(Raster {
+        width: output.width(),
+        height: output.height(),
+        pixels: output.into_raw(),
+    })
+}
+
+/// Same pixels as [`compose_viewport_radar_layer`], with pre-decoded tiles.
+pub fn compose_viewport_radar_layer_decoded(
+    viewport: &MapViewport,
+    radar: &[Option<&RgbaImage>],
+) -> Result<Raster, Error> {
+    let empty: Vec<Option<&RgbaImage>> = vec![None; radar.len().max(1)];
+    let output = compose_viewport_layers_decoded(
+        viewport,
+        &empty,
+        radar,
+        Rgba([0, 0, 0, 0]),
+        false,
+    )?;
+    Ok(Raster {
+        width: output.width(),
+        height: output.height(),
+        pixels: output.into_raw(),
+    })
 }
 
 fn draw_pin(image: &mut RgbaImage, x: i32, y: i32) {

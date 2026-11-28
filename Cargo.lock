@@ -1068,10 +1068,13 @@ dependencies = [
 name = "cosmic-coldfront"
 version = "0.2.3"
 dependencies = [
+ "ashpd",
  "coldfront-core",
  "futures",
  "i18n-embed",
  "i18n-embed-fl",
+ "iced_futures",
+ "image",
  "libcosmic",
  "rust-embed",
  "serde",

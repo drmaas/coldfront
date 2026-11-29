@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  LIVE_TILE_MARGIN,
   nextPlaybackStep,
   nextRadarLookback,
   nextRadarSpeed,
@@ -47,10 +48,11 @@ import {
 } from "./radarShownFrame";
 import { pinCssAt } from "./radarPin";
 import {
+  drawPlacedTiles,
   fetchRadarLayers,
-  fetchViewTiles,
   placeCachedTiles,
   prefetchAround,
+  requestLiveTiles,
   setRadarTileGesturing,
   viewRadarReady,
   type PlacedTile,
@@ -64,17 +66,10 @@ interface RadarMapProps {
 }
 
 const SETTLE_MS = 50;
+const LIVE_FETCH_MS = 120;
+const RELIEF_REBUILD_MS = 100;
 
 type RadarMode = "flat" | "relief";
-
-interface Snapshot {
-  canvas: HTMLCanvasElement;
-  camera: Camera;
-  cssWidth: number;
-  cssHeight: number;
-  pinCssX: number;
-  pinCssY: number;
-}
 
 export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapProps) {
   const cardRef = useRef<HTMLElement>(null);
@@ -112,19 +107,23 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   const lookbackFetchGen = useRef(0);
   const lookbackFetchInflight = useRef(false);
   const wheelRaf = useRef(0);
-  const blitRaf = useRef(0);
+  const drawRaf = useRef(0);
   const settleTimer = useRef(0);
   const settleGen = useRef(0);
   const gesturingRef = useRef(false);
   const deferredOffsetRef = useRef<number | null>(null);
   const framesRef = useRef(frames);
-  const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastGestureAt = useRef(0);
-  const snapshotRef = useRef<Snapshot | null>(null);
+  const lastLiveFetchAt = useRef(0);
+  const lastReliefRebuildAt = useRef(0);
+  const reliefRebuildInflight = useRef(false);
+  const reliefBoardCamera = useRef<Camera | null>(null);
+  const flatReadyRef = useRef(false);
   const boardTransformRef = useRef<BoardTransform>({ scale: 1, tx: 0, ty: 0 });
-  const flatBufferRef = useRef<HTMLCanvasElement | null>(null);
+  const reliefBufferRef = useRef<HTMLCanvasElement | null>(null);
   const reliefSceneRef = useRef<ReliefScene | null>(null);
   const reliefRecenter = useRef<(() => void) | null>(null);
+  const zoomPrefetchFloor = useRef<number | null>(null);
   // Keep shown offset across lookback changes. Do not sample frames[oldIndex]
   // after the list swaps — that would pick the wrong minute.
   framesRef.current = frames;
@@ -154,11 +153,11 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     glOk,
   });
   const apiRef = useRef<{
-    scheduleBlit: () => void;
+    scheduleDraw: () => void;
     scheduleSettle: (ms?: number) => void;
     onCameraGesture: () => void;
   }>({
-    scheduleBlit: () => {},
+    scheduleDraw: () => {},
     scheduleSettle: () => {},
     onCameraGesture: () => {},
   });
@@ -182,72 +181,38 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
 
   playingRef.current = playing;
 
-  const applyBoardTransform = () => {
-    const snap = snapshotRef.current;
+  const applyReliefBoardTransform = () => {
+    const board = reliefBoardCamera.current;
     const stage = stageRef.current;
-    if (!snap || !stage) {
+    if (!board || !stage) {
       boardTransformRef.current = { scale: 1, tx: 0, ty: 0 };
       return;
     }
     boardTransformRef.current = snapshotTransform(
-      snap.camera,
+      board,
       { zoom: zoomRef.current, pan: panRef.current },
       stage.clientWidth,
       stage.clientHeight,
     );
   };
 
-  const cameraUnchanged = (camera: Camera) =>
-    camera.zoom === zoomRef.current &&
-    camera.pan.x === panRef.current.x &&
-    camera.pan.y === panRef.current.y;
-
   const syncPinOverlay = () => {
     const pinEl = pinOverlayRef.current;
-    const snap = snapshotRef.current;
-    if (!pinEl || !snap || modeRef.current === "relief") {
+    const stage = stageRef.current;
+    if (!pinEl || !stage || modeRef.current === "relief") {
       if (pinEl) pinEl.style.display = "none";
       return;
     }
-    const { scale, tx, ty } = boardTransformRef.current;
+    const pinCss = pinCssAt(
+      settleArgsRef.current.latitude,
+      settleArgsRef.current.longitude,
+      zoomRef.current,
+      panRef.current,
+      stage.clientWidth,
+      stage.clientHeight,
+    );
     pinEl.style.display = "block";
-    const x = tx + scale * snap.pinCssX;
-    const y = ty + scale * snap.pinCssY;
-    pinEl.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%) scale(${scale})`;
-  };
-
-  const blitGesture = () => {
-    blitRaf.current = 0;
-    applyBoardTransform();
-    if (modeRef.current === "relief" && glOk) return;
-    const canvas = canvasRef.current;
-    const snap = snapshotRef.current;
-    if (!canvas || !snap) return;
-    const cssWidth = canvas.clientWidth;
-    const cssHeight = canvas.clientHeight;
-    if (cssWidth === 0 || cssHeight === 0) return;
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    const width = Math.round(cssWidth * ratio);
-    const height = Math.round(cssHeight * ratio);
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    const { scale, tx, ty } = boardTransformRef.current;
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = "#d5e3ec";
-    context.fillRect(0, 0, width, height);
-    // Scale the device-pixel snapshot in place — no CSS downscale then DPR upscale.
-    context.setTransform(scale, 0, 0, scale, tx * ratio, ty * ratio);
-    context.imageSmoothingEnabled = Math.abs(scale - 1) > 0.001;
-    context.drawImage(snap.canvas, 0, 0);
-    syncPinOverlay();
-  };
-
-  const scheduleBlit = () => {
-    if (!blitRaf.current) blitRaf.current = window.requestAnimationFrame(blitGesture);
+    pinEl.style.transform = `translate(${pinCss.x}px, ${pinCss.y}px) translate(-50%, -100%)`;
   };
 
   const ensureBuffer = (
@@ -267,122 +232,198 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     return canvas;
   };
 
-  const paintSettled = (
-    canvas: HTMLCanvasElement,
-    view: View,
-    placed: PlacedTile[],
-    wantRelief: boolean,
-  ): { drewRadar: boolean; ground: ImageData | null; echoes: EchoSample[]; cols: number; rows: number } => {
-    const empty = { drewRadar: false, ground: null as ImageData | null, echoes: [] as EchoSample[], cols: 200, rows: 120 };
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return empty;
-    const width = Math.round(view.cssWidth * view.ratio);
-    const height = Math.round(view.cssHeight * view.ratio);
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
+  const liveView = (): View | null => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    return readView(
+      stage.clientWidth,
+      stage.clientHeight,
+      settleArgsRef.current.latitude,
+      settleArgsRef.current.longitude,
+      zoomRef.current,
+      panRef.current,
+      window.devicePixelRatio || 1,
+    );
+  };
+
+  const kickLiveFetch = (view: View) => {
+    const now = performance.now();
+    if (now - lastLiveFetchAt.current < LIVE_FETCH_MS) return;
+    lastLiveFetchAt.current = now;
+    const args = settleArgsRef.current;
+    requestLiveTiles(view, args.withBasemap, args.layer, () => {
+      apiRef.current.scheduleDraw();
+    }, LIVE_TILE_MARGIN);
+  };
+
+  const maybePrefetchZoomNeighbors = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const floor = Math.floor(zoomRef.current);
+    if (zoomPrefetchFloor.current === floor) return;
+    zoomPrefetchFloor.current = floor;
+    const args = settleArgsRef.current;
+    prefetchAround(
+      stage.clientWidth,
+      stage.clientHeight,
+      args.latitude,
+      args.longitude,
+      zoomRef.current,
+      panRef.current,
+      args.withBasemap,
+      args.layer,
+      args.nextLayer,
+      window.devicePixelRatio || 1,
+    );
+  };
+
+  const rebuildRelief = (view: View, camera: Camera, force: boolean) => {
+    const now = performance.now();
+    if (!force && reliefRebuildInflight.current) return;
+    if (!force && now - lastReliefRebuildAt.current < RELIEF_REBUILD_MS) {
+      applyReliefBoardTransform();
+      return;
     }
-    context.setTransform(view.ratio * view.scale, 0, 0, view.ratio * view.scale, 0, 0);
-    // Integer zoom: nearest. Fractional zoom: smooth the scaled tiles.
-    context.imageSmoothingEnabled = Math.abs(view.scale - 1) > 0.001;
+    lastReliefRebuildAt.current = now;
+    reliefRebuildInflight.current = true;
+    const args = settleArgsRef.current;
+    const overscan: View = {
+      ...view,
+      left: view.left - LIVE_TILE_MARGIN,
+      top: view.top - LIVE_TILE_MARGIN,
+      viewWidth: view.viewWidth + 2 * LIVE_TILE_MARGIN * TILE,
+      viewHeight: view.viewHeight + 2 * LIVE_TILE_MARGIN * TILE,
+      cssWidth: view.cssWidth + 2 * LIVE_TILE_MARGIN * TILE * view.scale,
+      cssHeight: view.cssHeight + 2 * LIVE_TILE_MARGIN * TILE * view.scale,
+    };
+    const placed = placeCachedTiles(overscan, args.withBasemap, args.layer);
+    const overW = Math.round(overscan.cssWidth * overscan.ratio);
+    const overH = Math.round(overscan.cssHeight * overscan.ratio);
+    const viewW = Math.round(view.cssWidth * view.ratio);
+    const viewH = Math.round(view.cssHeight * view.ratio);
+    const buffer = ensureBuffer(reliefBufferRef, overW, overH);
+    const context = buffer.getContext("2d", { willReadFrequently: true });
+    if (!context) {
+      reliefRebuildInflight.current = false;
+      return;
+    }
+    context.setTransform(overscan.ratio * overscan.scale, 0, 0, overscan.ratio * overscan.scale, 0, 0);
+    context.imageSmoothingEnabled = Math.abs(overscan.scale - 1) > 0.001;
     context.fillStyle = "#d5e3ec";
-    context.fillRect(0, 0, view.viewWidth, view.viewHeight);
-    for (const tile of placed) {
-      if (tile.kind === "base" && tile.source) {
-        context.drawImage(tile.source, tile.dx, tile.dy, TILE, TILE);
+    context.fillRect(0, 0, overscan.viewWidth, overscan.viewHeight);
+    drawPlacedTiles(context, placed, "base");
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    // Paint with margin for edge coverage between rebuilds, then crop to the stage.
+    const cropX = Math.max(0, Math.round((overW - viewW) / 2));
+    const cropY = Math.max(0, Math.round((overH - viewH) / 2));
+    const ground = context.getImageData(cropX, cropY, viewW, viewH);
+    const radarFull = mosaicRadar(placed, overscan);
+    let echoes: EchoSample[] = [];
+    let cols = 200;
+    let rows = 120;
+    if (radarFull) {
+      const radarCrop = document.createElement("canvas");
+      radarCrop.width = viewW;
+      radarCrop.height = viewH;
+      const radarCtx = radarCrop.getContext("2d", { willReadFrequently: true });
+      if (radarCtx) {
+        radarCtx.drawImage(radarFull.canvas, cropX, cropY, viewW, viewH, 0, 0, viewW, viewH);
+        const radarImage = radarCtx.getImageData(0, 0, viewW, viewH);
+        const grid = echoGrid(radarImage.width, radarImage.height);
+        cols = grid.cols;
+        rows = grid.rows;
+        echoes = sampleEchoes(radarImage, cols, rows);
       }
     }
     const drewRadar = placed.some((tile) => tile.kind === "radar" && tile.source);
-    if (!wantRelief) {
-      // Direct device-res tile blit — no CSS-sized mosaic stretch.
-      for (const tile of placed) {
-        if (tile.kind === "radar" && tile.source) {
-          context.drawImage(tile.source, tile.dx, tile.dy, TILE, TILE);
-        }
+    reliefSceneRef.current = {
+      ground,
+      echoes,
+      cols,
+      rows,
+    };
+    reliefBoardCamera.current = { zoom: camera.zoom, pan: { ...camera.pan } };
+    boardTransformRef.current = { scale: 1, tx: 0, ty: 0 };
+    setEchoes(echoes);
+    setEchoCols(cols);
+    setEchoRows(rows);
+    setGround(ground);
+    if (drewRadar) {
+      if (!flatReadyRef.current) {
+        flatReadyRef.current = true;
+        setReady(true);
+        setFailed(false);
       }
-      return { drewRadar, ground: null, echoes: [], cols: 200, rows: 120 };
+      readyOffsetsRef.current.add(args.offsetMinutes);
+      pendingOffsetsRef.current.delete(args.offsetMinutes);
+    } else if (!flatReadyRef.current) {
+      setFailed(true);
     }
-
-    // Ground = basemap (or fill) only. Radar lives in the heightfield; pin sits on the mast.
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    const ground = context.getImageData(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.ratio * view.scale, 0, 0, view.ratio * view.scale, 0, 0);
-    context.imageSmoothingEnabled = Math.abs(view.scale - 1) > 0.001;
-    for (const tile of placed) {
-      if (tile.kind === "radar" && tile.source) {
-        context.drawImage(tile.source, tile.dx, tile.dy, TILE, TILE);
-      }
-    }
-    const radar = mosaicRadar(placed, view);
-    const grid = radar ? echoGrid(radar.image.width, radar.image.height) : { cols: 200, rows: 120 };
-    const echoes = radar ? sampleEchoes(radar.image, grid.cols, grid.rows) : [];
-    return { drewRadar, ground, echoes, cols: grid.cols, rows: grid.rows };
+    reliefRebuildInflight.current = false;
   };
 
-  const presentFlat = (view: View, camera: Camera, source: HTMLCanvasElement) => {
+  const drawLive = () => {
+    drawRaf.current = 0;
+    const args = settleArgsRef.current;
+    const view = liveView();
+    if (!view) return;
+    const camera: Camera = { zoom: zoomRef.current, pan: { ...panRef.current } };
+    kickLiveFetch(view);
+    maybePrefetchZoomNeighbors();
+
+    if (modeRef.current === "relief" && args.glOk) {
+      rebuildRelief(view, camera, !gesturingRef.current);
+      syncPinOverlay();
+      return;
+    }
+
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = source.width;
-    const height = source.height;
+    const width = Math.round(view.cssWidth * view.ratio);
+    const height = Math.round(view.cssHeight * view.ratio);
     const context = canvas.getContext("2d");
     if (!context) return;
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
     }
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.drawImage(source, 0, 0);
-    const snapCanvas = ensureBuffer(snapshotCanvasRef, width, height);
-    const snapCtx = snapCanvas.getContext("2d");
-    if (!snapCtx) return;
-    snapCtx.drawImage(source, 0, 0);
-    const pinCss = pinCssAt(
-      settleArgsRef.current.latitude,
-      settleArgsRef.current.longitude,
-      camera.zoom,
-      camera.pan,
-      view.cssWidth,
-      view.cssHeight,
-    );
-    snapshotRef.current = {
-      canvas: snapCanvas,
-      camera: { zoom: camera.zoom, pan: { ...camera.pan } },
-      cssWidth: view.cssWidth,
-      cssHeight: view.cssHeight,
-      pinCssX: pinCss.x,
-      pinCssY: pinCss.y,
-    };
-    boardTransformRef.current = { scale: 1, tx: 0, ty: 0 };
+    const placed = placeCachedTiles(view, args.withBasemap, args.layer);
+    context.setTransform(view.ratio * view.scale, 0, 0, view.ratio * view.scale, 0, 0);
+    context.imageSmoothingEnabled = Math.abs(view.scale - 1) > 0.001;
+    context.fillStyle = "#d5e3ec";
+    context.fillRect(0, 0, view.viewWidth, view.viewHeight);
+    drawPlacedTiles(context, placed, "base");
+    const drewRadar = drawPlacedTiles(context, placed, "radar");
+    if (drewRadar) {
+      if (!flatReadyRef.current) {
+        flatReadyRef.current = true;
+        setReady(true);
+        setFailed(false);
+      }
+      readyOffsetsRef.current.add(args.offsetMinutes);
+      pendingOffsetsRef.current.delete(args.offsetMinutes);
+    } else if (!flatReadyRef.current) {
+      setFailed(true);
+    }
     syncPinOverlay();
   };
 
-  const runSettle = async () => {
+  const scheduleDraw = () => {
+    if (!drawRaf.current) drawRaf.current = window.requestAnimationFrame(drawLive);
+  };
+
+  const runSettle = () => {
     const stage = stageRef.current;
     if (!stage) return;
-    // Keep transforming the last snapshot while a finger/wheel is active.
     if (gesturingRef.current || performance.now() - lastGestureAt.current < SETTLE_MS) {
       scheduleSettle();
       return;
     }
     const args = settleArgsRef.current;
     const gen = ++settleGen.current;
-    const cssWidth = stage.clientWidth;
-    const cssHeight = stage.clientHeight;
-    const camera: Camera = { zoom: zoomRef.current, pan: { ...panRef.current } };
-    const view = readView(
-      cssWidth,
-      cssHeight,
-      args.latitude,
-      args.longitude,
-      camera.zoom,
-      camera.pan,
-      window.devicePixelRatio || 1,
-    );
-    if (!view) return;
-    const wantRelief = modeRef.current === "relief" && args.glOk;
-    const hadSnapshot = snapshotRef.current !== null;
     gesturingRef.current = false;
     setRadarTileGesturing(false);
+    zoomPrefetchFloor.current = null;
     const deferredIndex = resolveDeferredFrameIndex(
       framesRef.current,
       playingRef.current,
@@ -393,86 +434,15 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     }
     deferredOffsetRef.current = null;
     syncReactCamera();
-
-    let placed = placeCachedTiles(view, args.withBasemap, args.layer);
-    const missing = placed.some((tile) => tile.source === null);
-    // Never wipe a good frame with pale holes — fetch first, then paint once.
-    if (missing) {
-      await fetchViewTiles(view, args.withBasemap, args.layer, 1);
-      if (gen !== settleGen.current) return;
-      if (!cameraUnchanged(camera)) {
-        scheduleSettle(0);
-        return;
-      }
-      placed = placeCachedTiles(view, args.withBasemap, args.layer);
-    }
-
-    const width = Math.round(view.cssWidth * view.ratio);
-    const height = Math.round(view.cssHeight * view.ratio);
-    const flatTarget = ensureBuffer(flatBufferRef, width, height);
-    const result = paintSettled(flatTarget, view, placed, wantRelief);
+    scheduleDraw();
     if (gen !== settleGen.current) return;
-    if (!cameraUnchanged(camera)) {
-      scheduleSettle(0);
-      return;
-    }
-
-    if (!result.drewRadar && hadSnapshot) {
-      // Keep the previous snapshot on screen; do not paint pale holes over it.
-      prefetchAround(
-        cssWidth,
-        cssHeight,
-        args.latitude,
-        args.longitude,
-        camera.zoom,
-        camera.pan,
-        args.withBasemap,
-        args.layer,
-        args.nextLayer,
-        window.devicePixelRatio || 1,
-      );
-      return;
-    }
-
-    // Relief: publish the new board before identity transform so WebGL never
-    // draws the previous ground at the new camera for a frame.
-    if (wantRelief && result.ground) {
-      reliefSceneRef.current = {
-        ground: result.ground,
-        echoes: result.echoes,
-        cols: result.cols,
-        rows: result.rows,
-      };
-      setEchoes(result.echoes);
-      setEchoCols(result.cols);
-      setEchoRows(result.rows);
-      setGround(result.ground);
-    }
-    presentFlat(view, camera, flatTarget);
-
-    if (result.drewRadar) {
-      setReady(true);
-      setFailed(false);
-      readyOffsetsRef.current.add(args.offsetMinutes);
-      pendingOffsetsRef.current.delete(args.offsetMinutes);
-      setReadyTick((tick) => tick + 1);
-    } else if (!hadSnapshot) {
-      setFailed(true);
-      if (wantRelief) {
-        setEchoes([]);
-        setGround(null);
-      }
-    } else {
-      pendingOffsetsRef.current.delete(args.offsetMinutes);
-    }
-
     prefetchAround(
-      cssWidth,
-      cssHeight,
+      stage.clientWidth,
+      stage.clientHeight,
       args.latitude,
       args.longitude,
-      camera.zoom,
-      camera.pan,
+      zoomRef.current,
+      panRef.current,
       args.withBasemap,
       args.layer,
       args.nextLayer,
@@ -489,7 +459,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
         return;
       }
       gesturingRef.current = false;
-      void runSettle();
+      runSettle();
     }, ms);
   };
 
@@ -497,7 +467,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     gesturingRef.current = true;
     setRadarTileGesturing(true);
     lastGestureAt.current = performance.now();
-    scheduleBlit();
+    scheduleDraw();
     if (!wheelRaf.current) {
       wheelRaf.current = window.requestAnimationFrame(() => {
         wheelRaf.current = 0;
@@ -506,18 +476,20 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     scheduleSettle();
   };
 
-  apiRef.current = { scheduleBlit, scheduleSettle, onCameraGesture };
+  apiRef.current = { scheduleDraw, scheduleSettle, onCameraGesture };
 
   useEffect(() => {
     setReady(false);
     setFailed(false);
+    flatReadyRef.current = false;
     panRef.current = { x: 0, y: 0 };
     setPan({ x: 0, y: 0 });
     setEchoes([]);
     setGround(null);
     reliefSceneRef.current = null;
-    snapshotRef.current = null;
+    reliefBoardCamera.current = null;
     boardTransformRef.current = { scale: 1, tx: 0, ty: 0 };
+    zoomPrefetchFloor.current = null;
     readyOffsetsRef.current.clear();
     pendingOffsetsRef.current.clear();
     lookbackFetchGen.current += 1;
@@ -609,6 +581,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
         // else leave in pending so Wait can kick another pass at the live camera
       }
       setReadyTick((tick) => tick + 1);
+      apiRef.current.scheduleDraw();
     });
     return undefined;
   }, [lookback, frames, latitude, longitude, basemap, sizeTick, lookbackKick]);
@@ -793,7 +766,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       setRadarTileGesturing(true);
       lastGestureAt.current = performance.now();
       if (!gestureRaf) gestureRaf = window.requestAnimationFrame(flushPanZoom);
-      apiRef.current.scheduleBlit();
+      apiRef.current.scheduleDraw();
       apiRef.current.scheduleSettle();
     };
 
@@ -995,7 +968,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       stage.removeEventListener("pointerup", endPointer);
       stage.removeEventListener("pointercancel", endPointer);
       if (gestureRaf) window.cancelAnimationFrame(gestureRaf);
-      if (blitRaf.current) window.cancelAnimationFrame(blitRaf.current);
+      if (drawRaf.current) window.cancelAnimationFrame(drawRaf.current);
       pinch = null;
       mouseDrag = null;
       touchOwns = false;
@@ -1201,7 +1174,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   );
 }
 
-/** Device-pixel radar mosaic for echo sampling (relief). Tiles stay sharp on Flat via direct blit. */
+/** Device-pixel radar mosaic for echo sampling (relief). */
 function mosaicRadar(
   placed: PlacedTile[],
   view: View,
@@ -1216,12 +1189,7 @@ function mosaicRadar(
   radarContext.setTransform(view.ratio * view.scale, 0, 0, view.ratio * view.scale, 0, 0);
   radarContext.imageSmoothingEnabled = Math.abs(view.scale - 1) > 0.001;
   radarContext.clearRect(0, 0, view.viewWidth, view.viewHeight);
-  let drew = false;
-  for (const tile of placed) {
-    if (tile.kind !== "radar" || !tile.source) continue;
-    radarContext.drawImage(tile.source, tile.dx, tile.dy, TILE, TILE);
-    drew = true;
-  }
+  const drew = drawPlacedTiles(radarContext, placed, "radar");
   if (!drew) return null;
   radarContext.setTransform(1, 0, 0, 1, 0, 0);
   const image = radarContext.getImageData(0, 0, width, height);

@@ -96,6 +96,108 @@
     "pixel_y": 2,
     "url": "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/q2-hsr-900913/7/30/46.png"
   },
+  "live_tile_margin": 2,
+  "tile_fallbacks": {
+    "interior": {
+      "zoom": 7,
+      "x": 30,
+      "y": 47,
+      "entries": [
+        {
+          "zoom": 6,
+          "x": 15,
+          "y": 23,
+          "src_x": 0,
+          "src_y": 128,
+          "src_w": 128,
+          "src_h": 128,
+          "dest_x": 0,
+          "dest_y": 0,
+          "dest_w": 256,
+          "dest_h": 256
+        },
+        {
+          "zoom": 5,
+          "x": 7,
+          "y": 11,
+          "src_x": 128,
+          "src_y": 192,
+          "src_w": 64,
+          "src_h": 64,
+          "dest_x": 0,
+          "dest_y": 0,
+          "dest_w": 256,
+          "dest_h": 256
+        },
+        {
+          "zoom": 8,
+          "x": 60,
+          "y": 94,
+          "src_x": 0,
+          "src_y": 0,
+          "src_w": 256,
+          "src_h": 256,
+          "dest_x": 0,
+          "dest_y": 0,
+          "dest_w": 128,
+          "dest_h": 128
+        },
+        {
+          "zoom": 8,
+          "x": 61,
+          "y": 94,
+          "src_x": 0,
+          "src_y": 0,
+          "src_w": 256,
+          "src_h": 256,
+          "dest_x": 128,
+          "dest_y": 0,
+          "dest_w": 128,
+          "dest_h": 128
+        },
+        {
+          "zoom": 8,
+          "x": 60,
+          "y": 95,
+          "src_x": 0,
+          "src_y": 0,
+          "src_w": 256,
+          "src_h": 256,
+          "dest_x": 0,
+          "dest_y": 128,
+          "dest_w": 128,
+          "dest_h": 128
+        },
+        {
+          "zoom": 8,
+          "x": 61,
+          "y": 95,
+          "src_x": 0,
+          "src_y": 0,
+          "src_w": 256,
+          "src_h": 256,
+          "dest_x": 128,
+          "dest_y": 128,
+          "dest_w": 128,
+          "dest_h": 128
+        }
+      ]
+    },
+    "min_zoom": {
+      "zoom": 5,
+      "x": 4,
+      "y": 5,
+      "count": 4,
+      "first_zoom": 6
+    },
+    "max_zoom": {
+      "zoom": 11,
+      "x": 100,
+      "y": 200,
+      "count": 2,
+      "first_zoom": 10
+    }
+  },
   "window": {
     "zoom": 7,
     "span": 3,

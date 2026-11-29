@@ -51,7 +51,7 @@ flowchart LR
 | Piece | Role |
 | --- | --- |
 | `apps/coldfront-web` | Vite/React SPA. Cloudflare Workers static assets serve the build. Worker handles `/api/*` first (`run_worker_first`). Not Pages, not Workers Sites. |
-| `apps/cosmic-coldfront` | COSMIC panel applet. Links `coldfront-core`, talks to upstream hosts itself. No map widget, so it composites raster tiles into one image. |
+| `apps/cosmic-coldfront` | COSMIC panel applet. Links `coldfront-core`, talks to upstream hosts itself. Flat radar draws each cached tile on an iced canvas; Relief still rasterizes one board in `coldfront-core`. |
 | `crates/coldfront-core` | Rust domain crate. Web does not call it. `lib/domain.ts` is the parallel copy. |
 
 Web page: current conditions, next 24 hours, 10-day list, radar, up to three alerts, or "No active alerts" when the list is empty. Applet popup: tabbed Current, Radar, Hourly, and 10-day views, with Refresh, Settings, and Alerts from the header. Up to three alerts show in the Alerts view.
@@ -106,7 +106,7 @@ sequenceDiagram
   UI->>M: map_viewport zoom 5–11
   M->>Up: basemap tiles + radar offset 0
   Up-->>M: PNGs
-  M-->>UI: MapReady first composite
+  M-->>UI: MapReady (tiles cached; Flat stage draws them live)
 
   loop Older frames
     M->>Up: radar offsets 50…10
@@ -133,7 +133,13 @@ Config version 1: `zip`, saved city coordinates (`city`, `state_abbreviation`, `
 
 ## Radar and basemap
 
-Both clients draw IEM MRMS hybrid-scan reflectivity tiles (`q2-hsr` / `mrms::lcref`). Web uses a 2D canvas by default (zoom 5–11). Default loop is twelve frames at 750 ms (1h lookback). The timeline row cycles lookback 1h / 2h / 3h on the left and speed 1× / 2× / 4× next to Play; reload resets both. Radar playback starts paused; the user presses Play. Reduced motion (web) or disabled GNOME `enable-animations` (applet, Settings portal) also pauses and never auto-starts; Play still works. Pan and zoom update only the live camera while gesturing — the stage applies `snapshot_transform` / board affine to the last settled composite so the picture tracks the pointer without recompositing tiles; a 50 ms settle fetches holes and presents once at the display pixel ratio without blanking the map. Playback defers frame steps while a gesture is active and applies them on settle. Map tile caches decode PNG once (`Arc` in the applet; LRU canvases in the web with at most four concurrent denoise jobs, shown layer first, no denoise while gesturing). When WebGL2 is available, a Relief toggle rebuilds those same frames as a heightfield on a basemap (or plain) board — same pan, zoom, settle, and fullscreen as Flat; Shift-drag or right-drag orbits. The Flat radar picture is not drawn under the mesh. Missing WebGL2 leaves the toggle off. Applet Radar tab composites into a viewport that matches the map widget (about 416×220 when compact; larger when expanded), with zoom 5–11, the same board-transform gesture path and hint chip (drag to pan, Ctrl + scroll to zoom, right-drag orbit until first gesture), and default offsets 50…0 at 800 ms while the Radar tab is open with playback off until Play. Lookback and speed sit on an on-map timeline with the scrubber and Play in both compact and expanded views; applet restart resets them. A session-only 2D / 3D control switches the same tiles into a CPU-rasterized relief heightfield in `coldfront-core` (shared sample and band rules with the web). Shift-drag or right-drag orbits; recenter restores the locked camera. Zoom, mode, and expand controls overlay the map at top-right; the timeline overlays the bottom. `compose_radar_map` (400×260) remains for contract tests. Frame lists and layer names: [Radar](reference.md#radar).
+Both clients draw IEM MRMS hybrid-scan reflectivity tiles (`q2-hsr` / `mrms::lcref`). Web uses a 2D canvas by default (zoom 5–11). Default loop is twelve frames at 750 ms (1h lookback). The timeline row cycles lookback 1h / 2h / 3h on the left and speed 1× / 2× / 4× next to Play; reload resets both. Radar playback starts paused; the user presses Play. Reduced motion (web) or disabled GNOME `enable-animations` (applet, Settings portal) also pauses and never auto-starts; Play still works.
+
+Flat radar draws each cached 256 px tile at the live camera every frame (web canvas `drawImage`; applet iced `TileStage`). When a tile is missing, `tile_fallbacks` / `tileFallbacks` picks a parent at z−1 or z−2, then children at z+1, so zoom resolution fills in during the gesture. A throttled live fetch (about 120 ms, two-tile margin, batch-capped) loads newly exposed tiles during pan and zoom. Denoise pauses while gesturing and resumes on settle. After 50 ms without input, settle tops up holes and prefetches zoom ±1 plus the next playback frame. Settle does not gate Flat paint. Playback defers frame steps while a gesture is active and applies them on settle; Flat then redraws from cache without a full-map composite.
+
+Map tile caches decode PNG once (`Arc` plus an iced handle in the applet; LRU canvases on the web with at most four concurrent denoise jobs, shown layer first). Caps are about 512 basemap and 1024 radar tiles. When WebGL2 is available, a Relief toggle rebuilds those same frames as a heightfield on a basemap (or plain) board with the same pan, zoom, and fullscreen as Flat; Shift-drag or right-drag orbits. Relief rebuilds on a throttle during gestures (web on the main thread with an overscanned ground; applet on a background task) and keeps a board affine only between rebuilds. The Flat radar picture is not drawn under the mesh. Missing WebGL2 leaves the toggle off.
+
+Applet Radar tab is about 416×220 when compact (larger when expanded), zoom 5–11, with a pan/zoom hint chip until the first gesture (drag to pan, Ctrl + scroll to zoom, right-drag orbit). Default offsets are 50…0 at 800 ms while the Radar tab is open, playback off until Play. Lookback and speed sit on an on-map timeline with the scrubber and Play in both compact and expanded views; applet restart resets them. A session-only 2D / 3D control switches the same tiles into a CPU-rasterized relief heightfield in `coldfront-core` (shared sample and band rules with the web). Shift-drag or right-drag orbits; recenter restores the locked camera. Zoom, mode, and expand controls overlay the map at top-right; the timeline overlays the bottom. `compose_radar_map` (400×260) and `compose_viewport` remain for contract tests and Relief layer builds. Frame lists and layer names: [Radar](reference.md#radar).
 
 ```mermaid
 flowchart TD

@@ -1,15 +1,24 @@
 /** SPDX-License-Identifier: GPL-3.0-only */
 
-import { iemTileUrl } from "../lib/domain";
+import {
+  LIVE_TILE_MARGIN,
+  TILE_SIZE,
+  iemTileUrl,
+  tileFallbacks,
+} from "../lib/domain";
 import { MAX_ZOOM, MIN_ZOOM, TILE, readView, type View } from "./radarCamera";
 import { denoiseRadar } from "./radarRelief";
 
-const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
+/** Basemap decode promises only (radar denoise loads images without this map). */
+const basemapImageCache = new Map<string, Promise<HTMLImageElement | null>>();
 const resolvedImages = new Map<string, HTMLImageElement>();
-const DENOISE_CAP = 512;
+const BASEMAP_CAP = 512;
+const DENOISE_CAP = 1024;
 const denoiseCache = new Map<string, HTMLCanvasElement>();
 
 const DENOISE_CONCURRENCY = 4;
+const LIVE_FETCH_BATCH = 24;
+const LIVE_FETCH_RETRY_MS = 120;
 
 type DenoiseJob = {
   url: string;
@@ -17,10 +26,13 @@ type DenoiseJob = {
   resolve: (canvas: HTMLCanvasElement | null) => void;
 };
 
-let gesturing = false;
 let denoiseInflight = 0;
 const denoiseQueue: DenoiseJob[] = [];
+const inflightUrls = new Set<string>();
+let gesturing = false;
+let liveFetchRetryTimer = 0;
 
+/** Pause new denoise jobs while gesturing so pan/zoom stay responsive. */
 export function setRadarTileGesturing(active: boolean) {
   gesturing = active;
   if (!active) {
@@ -32,36 +44,70 @@ export type TileKind = "base" | "radar";
 
 export interface PlacedTile {
   source: CanvasImageSource | null;
+  /** Destination in view CSS tile space (pre-scale). */
   dx: number;
   dy: number;
+  dw: number;
+  dh: number;
+  /** Source rect inside the tile image (0..256). */
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
   kind: TileKind;
   url: string;
 }
 
-export function loadImage(url: string): Promise<HTMLImageElement | null> {
-  const cached = imageCache.get(url);
-  if (cached) return cached;
-  const pending = new Promise<HTMLImageElement | null>((resolve) => {
+function touchBasemap(url: string, image: HTMLImageElement): void {
+  resolvedImages.delete(url);
+  resolvedImages.set(url, image);
+  while (resolvedImages.size > BASEMAP_CAP) {
+    const oldest = resolvedImages.keys().next().value;
+    if (oldest === undefined) break;
+    resolvedImages.delete(oldest);
+  }
+}
+
+function loadImageBytes(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
     const image = new Image();
     if (!url.startsWith("/")) image.crossOrigin = "anonymous";
     image.onload = () => resolve(image);
-    image.onerror = () => {
-      imageCache.delete(url);
-      resolvedImages.delete(url);
-      resolve(null);
-    };
+    image.onerror = () => resolve(null);
     image.src = url;
   });
-  imageCache.set(url, pending);
-  return pending.then((image) => {
+}
+
+/** Basemap tiles: promise cache + LRU for sync paint peeks. */
+export function loadImage(url: string): Promise<HTMLImageElement | null> {
+  const hit = resolvedImages.get(url);
+  if (hit) {
+    touchBasemap(url, hit);
+    return Promise.resolve(hit);
+  }
+  const cached = basemapImageCache.get(url);
+  if (cached) {
+    return cached.then((image) => {
+      if (image) touchBasemap(url, image);
+      return image;
+    });
+  }
+  const pending = loadImageBytes(url).then((image) => {
     if (!image) {
-      imageCache.delete(url);
+      basemapImageCache.delete(url);
       resolvedImages.delete(url);
       return null;
     }
-    resolvedImages.set(url, image);
+    touchBasemap(url, image);
     return image;
   });
+  basemapImageCache.set(url, pending);
+  return pending;
+}
+
+/** Radar source decode only — does not enter the basemap LRU. */
+function loadRadarSourceImage(url: string): Promise<HTMLImageElement | null> {
+  return loadImageBytes(url);
 }
 
 function touchDenoise(url: string, canvas: HTMLCanvasElement): void {
@@ -75,7 +121,7 @@ function touchDenoise(url: string, canvas: HTMLCanvasElement): void {
 }
 
 async function decodeAndDenoise(url: string): Promise<HTMLCanvasElement | null> {
-  const image = await loadImage(url);
+  const image = await loadRadarSourceImage(url);
   if (!image) return null;
   const canvas = document.createElement("canvas");
   canvas.width = TILE;
@@ -122,7 +168,7 @@ function pumpDenoiseQueue() {
   }
 }
 
-/** Decode and denoise a 256px radar tile once; later settles blit the cached canvas. */
+/** Decode and denoise a 256px radar tile once; later paints blit the cached canvas. */
 export function loadDenoisedRadar(url: string, priority = 0): Promise<HTMLCanvasElement | null> {
   const pending = enqueueDenoise(url, priority);
   pumpDenoiseQueue();
@@ -138,7 +184,33 @@ export function peekDenoisedRadar(url: string): HTMLCanvasElement | null {
 }
 
 export function peekResolvedImage(url: string): HTMLImageElement | null {
-  return resolvedImages.get(url) ?? null;
+  const hit = resolvedImages.get(url);
+  if (hit) {
+    touchBasemap(url, hit);
+    return hit;
+  }
+  // Rehydrate from an in-flight or completed promise without a second network hit.
+  const pending = basemapImageCache.get(url);
+  if (!pending) return null;
+  void pending.then((image) => {
+    if (image) touchBasemap(url, image);
+  });
+  return null;
+}
+
+function peekSource(url: string, kind: TileKind): CanvasImageSource | null {
+  return kind === "radar" ? peekDenoisedRadar(url) : peekResolvedImage(url);
+}
+
+function tileUrl(
+  kind: TileKind,
+  zoom: number,
+  x: number,
+  y: number,
+  layer: string,
+): string {
+  if (kind === "radar") return iemTileUrl(layer, zoom, x, y);
+  return `/api/map/${zoom}/${x}/${y}.png`;
 }
 
 export function forEachTileUrl(
@@ -146,11 +218,12 @@ export function forEachTileUrl(
   withBasemap: boolean,
   layer: string,
   emit: (url: string, x: number, y: number, kind: TileKind) => void,
+  margin = 0,
 ): void {
-  const x0 = Math.floor(view.left);
-  const y0 = Math.floor(view.top);
-  const x1 = Math.floor(view.left + view.viewWidth / TILE);
-  const y1 = Math.floor(view.top + view.viewHeight / TILE);
+  const x0 = Math.floor(view.left) - margin;
+  const y0 = Math.floor(view.top) - margin;
+  const x1 = Math.floor(view.left + view.viewWidth / TILE) + margin;
+  const y1 = Math.floor(view.top + view.viewHeight / TILE) + margin;
   const limit = 2 ** view.tileZoom;
   for (let x = x0; x <= x1; x += 1) {
     for (let y = y0; y <= y1; y += 1) {
@@ -165,22 +238,130 @@ export function tileScreenPos(view: View, x: number, y: number): { dx: number; d
   return { dx: (x - view.left) * TILE, dy: (y - view.top) * TILE };
 }
 
-/** Place whatever is already decoded; missing tiles stay null (holes). */
+function placeExact(
+  view: View,
+  x: number,
+  y: number,
+  kind: TileKind,
+  layer: string,
+): PlacedTile | null {
+  const url = tileUrl(kind, view.tileZoom, x, y, layer);
+  const source = peekSource(url, kind);
+  if (!source) return null;
+  const { dx, dy } = tileScreenPos(view, x, y);
+  return {
+    source,
+    dx,
+    dy,
+    dw: TILE,
+    dh: TILE,
+    sx: 0,
+    sy: 0,
+    sw: TILE_SIZE,
+    sh: TILE_SIZE,
+    kind,
+    url,
+  };
+}
+
+function placeFallbackSlot(
+  view: View,
+  x: number,
+  y: number,
+  kind: TileKind,
+  layer: string,
+  fb: ReturnType<typeof tileFallbacks>[number],
+): PlacedTile | null {
+  const url = tileUrl(kind, fb.zoom, fb.x, fb.y, layer);
+  const source = peekSource(url, kind);
+  if (!source) return null;
+  const { dx, dy } = tileScreenPos(view, x, y);
+  const scale = TILE / TILE_SIZE;
+  return {
+    source,
+    dx: dx + fb.destX * scale,
+    dy: dy + fb.destY * scale,
+    dw: fb.destW * scale,
+    dh: fb.destH * scale,
+    sx: fb.srcX,
+    sy: fb.srcY,
+    sw: fb.srcW,
+    sh: fb.srcH,
+    kind,
+    url,
+  };
+}
+
+/** Resolve one map tile: exact hit, else first ancestor, else available children. */
+export function resolveTilePlacements(
+  view: View,
+  x: number,
+  y: number,
+  kind: TileKind,
+  layer: string,
+): PlacedTile[] {
+  const exact = placeExact(view, x, y, kind, layer);
+  if (exact) return [exact];
+  const fallbacks = tileFallbacks(view.tileZoom, x, y);
+  for (const fb of fallbacks) {
+    if (fb.zoom >= view.tileZoom) continue;
+    const placed = placeFallbackSlot(view, x, y, kind, layer, fb);
+    if (placed) return [placed];
+  }
+  const children: PlacedTile[] = [];
+  for (const fb of fallbacks) {
+    if (fb.zoom <= view.tileZoom) continue;
+    const placed = placeFallbackSlot(view, x, y, kind, layer, fb);
+    if (placed) children.push(placed);
+  }
+  return children;
+}
+
+/** Place whatever is already decoded, with parent/child fallback for holes. */
 export function placeCachedTiles(
   view: View,
   withBasemap: boolean,
   layer: string,
 ): PlacedTile[] {
   const placed: PlacedTile[] = [];
-  forEachTileUrl(view, withBasemap, layer, (url, x, y, kind) => {
-    const { dx, dy } = tileScreenPos(view, x, y);
-    if (kind === "radar") {
-      placed.push({ source: peekDenoisedRadar(url), dx, dy, kind, url });
-      return;
+  const x0 = Math.floor(view.left);
+  const y0 = Math.floor(view.top);
+  const x1 = Math.floor(view.left + view.viewWidth / TILE);
+  const y1 = Math.floor(view.top + view.viewHeight / TILE);
+  const limit = 2 ** view.tileZoom;
+  for (let x = x0; x <= x1; x += 1) {
+    for (let y = y0; y <= y1; y += 1) {
+      if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
+      if (withBasemap) placed.push(...resolveTilePlacements(view, x, y, "base", layer));
+      placed.push(...resolveTilePlacements(view, x, y, "radar", layer));
     }
-    placed.push({ source: peekResolvedImage(url), dx, dy, kind, url });
-  });
+  }
   return placed;
+}
+
+/** Draw placed tiles into a 2D context already transformed to view CSS tile space. */
+export function drawPlacedTiles(
+  context: CanvasRenderingContext2D,
+  placed: PlacedTile[],
+  kind: TileKind,
+): boolean {
+  let drew = false;
+  for (const tile of placed) {
+    if (tile.kind !== kind || !tile.source) continue;
+    context.drawImage(
+      tile.source,
+      tile.sx,
+      tile.sy,
+      tile.sw,
+      tile.sh,
+      tile.dx,
+      tile.dy,
+      tile.dw,
+      tile.dh,
+    );
+    drew = true;
+  }
+  return drew;
 }
 
 /** Fetch every missing tile for this view; denoise radar into the LRU. */
@@ -189,29 +370,95 @@ export async function fetchViewTiles(
   withBasemap: boolean,
   layer: string,
   radarPriority = 0,
+  margin = 0,
 ): Promise<void> {
   const radarWaits: Promise<HTMLCanvasElement | null>[] = [];
   const baseWaits: Promise<HTMLImageElement | null>[] = [];
-  forEachTileUrl(view, withBasemap, layer, (url, _x, _y, kind) => {
-    if (kind === "radar") {
-      if (!peekDenoisedRadar(url)) radarWaits.push(enqueueDenoise(url, radarPriority));
-      return;
-    }
-    if (!peekResolvedImage(url)) baseWaits.push(loadImage(url));
-  });
+  forEachTileUrl(
+    view,
+    withBasemap,
+    layer,
+    (url, _x, _y, kind) => {
+      if (kind === "radar") {
+        if (!peekDenoisedRadar(url)) radarWaits.push(enqueueDenoise(url, radarPriority));
+        return;
+      }
+      if (!peekResolvedImage(url)) baseWaits.push(loadImage(url));
+    },
+    margin,
+  );
   pumpDenoiseQueue();
   await Promise.all([...radarWaits, ...baseWaits]);
 }
 
+/**
+ * Kick off fetches for missing tiles around the live view. Resolves when the
+ * batch is queued/started; call `onTile` as each decode lands so the stage can redraw.
+ */
+export function requestLiveTiles(
+  view: View,
+  withBasemap: boolean,
+  layer: string,
+  onTile: () => void,
+  margin = LIVE_TILE_MARGIN,
+): void {
+  const jobs: Array<{ url: string; kind: TileKind; priority: number }> = [];
+  const x0 = Math.floor(view.left);
+  const y0 = Math.floor(view.top);
+  const x1 = Math.floor(view.left + view.viewWidth / TILE);
+  const y1 = Math.floor(view.top + view.viewHeight / TILE);
+  forEachTileUrl(
+    view,
+    withBasemap,
+    layer,
+    (url, x, y, kind) => {
+      if (kind === "radar" ? peekDenoisedRadar(url) : peekResolvedImage(url)) return;
+      if (inflightUrls.has(url)) return;
+      const inside = x >= x0 && x <= x1 && y >= y0 && y <= y1;
+      jobs.push({ url, kind, priority: inside ? 2 : 1 });
+    },
+    margin,
+  );
+  jobs.sort((left, right) => right.priority - left.priority);
+  const batch = jobs.slice(0, LIVE_FETCH_BATCH);
+  const remaining = jobs.length > LIVE_FETCH_BATCH;
+  for (const job of batch) {
+    inflightUrls.add(job.url);
+    const done = () => {
+      inflightUrls.delete(job.url);
+      onTile();
+    };
+    if (job.kind === "radar") {
+      void loadDenoisedRadar(job.url, job.priority).finally(done);
+    } else {
+      void loadImage(job.url).finally(done);
+    }
+  }
+  // Keep pumping after the throttle window so a quiet camera still fills margin tiles.
+  if (remaining && typeof window !== "undefined") {
+    window.clearTimeout(liveFetchRetryTimer);
+    liveFetchRetryTimer = window.setTimeout(() => {
+      liveFetchRetryTimer = 0;
+      onTile();
+    }, LIVE_FETCH_RETRY_MS);
+  }
+}
+
 /** True when every radar tile URL for this view is already denoised. */
-export function viewRadarReady(view: View, layer: string): boolean {
+export function viewRadarReady(view: View, layer: string, margin = 0): boolean {
   let saw = false;
   let ready = true;
-  forEachTileUrl(view, false, layer, (url, _x, _y, kind) => {
-    if (kind !== "radar") return;
-    saw = true;
-    if (!peekDenoisedRadar(url)) ready = false;
-  });
+  forEachTileUrl(
+    view,
+    false,
+    layer,
+    (url, _x, _y, kind) => {
+      if (kind !== "radar") return;
+      saw = true;
+      if (!peekDenoisedRadar(url)) ready = false;
+    },
+    margin,
+  );
   return saw && ready;
 }
 

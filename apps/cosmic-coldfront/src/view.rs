@@ -19,8 +19,9 @@ use coldfront_core::{
     format_precip_amount_mm, hour_label, next_hours, range_placement,
 };
 
-use crate::app::{AppModel, Message, PopupTab};
+use crate::app::{AppModel, Message, PopupTab, RadarMode};
 use crate::fl;
+use crate::stage::{DrawTile, StagePlan};
 
 const HOUR_COLUMN: f32 = 64.0;
 const CHART_HEIGHT: f32 = 64.0;
@@ -424,7 +425,15 @@ fn alerts_tab(app: &AppModel) -> Element<'_, Message> {
 fn radar_tab(app: &AppModel) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
     let (width, height) = app.map_size();
-    let map: Element<'_, Message> = if let Some(handle) = &app.map_handle {
+    let map: Element<'_, Message> = if app.radar_mode == RadarMode::Flat && app.flat_stage_ready() {
+        let stage = TileStage {
+            plan: app.stage_plan(),
+        };
+        widget::canvas(stage)
+            .width(Length::Fixed(width as f32))
+            .height(Length::Fixed(height as f32))
+            .into()
+    } else if let Some(handle) = &app.map_handle {
         let (settled_w, settled_h) = app.settled_map_size();
         let stage = RadarStage {
             handle: handle.clone(),
@@ -620,7 +629,7 @@ fn radar_tab(app: &AppModel) -> Element<'_, Message> {
     {
         col = col.push(widget::text::caption(fl!("radar-no-echoes")));
     }
-    if app.radar_tiles == 0 && app.map_handle.is_some() {
+    if app.radar_tiles == 0 && (app.flat_stage_ready() || app.map_handle.is_some()) {
         col = col.push(widget::text::caption(fl!("radar-missing")));
     }
     if let Some(error) = &app.map_error {
@@ -1121,7 +1130,79 @@ fn weather_icon_svg(name: &str) -> String {
     parts
 }
 
-/// Draws the last settled radar snapshot with the live pan/zoom affine.
+/// Draws cached tiles at the live camera (Flat mode).
+struct TileStage {
+    plan: StagePlan,
+}
+
+impl canvas::Program<Message, cosmic::Theme> for TileStage {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &cosmic::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), RADAR_STAGE);
+        for tile in self.plan.basemap.iter().chain(self.plan.radar.iter()) {
+            draw_tile(&mut frame, tile);
+        }
+        draw_stage_pin(&mut frame, self.plan.pin);
+        vec![frame.into_geometry()]
+    }
+}
+
+fn draw_tile(frame: &mut canvas::Frame, tile: &DrawTile) {
+    let filter = if tile.smooth {
+        FilterMethod::Linear
+    } else {
+        FilterMethod::Nearest
+    };
+    let image = canvas::Image::new(&tile.handle).filter_method(filter);
+    if let Some(clip) = tile.clip {
+        frame.with_clip(clip, |frame| {
+            frame.draw_image(tile.dest, image);
+        });
+    } else {
+        frame.draw_image(tile.dest, image);
+    }
+}
+
+fn draw_stage_pin(frame: &mut canvas::Frame, pin: Point) {
+    frame.with_save(|frame| {
+        frame.translate(Vector::new(pin.x, pin.y));
+        let path = Path::new(|builder| {
+            builder.move_to(Point::new(0.0, 0.0));
+            builder.bezier_curve_to(
+                Point::new(-11.0, -8.0),
+                Point::new(-9.0, -22.0),
+                Point::new(0.0, -22.0),
+            );
+            builder.bezier_curve_to(
+                Point::new(9.0, -22.0),
+                Point::new(11.0, -8.0),
+                Point::new(0.0, 0.0),
+            );
+            builder.close();
+        });
+        frame.stroke(
+            &path,
+            Stroke::default().with_width(4.0).with_color(Color::WHITE),
+        );
+        frame.fill(&path, Color::from_rgb(0.882, 0.114, 0.282));
+        frame.stroke(
+            &path,
+            Stroke::default().with_width(2.0).with_color(Color::WHITE),
+        );
+        frame.fill(&Path::circle(Point::new(0.0, -13.0), 3.2), Color::WHITE);
+    });
+}
+
+/// Draws the last settled relief bitmap with the live pan/zoom affine.
 struct RadarStage {
     handle: cosmic::iced::widget::image::Handle,
     transform: SnapshotTransform,

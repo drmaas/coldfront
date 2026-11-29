@@ -94,7 +94,27 @@ export interface TileWindow {
   pinY: number;
 }
 
+/** Alternate tile to draw when `(zoom, x, y)` is not cached yet. */
+export interface TileFallback {
+  zoom: number;
+  x: number;
+  y: number;
+  srcX: number;
+  srcY: number;
+  srcW: number;
+  srcH: number;
+  destX: number;
+  destY: number;
+  destW: number;
+  destH: number;
+}
+
 export const IEM_TILE_ORIGIN = "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0";
+export const APPLET_ZOOM_MIN = 5;
+export const APPLET_ZOOM_MAX = 11;
+export const TILE_SIZE = 256;
+/** Extra tiles around the live viewport while gesturing. */
+export const LIVE_TILE_MARGIN = 2;
 
 export function isUsZip(value: string): boolean {
   return /^\d{5}$/.test(value);
@@ -621,6 +641,62 @@ export function tileWindow(
     pinX: Math.max(0, roundHalfAwayFromZero((x - originX) * 256)),
     pinY: Math.max(0, roundHalfAwayFromZero((y - originY) * 256)),
   };
+}
+
+/** Ordered parent/child substitutes for a missing tile at `(zoom, x, y)`. */
+export function tileFallbacks(zoom: number, x: number, y: number): TileFallback[] {
+  const clampedZoom = Math.min(APPLET_ZOOM_MAX, Math.max(APPLET_ZOOM_MIN, zoom));
+  const limit = 2 ** clampedZoom;
+  const tileX = Math.min(Math.max(0, x), Math.max(0, limit - 1));
+  const tileY = Math.min(Math.max(0, y), Math.max(0, limit - 1));
+  const out: TileFallback[] = [];
+
+  for (let steps = 1; steps <= 2; steps += 1) {
+    const parentZoom = clampedZoom - steps;
+    if (parentZoom < APPLET_ZOOM_MIN || parentZoom >= clampedZoom) continue;
+    const cell = TILE_SIZE >> steps;
+    const mask = (1 << steps) - 1;
+    out.push({
+      zoom: parentZoom,
+      x: tileX >> steps,
+      y: tileY >> steps,
+      srcX: (tileX & mask) * cell,
+      srcY: (tileY & mask) * cell,
+      srcW: cell,
+      srcH: cell,
+      destX: 0,
+      destY: 0,
+      destW: TILE_SIZE,
+      destH: TILE_SIZE,
+    });
+  }
+
+  const childZoom = clampedZoom + 1;
+  if (childZoom <= APPLET_ZOOM_MAX) {
+    const half = TILE_SIZE / 2;
+    for (const [dx, dy] of [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ] as const) {
+      out.push({
+        zoom: childZoom,
+        x: tileX * 2 + dx,
+        y: tileY * 2 + dy,
+        srcX: 0,
+        srcY: 0,
+        srcW: TILE_SIZE,
+        srcH: TILE_SIZE,
+        destX: dx * half,
+        destY: dy * half,
+        destW: half,
+        destH: half,
+      });
+    }
+  }
+
+  return out;
 }
 
 export function chartPoints(

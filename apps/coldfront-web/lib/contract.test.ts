@@ -27,6 +27,8 @@ import {
   placeFromGeocodeHit,
   rangePlacement,
   roundHalfAwayFromZero,
+  LIVE_TILE_MARGIN,
+  tileFallbacks,
   tileWindow,
   webRadarFrames,
   webRadarFramesFor,
@@ -97,6 +99,29 @@ const contract = fixture("contract.json") as {
     equal_range: { low: number; high: number; scale_min: number; scale_max: number; left: number; width: number };
   };
   tile: { zoom: number; x: number; y: number; pixel_x: number; pixel_y: number; url: string };
+  live_tile_margin: number;
+  tile_fallbacks: {
+    interior: {
+      zoom: number;
+      x: number;
+      y: number;
+      entries: Array<{
+        zoom: number;
+        x: number;
+        y: number;
+        src_x: number;
+        src_y: number;
+        src_w: number;
+        src_h: number;
+        dest_x: number;
+        dest_y: number;
+        dest_w: number;
+        dest_h: number;
+      }>;
+    };
+    min_zoom: { zoom: number; x: number; y: number; count: number; first_zoom: number };
+    max_zoom: { zoom: number; x: number; y: number; count: number; first_zoom: number };
+  };
   window: { zoom: number; span: number; origin_x: number; origin_y: number; pin_x: number; pin_y: number };
   radar_now: string;
   web_frames: number;
@@ -303,6 +328,34 @@ describe("shared fixtures", () => {
     expect(point.pixelX).toBe(contract.tile.pixel_x);
     expect(point.pixelY).toBe(contract.tile.pixel_y);
     expect(iemTileUrl("q2-hsr-900913", point.zoom, point.x, point.y)).toBe(contract.tile.url);
+    expect(LIVE_TILE_MARGIN).toBe(contract.live_tile_margin);
+    const interior = contract.tile_fallbacks.interior;
+    const list = tileFallbacks(interior.zoom, interior.x, interior.y);
+    expect(list).toHaveLength(interior.entries.length);
+    for (const [index, actual] of list.entries()) {
+      const want = interior.entries[index];
+      expect(actual).toEqual({
+        zoom: want.zoom,
+        x: want.x,
+        y: want.y,
+        srcX: want.src_x,
+        srcY: want.src_y,
+        srcW: want.src_w,
+        srcH: want.src_h,
+        destX: want.dest_x,
+        destY: want.dest_y,
+        destW: want.dest_w,
+        destH: want.dest_h,
+      });
+    }
+    const minZoom = contract.tile_fallbacks.min_zoom;
+    const minList = tileFallbacks(minZoom.zoom, minZoom.x, minZoom.y);
+    expect(minList).toHaveLength(minZoom.count);
+    expect(minList[0].zoom).toBe(minZoom.first_zoom);
+    const maxZoom = contract.tile_fallbacks.max_zoom;
+    const maxList = tileFallbacks(maxZoom.zoom, maxZoom.x, maxZoom.y);
+    expect(maxList).toHaveLength(maxZoom.count);
+    expect(maxList[0].zoom).toBe(maxZoom.first_zoom);
     const grid = tileWindow(
       contract.place.latitude,
       contract.place.longitude,

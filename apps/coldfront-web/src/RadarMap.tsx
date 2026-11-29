@@ -54,6 +54,7 @@ import {
   prefetchAround,
   requestLiveTiles,
   setRadarTileGesturing,
+  offsetPlaybackReady,
   viewRadarReady,
   type PlacedTile,
 } from "./radarTiles";
@@ -354,8 +355,13 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
         setReady(true);
         setFailed(false);
       }
-      readyOffsetsRef.current.add(args.offsetMinutes);
-      pendingOffsetsRef.current.delete(args.offsetMinutes);
+      if (offsetPlaybackReady(true, view, args.layer)) {
+        readyOffsetsRef.current.add(args.offsetMinutes);
+        pendingOffsetsRef.current.delete(args.offsetMinutes);
+      } else {
+        readyOffsetsRef.current.delete(args.offsetMinutes);
+        pendingOffsetsRef.current.add(args.offsetMinutes);
+      }
     } else if (!flatReadyRef.current) {
       setFailed(true);
     }
@@ -400,8 +406,13 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
         setReady(true);
         setFailed(false);
       }
-      readyOffsetsRef.current.add(args.offsetMinutes);
-      pendingOffsetsRef.current.delete(args.offsetMinutes);
+      if (offsetPlaybackReady(true, view, args.layer)) {
+        readyOffsetsRef.current.add(args.offsetMinutes);
+        pendingOffsetsRef.current.delete(args.offsetMinutes);
+      } else {
+        readyOffsetsRef.current.delete(args.offsetMinutes);
+        pendingOffsetsRef.current.add(args.offsetMinutes);
+      }
     } else if (!flatReadyRef.current) {
       setFailed(true);
     }
@@ -536,14 +547,18 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       window.devicePixelRatio || 1,
     );
     if (!view) return undefined;
-    const missing = frames.filter((item) => {
-      if (readyOffsetsRef.current.has(item.offsetMinutes)) return false;
+    for (const item of frames) {
       if (viewRadarReady(view, item.layer)) {
         readyOffsetsRef.current.add(item.offsetMinutes);
         pendingOffsetsRef.current.delete(item.offsetMinutes);
-        return false;
+      } else if (readyOffsetsRef.current.has(item.offsetMinutes)) {
+        readyOffsetsRef.current.delete(item.offsetMinutes);
+        pendingOffsetsRef.current.add(item.offsetMinutes);
       }
-      return true;
+    }
+    const missing = frames.filter((item) => {
+      if (readyOffsetsRef.current.has(item.offsetMinutes)) return false;
+      return !viewRadarReady(view, item.layer);
     });
     if (missing.length === 0) {
       setReadyTick((tick) => tick + 1);

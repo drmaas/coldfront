@@ -126,6 +126,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     shownOffsetRef.current = frames[index].offsetMinutes;
   }
   const frame = frames[index] ?? frames[frames.length - 1];
+  const shownLayerRef = useRef(frame.layer);
+  shownLayerRef.current = frame.layer;
   const nextFrame = frames[(index + 1) % frames.length] ?? frame;
   const oldestLabel = frames[0]?.label ?? "55 min ago";
   const clockLabel = formatRadarClock(frame.instantMs, timeZone);
@@ -569,7 +571,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     void fetchRadarLayers(
       view,
       missing.map((item) => item.layer),
-      frame.layer,
+      shownLayerRef.current,
     ).then(() => {
       if (gen !== lookbackFetchGen.current) return;
       lookbackFetchInflight.current = false;

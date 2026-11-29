@@ -263,6 +263,7 @@ pub enum Message {
         cache_epoch: u64,
         newly_ready: Vec<u32>,
         attempted: Vec<u32>,
+        fetched: bool,
         cache: Box<TileCache>,
     },
     SelectForecastDay(usize),
@@ -897,14 +898,19 @@ impl cosmic::Application for AppModel {
                 cache_epoch,
                 newly_ready,
                 attempted,
+                fetched,
                 cache,
             } => {
-                if cache_absorb_allowed(cache_epoch, self.tile_cache_epoch) {
+                let absorbed = cache_absorb_allowed(cache_epoch, self.tile_cache_epoch);
+                if absorbed {
                     self.tile_cache.absorb(&cache);
                 }
                 // Always clear so a bumped map_generation cannot leave fetch stuck.
                 self.lookback_batch_inflight = false;
                 if generation != self.map_generation {
+                    return Task::none();
+                }
+                if !fetched || !absorbed {
                     return Task::none();
                 }
                 for offset in attempted {
@@ -2069,6 +2075,7 @@ impl AppModel {
                     cache_epoch,
                     newly_ready: Vec::new(),
                     attempted,
+                    fetched: false,
                     cache: Box::new(cache),
                 };
             };
@@ -2083,7 +2090,9 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: shown_offset,
             };
-            let _ = mapload::ensure_map_frames(
+            let _ = mapload::ensure_map_frames(&client, &mut cache, &kind, &request, &[], &frames)
+                .await;
+            mapload::backfill_viewport_offsets(
                 &client, &mut cache, &kind, &request, &attempted, &frames,
             )
             .await;
@@ -2102,20 +2111,14 @@ impl AppModel {
                 view_height,
                 pixel_ratio,
             };
-            let mut newly_ready = Vec::new();
-            for offset in &attempted {
-                if let Ok(frame) =
-                    mapload::compose_cached(&cache, &kind, &viewport, present, *offset)
-                    && frame.radar_tiles > 0
-                {
-                    newly_ready.push(*offset);
-                }
-            }
+            let newly_ready =
+                mapload::lookback_ready_offsets(&cache, &kind, &viewport, present, &attempted);
             Message::LookbackBatch {
                 generation,
                 cache_epoch,
                 newly_ready,
                 attempted,
+                fetched: true,
                 cache: Box::new(cache),
             }
         })

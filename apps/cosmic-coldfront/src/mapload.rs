@@ -286,7 +286,7 @@ pub async fn ensure_map_frames(
     cache: &mut TileCache,
     kind: &BasemapKind,
     request: &MapRequest,
-    extra_offsets: &[u32],
+    _extra_offsets: &[u32],
     frozen_frames: &[RadarFrame],
 ) -> Result<LoadedFrame, Error> {
     let (viewport, scale) = viewport_for(
@@ -312,8 +312,27 @@ pub async fn ensure_map_frames(
         },
         request.offset_minutes,
     )?;
-    let _ = extra_offsets;
     Ok(frame)
+}
+
+/// Offsets from a lookback batch that already have radar tiles at this viewport.
+#[must_use]
+pub fn lookback_ready_offsets(
+    cache: &TileCache,
+    kind: &BasemapKind,
+    viewport: &MapViewport,
+    present: PresentScale,
+    attempted: &[u32],
+) -> Vec<u32> {
+    let mut newly_ready = Vec::new();
+    for offset in attempted {
+        if let Ok(frame) = compose_cached(cache, kind, viewport, present, *offset)
+            && frame.radar_tiles > 0
+        {
+            newly_ready.push(*offset);
+        }
+    }
+    newly_ready
 }
 
 /// Fill tiles for extra radar offsets at the current camera. Does not composite.
@@ -604,9 +623,9 @@ mod tests {
         }
     }
 
-    fn radar_key(x: u32) -> TileKey {
+    fn radar_key(offset_minutes: u32, x: u32) -> TileKey {
         TileKey {
-            layer: TileLayer::Radar { offset_minutes: 0 },
+            layer: TileLayer::Radar { offset_minutes },
             zoom: 7,
             x,
             y: 0,
@@ -633,9 +652,57 @@ mod tests {
     }
 
     #[test]
+    fn lookback_batch_offsets_ready_when_radar_tiles_cached() {
+        let viewport = map_viewport(MapCamera {
+            latitude: 41.6,
+            longitude: -93.6,
+            zoom: 7,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            view_width: MAP_VIEW_WIDTH,
+            view_height: MAP_VIEW_HEIGHT,
+            margin: TILE_MARGIN,
+        });
+        let present = PresentScale {
+            frac_scale: 1.0,
+            view_width: MAP_VIEW_WIDTH,
+            view_height: MAP_VIEW_HEIGHT,
+            pixel_ratio: 1.0,
+        };
+        let mut cache = TileCache::default();
+        let tile = Arc::new(image::RgbaImage::from_pixel(
+            256,
+            256,
+            image::Rgba([40, 120, 200, 255]),
+        ));
+        for &(x, y) in &viewport.tile_coords() {
+            for offset in [120_u32, 110] {
+                cache.insert_ok(
+                    TileKey {
+                        layer: TileLayer::Radar {
+                            offset_minutes: offset,
+                        },
+                        zoom: viewport.zoom,
+                        x,
+                        y,
+                    },
+                    Arc::clone(&tile),
+                );
+            }
+        }
+        let attempted = vec![120, 110];
+        let ready =
+            lookback_ready_offsets(&cache, &BasemapKind::None, &viewport, present, &attempted);
+        assert_eq!(ready, attempted);
+        let missing =
+            lookback_ready_offsets(&cache, &BasemapKind::None, &viewport, present, &[100]);
+        assert!(missing.is_empty());
+    }
+
+    #[test]
     fn denoise_failure_does_not_cache_radar_tile() {
         let mut cache = TileCache::default();
-        let key = radar_key(1);
+        let key = radar_key(0, 1);
         cache.store_fetched(key, b"not-a-png".to_vec(), true);
         assert!(!matches!(cache.get(key), Some(Some(_))));
     }
@@ -648,7 +715,7 @@ mod tests {
             Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([1; 4]))),
         );
         cache.insert_ok(
-            radar_key(0),
+            radar_key(0, 0),
             Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([2; 4]))),
         );
         assert_eq!(cache.tiles.len(), 2);

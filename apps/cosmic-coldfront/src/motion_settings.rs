@@ -10,5 +10,8 @@ const ENABLE_ANIMATIONS: &str = "enable-animations";
 /// Read whether GNOME-style animations are enabled. Portal errors return `None`.
 pub async fn read_animations_enabled() -> Option<bool> {
     let proxy = Settings::new().await.ok()?;
-    proxy.read::<bool>(GNOME_INTERFACE, ENABLE_ANIMATIONS).await.ok()
+    proxy
+        .read::<bool>(GNOME_INTERFACE, ENABLE_ANIMATIONS)
+        .await
+        .ok()
 }

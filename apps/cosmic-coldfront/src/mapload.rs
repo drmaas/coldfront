@@ -312,14 +312,38 @@ pub async fn ensure_map_frames(
         },
         request.offset_minutes,
     )?;
+    let _ = extra_offsets;
+    Ok(frame)
+}
+
+/// Fill tiles for extra radar offsets at the current camera. Does not composite.
+pub async fn backfill_viewport_offsets(
+    client: &HttpClient,
+    cache: &mut TileCache,
+    kind: &BasemapKind,
+    request: &MapRequest,
+    extra_offsets: &[u32],
+    frozen_frames: &[RadarFrame],
+) {
+    if extra_offsets.is_empty() {
+        return;
+    }
+    let (viewport, _) = viewport_for(
+        request.latitude,
+        request.longitude,
+        request.zoom,
+        request.pan_x,
+        request.pan_y,
+        request.view_width,
+        request.view_height,
+    );
     for offset in extra_offsets {
         if *offset == request.offset_minutes {
             continue;
         }
-        let backfill = resolve_frame(*offset, frozen_frames);
-        fill_viewport_tiles(client, cache, kind, &viewport, &backfill).await;
+        let frame = resolve_frame(*offset, frozen_frames);
+        fill_viewport_tiles(client, cache, kind, &viewport, &frame).await;
     }
-    Ok(frame)
 }
 
 /// Warm tiles for neighbor integer zooms and an optional next radar offset.
@@ -569,8 +593,6 @@ async fn fill_viewport_tiles(
 
 #[cfg(test)]
 mod tests {
-    use image::{Rgba, RgbaImage};
-
     use super::*;
 
     fn basemap_key(x: u32) -> TileKey {
@@ -597,7 +619,11 @@ mod tests {
         for x in 0..BASEMAP_CAP + 4 {
             cache.insert_ok(
                 basemap_key(x as u32),
-                Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([x as u8; 4]))),
+                Arc::new(image::RgbaImage::from_pixel(
+                    256,
+                    256,
+                    image::Rgba([x as u8; 4]),
+                )),
             );
         }
         assert!(cache.get(basemap_key(0)).is_none());

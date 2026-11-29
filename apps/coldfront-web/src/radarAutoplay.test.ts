@@ -7,7 +7,7 @@ describe("radar autoplay", () => {
     expect(playingAfterMotionChange(true, { matches: true })).toBe(false);
   });
 
-  it("starts paused when matchMedia is unavailable", () => {
+  it("starts paused unconditionally and keeps play when motion is unknown", () => {
     expect(initialRadarPlaying()).toBe(false);
     expect(playingAfterMotionChange(true, null)).toBe(true);
   });
@@ -19,5 +19,10 @@ describe("radar autoplay", () => {
 
   it("keeps explicit play when motion is allowed", () => {
     expect(playingAfterMotionChange(true, { matches: false })).toBe(true);
+  });
+
+  it("does not auto-start on load when motion is allowed", () => {
+    expect(initialRadarPlaying()).toBe(false);
+    expect(playingAfterMotionChange(false, { matches: false })).toBe(false);
   });
 });

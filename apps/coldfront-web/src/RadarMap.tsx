@@ -40,6 +40,7 @@ import {
   playingAfterMotionChange,
   reducedMotionQuery,
 } from "./radarAutoplay";
+import { shouldApplyDeferredFrameIndex } from "./radarPlayback";
 import { pinCssAt } from "./radarPin";
 import {
   fetchRadarLayers,
@@ -117,7 +118,6 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   const snapshotRef = useRef<Snapshot | null>(null);
   const boardTransformRef = useRef<BoardTransform>({ scale: 1, tx: 0, ty: 0 });
   const flatBufferRef = useRef<HTMLCanvasElement | null>(null);
-  const groundBufferRef = useRef<HTMLCanvasElement | null>(null);
   const reliefSceneRef = useRef<ReliefScene | null>(null);
   const reliefRecenter = useRef<(() => void) | null>(null);
   // Keep shown offset across lookback changes. Do not sample frames[oldIndex]
@@ -262,7 +262,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     wantRelief: boolean,
   ): { drewRadar: boolean; ground: ImageData | null; echoes: EchoSample[]; cols: number; rows: number } => {
     const empty = { drewRadar: false, ground: null as ImageData | null, echoes: [] as EchoSample[], cols: 200, rows: 120 };
-    const context = canvas.getContext("2d", wantRelief ? { willReadFrequently: true } : undefined);
+    const context = canvas.getContext("2d", { willReadFrequently: true });
     if (!context) return empty;
     const width = Math.round(view.cssWidth * view.ratio);
     const height = Math.round(view.cssHeight * view.ratio);
@@ -371,10 +371,13 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     const hadSnapshot = snapshotRef.current !== null;
     gesturingRef.current = false;
     setRadarTileGesturing(false);
-    if (deferredIndexRef.current !== null) {
+    if (
+      shouldApplyDeferredFrameIndex(playingRef.current, deferredIndexRef.current) &&
+      deferredIndexRef.current !== null
+    ) {
       setIndex(deferredIndexRef.current);
-      deferredIndexRef.current = null;
     }
+    deferredIndexRef.current = null;
     syncReactCamera();
 
     let placed = placeCachedTiles(view, args.withBasemap, args.layer);
@@ -506,6 +509,13 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     lookbackFetchGen.current += 1;
     lookbackFetchInflight.current = false;
   }, [latitude, longitude, basemap]);
+
+  useEffect(
+    () => () => {
+      setRadarTileGesturing(false);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!glOk && mode === "relief") setMode("flat");
@@ -648,16 +658,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       advance();
       if (kickLookback) setLookbackKick((kick) => kick + 1);
     }, intervalMs);
-    const onVisibility = () => {
-      const motion = reducedMotionQuery();
-      if (document.visibilityState !== "visible") return;
-      if (!playingRef.current) return;
-      if (motion?.matches) return;
-    };
-    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [playing, frames, intervalMs]);
 
@@ -774,6 +776,9 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     };
 
     const scheduleFlush = () => {
+      gesturingRef.current = true;
+      setRadarTileGesturing(true);
+      lastGestureAt.current = performance.now();
       if (!gestureRaf) gestureRaf = window.requestAnimationFrame(flushPanZoom);
       apiRef.current.scheduleBlit();
       apiRef.current.scheduleSettle();
@@ -1141,11 +1146,23 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
           aria-label="Radar time"
           onChange={(event) => {
             setPlaying(false);
+            deferredIndexRef.current = null;
             setIndex(Number(event.target.value));
           }}
         />
         <span>Now</span>
-        <button type="button" className="pause" onClick={() => setPlaying((value) => !value)}>
+        <button
+          type="button"
+          className="pause"
+          onClick={() => {
+            setPlaying((value) => {
+              if (value) {
+                deferredIndexRef.current = null;
+              }
+              return !value;
+            });
+          }}
+        >
           {playing ? "Pause" : "Play"}
         </button>
         <button

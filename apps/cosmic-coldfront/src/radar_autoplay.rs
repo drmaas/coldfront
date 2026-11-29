@@ -15,9 +15,17 @@ pub fn playing_after_motion_change(playing: bool, animations_enabled: Option<boo
     playing
 }
 
+/// Apply a deferred loop offset only while playback is still on and the user did not scrub.
+#[must_use]
+pub fn should_apply_deferred_shown_offset(playing: bool, deferred: Option<u32>) -> bool {
+    playing && deferred.is_some()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{initial_radar_playing, playing_after_motion_change};
+    use super::{
+        initial_radar_playing, playing_after_motion_change, should_apply_deferred_shown_offset,
+    };
 
     #[test]
     fn initial_playback_is_paused() {
@@ -40,5 +48,12 @@ mod tests {
     fn enabled_animations_keeps_user_choice() {
         assert!(playing_after_motion_change(true, Some(true)));
         assert!(!playing_after_motion_change(false, Some(true)));
+    }
+
+    #[test]
+    fn deferred_offset_skipped_after_pause_or_scrub() {
+        assert!(!should_apply_deferred_shown_offset(false, Some(40)));
+        assert!(!should_apply_deferred_shown_offset(true, None));
+        assert!(should_apply_deferred_shown_offset(true, Some(40)));
     }
 }

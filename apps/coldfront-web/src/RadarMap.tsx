@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  formatRadarClock,
   nextPlaybackStep,
   nextRadarLookback,
   nextRadarSpeed,
@@ -41,6 +40,11 @@ import {
   reducedMotionQuery,
 } from "./radarAutoplay";
 import { resolveDeferredFrameIndex } from "./radarPlayback";
+import {
+  frameForShownOffset,
+  nextFrameAfterShown,
+  radarCaptionAndClock,
+} from "./radarShownFrame";
 import { pinCssAt } from "./radarPin";
 import {
   fetchRadarLayers,
@@ -127,16 +131,16 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   if (lookbackForIndexRef.current === lookback && frames[index]) {
     shownOffsetRef.current = frames[index].offsetMinutes;
   }
-  const frame = frames[index] ?? frames[frames.length - 1];
-  const shownFrame =
-    frames.find((item) => item.offsetMinutes === shownOffsetRef.current) ??
-    frames[frames.length - 1] ??
-    frame;
+  const shownFrame = frameForShownOffset(frames, shownOffsetRef.current);
   const shownLayerRef = useRef(shownFrame.layer);
   shownLayerRef.current = shownFrame.layer;
-  const nextFrame = frames[(index + 1) % frames.length] ?? frame;
+  const nextFrame = nextFrameAfterShown(frames, shownOffsetRef.current);
+  const { caption: shownCaption, clock: clockLabel } = radarCaptionAndClock(
+    frames,
+    shownOffsetRef.current,
+    timeZone,
+  );
   const oldestLabel = frames[0]?.label ?? "55 min ago";
-  const clockLabel = formatRadarClock(frame.instantMs, timeZone);
   const intervalMs = webRadarIntervalMs(speed);
   const withBasemap = basemap === "maptiler";
   const relief = mode === "relief" && glOk;
@@ -144,8 +148,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     latitude,
     longitude,
     withBasemap,
-    layer: frame.layer,
-    offsetMinutes: frame.offsetMinutes,
+    layer: shownFrame.layer,
+    offsetMinutes: shownFrame.offsetMinutes,
     nextLayer: nextFrame.layer,
     glOk,
   });
@@ -165,8 +169,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     latitude,
     longitude,
     withBasemap,
-    layer: frame.layer,
-    offsetMinutes: frame.offsetMinutes,
+    layer: shownFrame.layer,
+    offsetMinutes: shownFrame.offsetMinutes,
     nextLayer: nextFrame.layer,
     glOk,
   };
@@ -716,7 +720,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       window.clearTimeout(settleTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- gesture settle uses scheduleSettle
-  }, [latitude, longitude, frame.layer, withBasemap, sizeTick, relief, index]);
+  }, [latitude, longitude, shownFrame.layer, shownFrame.offsetMinutes, withBasemap, sizeTick, relief]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -1185,7 +1189,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
         </button>
       </div>
       <p className="radar-caption">
-        {frame.label} · MRMS hybrid-scan reflectivity
+        {shownCaption} · MRMS hybrid-scan reflectivity
         {relief ? " · Relief" : ""}
       </p>
       <p className="radar-note">

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use cosmic::iced::keyboard::{self, Modifiers};
@@ -28,13 +29,15 @@ const GEOCODE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 use crate::config::{self, Config};
 use crate::fl;
 use crate::mapload::{
-    self, BasemapKind, LoadedFrame, MAP_VIEW_HEIGHT, MAP_VIEW_WIDTH, TileCache, WeatherBundle,
+    self, BasemapKind, LoadedFrame, MAP_VIEW_HEIGHT, MAP_VIEW_WIDTH, TileCache, TileKey,
+    WeatherBundle,
 };
 use crate::motion_settings;
 use crate::radar_autoplay::{
     deferred_offset_in_radar_frames, initial_radar_playing, playing_after_motion_change,
     should_apply_deferred_shown_offset,
 };
+use crate::stage::{self, StagePlan};
 use crate::view;
 
 pub const APP_ID: &str = "io.github.drmaas.CosmicColdfront";
@@ -45,9 +48,12 @@ const RADAR_EXPAND_FALLBACK_WIDTH: f32 = 960.0;
 const RADAR_EXPAND_FALLBACK_HEIGHT: f32 = 820.0;
 const RADAR_EXPAND_MARGIN: f32 = 64.0;
 const WEATHER_REFRESH: Duration = Duration::from_secs(30 * 60);
-/// Debounce before fetching newly visible edge tiles. Short so pan feels like
-/// the web canvas (tiles stream in while the camera moves).
+/// Debounce before settle fill + prefetch after a gesture.
 const MAP_SETTLE: Duration = Duration::from_millis(50);
+/// Throttle live tile fetches while pan/zoom is active.
+const LIVE_FETCH: Duration = Duration::from_millis(120);
+/// Throttle Relief background paints while pan/zoom is active.
+const RELIEF_PAINT: Duration = Duration::from_millis(66);
 /// Poll host animation settings while the Radar popup is open on the Radar tab.
 const SETTINGS_POLL: Duration = Duration::from_secs(2);
 /// Relief orbit repaints from cache at most once per display frame.
@@ -98,8 +104,16 @@ pub struct AppModel {
     // Radar
     tile_cache: TileCache,
     tile_cache_epoch: u64,
+    tile_inflight: HashSet<TileKey>,
+    last_live_fetch_at: Option<Instant>,
     backfill_offsets_after_ready: Option<Vec<u32>>,
     relief_orbit_paint_at: Option<Instant>,
+    relief_paint_token: u64,
+    last_relief_paint_at: Option<Instant>,
+    relief_paint_inflight: bool,
+    relief_paint_pending: bool,
+    /// Flat stage has completed a load (or Relief has a bitmap).
+    flat_ready: bool,
     pub(crate) map_handle: Option<cosmic::iced::widget::image::Handle>,
     pub(crate) map_loading: bool,
     pub(crate) radar_tiles: usize,
@@ -222,6 +236,28 @@ pub enum Message {
         cache_epoch: u64,
         cache: Box<TileCache>,
     },
+    /// Live gesture fetch finished; absorb by cache epoch only.
+    TilesFetched {
+        cache_epoch: u64,
+        keys: Vec<TileKey>,
+        cache: Box<TileCache>,
+    },
+    ReliefPainted {
+        token: u64,
+        map_generation: u64,
+        cache_epoch: u64,
+        offset_minutes: u32,
+        zoom: f64,
+        pan_x: f64,
+        pan_y: f64,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        ground: Raster,
+        field: EchoField,
+        radar_tiles: usize,
+        empty: bool,
+    },
     SettingsAnimations(Option<bool>),
     PollSettingsAnimations,
     ScaleFactor(f64),
@@ -320,8 +356,15 @@ impl cosmic::Application for AppModel {
             active_tab,
             tile_cache: TileCache::default(),
             tile_cache_epoch: 0,
+            tile_inflight: HashSet::new(),
+            last_live_fetch_at: None,
             backfill_offsets_after_ready: None,
             relief_orbit_paint_at: None,
+            relief_paint_token: 0,
+            last_relief_paint_at: None,
+            relief_paint_inflight: false,
+            relief_paint_pending: false,
+            flat_ready: false,
             map_handle: None,
             map_loading: false,
             radar_tiles: 0,
@@ -765,11 +808,95 @@ impl cosmic::Application for AppModel {
                     self.tile_cache.absorb(&cache);
                 }
             }
+            Message::TilesFetched {
+                cache_epoch,
+                keys,
+                cache,
+            } => {
+                for key in &keys {
+                    self.tile_inflight.remove(key);
+                }
+                if cache_absorb_allowed(cache_epoch, self.tile_cache_epoch) {
+                    self.tile_cache.absorb(&cache);
+                    if self.radar_mode == RadarMode::Flat {
+                        let plan = self.stage_plan();
+                        self.radar_tiles = plan.radar_tiles;
+                        self.flat_ready = true;
+                        self.map_loading = false;
+                        if plan.radar_tiles > 0 && !self.frames_ready.contains(&self.shown_offset) {
+                            self.frames_ready.push(self.shown_offset);
+                            self.frames_ready.sort_unstable();
+                        }
+                    } else if !self.gesturing {
+                        let _ = self.recompose_current();
+                    } else {
+                        return self.schedule_relief_paint(false);
+                    }
+                }
+            }
+            Message::ReliefPainted {
+                token,
+                map_generation,
+                cache_epoch,
+                offset_minutes,
+                zoom,
+                pan_x,
+                pan_y,
+                width,
+                height,
+                pixels,
+                ground,
+                field,
+                radar_tiles,
+                empty,
+            } => {
+                self.relief_paint_inflight = false;
+                let pending = self.relief_paint_pending;
+                self.relief_paint_pending = false;
+                if token != self.relief_paint_token
+                    || map_generation != self.map_generation
+                    || !cache_absorb_allowed(cache_epoch, self.tile_cache_epoch)
+                    || offset_minutes != self.shown_offset
+                {
+                    if pending {
+                        return self.schedule_relief_paint(true);
+                    }
+                    return Task::none();
+                }
+                if !self.camera_matches(zoom, pan_x, pan_y) && self.gesturing {
+                    // Stale camera while still gesturing: keep board transform path.
+                    self.relief_ground.replace(ground);
+                    self.relief_field.replace(field);
+                    self.radar_tiles = radar_tiles;
+                    self.relief_empty = empty;
+                    self.present_snapshot(width, height, pixels, zoom, pan_x, pan_y);
+                    self.flat_ready = true;
+                    self.map_loading = false;
+                    if pending {
+                        return self.schedule_relief_paint(true);
+                    }
+                    return Task::none();
+                }
+                self.relief_ground.replace(ground);
+                self.relief_field.replace(field);
+                self.radar_tiles = radar_tiles;
+                self.relief_empty = empty;
+                self.present_snapshot(width, height, pixels, zoom, pan_x, pan_y);
+                self.flat_ready = true;
+                self.map_loading = false;
+                if radar_tiles > 0 && !self.frames_ready.contains(&self.shown_offset) {
+                    self.frames_ready.push(self.shown_offset);
+                    self.frames_ready.sort_unstable();
+                }
+                if pending {
+                    return self.schedule_relief_paint(true);
+                }
+            }
             Message::ScaleFactor(scale) => {
                 let next = scale.clamp(1.0, 2.0);
                 if (next - self.pixel_ratio).abs() > 0.01 {
                     self.pixel_ratio = next;
-                    if self.map_handle.is_some() && !self.gesturing {
+                    if self.map_ready() && !self.gesturing {
                         return self.settle_now();
                     }
                 }
@@ -794,7 +921,7 @@ impl cosmic::Application for AppModel {
                 self.map_error = None;
                 self.selected_forecast_day = None;
                 if self.active_tab == PopupTab::Radar || self.radar_opened {
-                    let clear_cache = place_changed || self.map_handle.is_none();
+                    let clear_cache = place_changed || !self.map_ready();
                     return self.reload_map(clear_cache);
                 }
             }
@@ -837,6 +964,9 @@ impl cosmic::Application for AppModel {
                 if let Some(offsets) = backfill.filter(|offsets| !offsets.is_empty()) {
                     tasks.push(self.spawn_backfill_offsets(offsets));
                 }
+                if self.radar_mode == RadarMode::Relief {
+                    tasks.push(self.schedule_relief_paint(true));
+                }
                 if presented {
                     tasks.push(self.schedule_prefetch());
                     return Task::batch(tasks);
@@ -846,7 +976,14 @@ impl cosmic::Application for AppModel {
                     return Task::batch(tasks);
                 }
                 // Playback may have moved shown_offset while this fetch ran.
-                // Paint the live offset from the tiles this response just cached.
+                if self.radar_mode == RadarMode::Flat {
+                    let plan = self.stage_plan();
+                    self.radar_tiles = plan.radar_tiles;
+                    self.flat_ready = true;
+                    self.map_loading = false;
+                    tasks.push(self.schedule_prefetch());
+                    return Task::batch(tasks);
+                }
                 if self.recompose_current() {
                     tasks.push(self.schedule_prefetch());
                     return Task::batch(tasks);
@@ -871,6 +1008,9 @@ impl cosmic::Application for AppModel {
                 }
                 self.finish_pending(offset_minutes);
                 self.apply_frame(*frame, zoom, pan_x, pan_y);
+                if self.radar_mode == RadarMode::Relief {
+                    return Task::batch([self.schedule_relief_paint(true), self.load_next_frame()]);
+                }
                 return self.load_next_frame();
             }
             Message::FrameSkipped {
@@ -889,7 +1029,7 @@ impl cosmic::Application for AppModel {
                 if generation == self.map_generation {
                     self.map_loading = false;
                     // Keep a painted map after a soft edge-tile refresh fails.
-                    if self.map_handle.is_none() {
+                    if !self.map_ready() {
                         self.map_error = Some(message);
                     }
                 }
@@ -923,7 +1063,14 @@ impl cosmic::Application for AppModel {
                 }
                 self.frames_ready.sort_unstable();
                 if !self.gesturing {
-                    let _ = self.recompose_current();
+                    if self.radar_mode == RadarMode::Flat {
+                        let plan = self.stage_plan();
+                        self.radar_tiles = plan.radar_tiles;
+                        self.flat_ready = true;
+                        self.map_loading = false;
+                    } else {
+                        let _ = self.recompose_current();
+                    }
                 }
             }
             Message::SelectForecastDay(index) => {
@@ -994,8 +1141,9 @@ impl AppModel {
             tasks.push(cosmic::task::future(async move {
                 Message::SettingsAnimations(motion_settings::read_animations_enabled().await)
             }));
-            if self.place.is_some() && (self.map_handle.is_none() || self.frames_ready.is_empty()) {
-                tasks.push(self.reload_map(true));
+            if self.place.is_some() && (!self.map_ready() || self.frames_ready.is_empty()) {
+                // Reuse cache when Flat already painted; only clear on a cold start.
+                tasks.push(self.reload_map(!self.map_ready()));
             }
         }
         Task::batch(tasks)
@@ -1198,6 +1346,11 @@ impl AppModel {
         self.map_generation = self.map_generation.wrapping_add(1);
         self.tile_cache.clear();
         self.tile_cache_epoch = self.tile_cache_epoch.wrapping_add(1);
+        self.tile_inflight.clear();
+        self.flat_ready = false;
+        self.relief_paint_token = self.relief_paint_token.wrapping_add(1);
+        self.relief_paint_inflight = false;
+        self.relief_paint_pending = false;
         self.backfill_offsets_after_ready = None;
         self.map_handle = None;
         self.frames_ready.clear();
@@ -1238,6 +1391,11 @@ impl AppModel {
         if clear_cache {
             self.tile_cache.clear();
             self.tile_cache_epoch = self.tile_cache_epoch.wrapping_add(1);
+            self.tile_inflight.clear();
+            self.flat_ready = false;
+            self.relief_paint_token = self.relief_paint_token.wrapping_add(1);
+            self.relief_paint_inflight = false;
+            self.relief_paint_pending = false;
             self.frames_ready.clear();
             self.map_handle = None;
             self.relief_ground = None;
@@ -1245,8 +1403,8 @@ impl AppModel {
             self.relief_empty = false;
         }
         self.backfill_offsets_after_ready = None;
-        // Keep the last composite on screen while edge tiles refill after pan.
-        self.map_loading = self.map_handle.is_none();
+        // Keep the last map on screen while edge tiles refill after pan.
+        self.map_loading = !self.flat_ready && self.map_handle.is_none();
         self.map_error = None;
         let kind = basemap_kind(&self.config);
         let zoom = self.zoom;
@@ -1410,16 +1568,26 @@ impl AppModel {
         if self.shown_offset != frame.offset_minutes {
             return false;
         }
-        if frame.radar_tiles == 0 && self.map_handle.is_some() {
+        if frame.radar_tiles == 0 && self.map_ready() {
             // Keep the previous snapshot; do not paint pale holes over it.
             return false;
         }
         if self.radar_mode == RadarMode::Relief {
-            self.recompose_current();
-            return self.map_handle.is_some();
+            self.radar_tiles = frame.radar_tiles;
+            // Async paint; keep prior handle until ReliefPainted lands.
+            return self.map_handle.is_some() || frame.radar_tiles > 0 || self.flat_ready;
         }
+        // Flat: tiles are already in cache; stage redraws from plan_tiles.
         self.radar_tiles = frame.radar_tiles;
-        self.present_snapshot(frame.width, frame.height, frame.pixels, zoom, pan_x, pan_y);
+        // Load finished even when radar tiles are missing (basemap / pale stage).
+        self.flat_ready = true;
+        self.map_loading = false;
+        self.settled_zoom = zoom;
+        self.settled_pan_x = pan_x;
+        self.settled_pan_y = pan_y;
+        let (view_width, view_height) = self.map_size();
+        self.settled_width = view_width;
+        self.settled_height = view_height;
         true
     }
 
@@ -1579,7 +1747,7 @@ impl AppModel {
     /// edge tiles for the shown frame and every frame already ready, then
     /// present once the camera is still.
     fn refresh_visible_map(&mut self) -> Task<cosmic::Action<Message>> {
-        if self.map_handle.is_none() || self.frames_ready.is_empty() {
+        if !self.map_ready() || self.frames_ready.is_empty() {
             return self.reload_map(false);
         }
         let Some(place) = self.place.clone() else {
@@ -1684,6 +1852,16 @@ impl AppModel {
                 // Cache-only paint. settle_now bumps map_generation and cancels in-flight
                 // fullscreen refreshes, which freezes playback on large maps.
                 self.gesturing = false;
+                if self.radar_mode == RadarMode::Flat {
+                    let plan = self.stage_plan();
+                    self.radar_tiles = plan.radar_tiles;
+                    self.flat_ready = true;
+                    self.map_loading = false;
+                    if plan.radar_tiles > 0 {
+                        return Task::none();
+                    }
+                    return self.schedule_settle();
+                }
                 if self.recompose_current() {
                     return Task::none();
                 }
@@ -1795,19 +1973,29 @@ impl AppModel {
         }
     }
 
-    /// Mark the camera live. [`RadarStage`] applies `board_transform` until settle
-    /// repaints tiles once at the display pixel ratio.
+    /// Mark the camera live. Flat redraws from the tile stage; Relief paints on a
+    /// throttle. Live tile fetch fills newly exposed tiles while gesturing.
     fn paint_gesture(&mut self) -> Task<cosmic::Action<Message>> {
         self.gesturing = true;
         self.gesture_hint = false;
+        let mut tasks = vec![self.schedule_settle(), self.request_live_tiles()];
         if matches!(self.drag, Some(DragState::Orbit { .. })) {
             let now = Instant::now();
             if relief_orbit_paint_due(self.relief_orbit_paint_at, now) {
                 self.relief_orbit_paint_at = Some(now);
                 self.paint_relief_from_cache();
             }
+        } else if self.radar_mode == RadarMode::Relief {
+            tasks.push(self.schedule_relief_paint(false));
+        } else if self.radar_mode == RadarMode::Flat {
+            let plan = self.stage_plan();
+            self.radar_tiles = plan.radar_tiles;
+            if self.flat_ready || plan.radar_tiles > 0 {
+                self.flat_ready = true;
+                self.map_loading = false;
+            }
         }
-        self.schedule_settle()
+        Task::batch(tasks)
     }
 
     fn schedule_settle(&mut self) -> Task<cosmic::Action<Message>> {
@@ -1823,7 +2011,206 @@ impl AppModel {
         self.gesturing = false;
         self.settle_token = self.settle_token.wrapping_add(1);
         self.apply_deferred_shown_offset();
-        self.refresh_visible_map()
+        let refresh = self.refresh_visible_map();
+        if self.radar_mode == RadarMode::Relief {
+            return Task::batch([refresh, self.schedule_relief_paint(true)]);
+        }
+        refresh
+    }
+
+    fn request_live_tiles(&mut self) -> Task<cosmic::Action<Message>> {
+        let now = Instant::now();
+        if self
+            .last_live_fetch_at
+            .is_some_and(|last| now.duration_since(last) < LIVE_FETCH)
+        {
+            return Task::none();
+        }
+        let Some(place) = self.place.clone() else {
+            return Task::none();
+        };
+        self.last_live_fetch_at = Some(now);
+        let kind = basemap_kind(&self.config);
+        let request = mapload::MapRequest {
+            latitude: place.latitude,
+            longitude: place.longitude,
+            zoom: self.zoom,
+            pan_x: self.pan_x,
+            pan_y: self.pan_y,
+            view_width: self.map_size().0,
+            view_height: self.map_size().1,
+            pixel_ratio: self.pixel_ratio,
+            offset_minutes: self.shown_offset,
+        };
+        let frames = self.radar_frames.clone();
+        let jobs = mapload::live_fetch_jobs(
+            &self.tile_cache,
+            &kind,
+            &request,
+            &frames,
+            &self.tile_inflight,
+        );
+        if jobs.is_empty() {
+            return Task::none();
+        }
+        let keys: Vec<TileKey> = jobs.iter().map(|(key, _, _)| *key).collect();
+        for key in &keys {
+            self.tile_inflight.insert(*key);
+        }
+        let cache_epoch = self.tile_cache_epoch;
+        let mut cache = self.tile_cache.clone();
+        cosmic::task::future(async move {
+            let Ok(client) = HttpClient::new() else {
+                return Message::TilesFetched {
+                    cache_epoch,
+                    keys,
+                    cache: Box::new(cache),
+                };
+            };
+            mapload::fetch_tile_jobs(&client, &mut cache, jobs).await;
+            Message::TilesFetched {
+                cache_epoch,
+                keys,
+                cache: Box::new(cache),
+            }
+        })
+    }
+
+    fn schedule_relief_paint(&mut self, force: bool) -> Task<cosmic::Action<Message>> {
+        let now = Instant::now();
+        if self.relief_paint_inflight {
+            // One active paint; remember to run again with the latest camera.
+            self.relief_paint_pending = true;
+            return Task::none();
+        }
+        if !force
+            && self
+                .last_relief_paint_at
+                .is_some_and(|last| now.duration_since(last) < RELIEF_PAINT)
+        {
+            self.relief_paint_pending = true;
+            return Task::none();
+        }
+        let Some(place) = self.place.clone() else {
+            return Task::none();
+        };
+        self.relief_paint_pending = false;
+        self.relief_paint_inflight = true;
+        self.last_relief_paint_at = Some(now);
+        self.relief_paint_token = self.relief_paint_token.wrapping_add(1);
+        let token = self.relief_paint_token;
+        let map_generation = self.map_generation;
+        let cache_epoch = self.tile_cache_epoch;
+        let kind = basemap_kind(&self.config);
+        let zoom = self.zoom;
+        let pan_x = self.pan_x;
+        let pan_y = self.pan_y;
+        let (view_width, view_height) = self.map_size();
+        let pixel_ratio = self.pixel_ratio;
+        let shown_offset = self.shown_offset;
+        let relief_camera = self.relief_camera;
+        let cache = self.tile_cache.clone();
+        cosmic::task::future(async move {
+            let (viewport, frac_scale) = mapload::viewport_for_live(
+                place.latitude,
+                place.longitude,
+                zoom,
+                pan_x,
+                pan_y,
+                view_width,
+                view_height,
+            );
+            let present = mapload::PresentScale {
+                frac_scale,
+                view_width,
+                view_height,
+                pixel_ratio,
+            };
+            let Ok((ground, radar, radar_tiles)) =
+                mapload::compose_relief_layers(&cache, &kind, &viewport, present, shown_offset)
+            else {
+                return Message::ReliefPainted {
+                    token,
+                    map_generation,
+                    cache_epoch,
+                    offset_minutes: shown_offset,
+                    zoom,
+                    pan_x,
+                    pan_y,
+                    width: 1,
+                    height: 1,
+                    pixels: vec![0; 4],
+                    ground: Raster {
+                        width: 1,
+                        height: 1,
+                        pixels: vec![0; 4],
+                    },
+                    field: EchoField {
+                        cols: 1,
+                        rows: 1,
+                        height: vec![0.0],
+                        color: vec![0.0, 0.0, 0.0],
+                    },
+                    radar_tiles: 0,
+                    empty: true,
+                };
+            };
+            let (cols, rows) = echo_grid(radar.width, radar.height);
+            let echoes = sample_echoes(&radar.pixels, radar.width, radar.height, cols, rows);
+            let empty = echoes.is_empty();
+            let field = build_echo_field(&echoes, cols, rows);
+            let painted = render_relief(&ground, &field, &relief_camera);
+            Message::ReliefPainted {
+                token,
+                map_generation,
+                cache_epoch,
+                offset_minutes: shown_offset,
+                zoom,
+                pan_x,
+                pan_y,
+                width: painted.width,
+                height: painted.height,
+                pixels: painted.pixels,
+                ground,
+                field,
+                radar_tiles,
+                empty,
+            }
+        })
+    }
+
+    pub(crate) fn stage_plan(&self) -> StagePlan {
+        let Some(place) = &self.place else {
+            return StagePlan {
+                basemap: Vec::new(),
+                radar: Vec::new(),
+                pin: Point::ORIGIN,
+                radar_tiles: 0,
+            };
+        };
+        let (view_width, view_height) = self.map_size();
+        stage::plan_tiles(
+            &self.tile_cache,
+            &basemap_kind(&self.config),
+            place,
+            GestureCamera {
+                zoom: self.zoom,
+                pan_x: self.pan_x,
+                pan_y: self.pan_y,
+            },
+            view_width,
+            view_height,
+            self.shown_offset,
+        )
+    }
+
+    /// True when Flat or Relief has something to show (tiles or a Relief bitmap).
+    pub(crate) fn map_ready(&self) -> bool {
+        self.flat_ready || self.map_handle.is_some()
+    }
+
+    pub(crate) fn flat_stage_ready(&self) -> bool {
+        self.flat_ready
     }
 
     fn schedule_prefetch(&mut self) -> Task<cosmic::Action<Message>> {
@@ -2171,7 +2558,7 @@ impl AppModel {
 
     /// Show the pan/zoom hint until the first map gesture paints a frame.
     pub(crate) fn show_gesture_hint(&self) -> bool {
-        self.gesture_hint && self.map_handle.is_some()
+        self.gesture_hint && self.map_ready()
     }
 
     pub(crate) fn current_frame_caption(&self) -> String {

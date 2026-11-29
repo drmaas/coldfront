@@ -6,24 +6,62 @@
 //! without refetching. Radar frames load only when the Radar tab needs them.
 //! Each IEM radar tile is denoised once at 256×256 and stored in the cache.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
 use coldfront_core::{
-    Alert, DecodedTile, Error, Forecast, HttpClient, MapCamera, MapViewport, Place, RadarFrame,
-    Raster, compose_viewport, compose_viewport_ground, compose_viewport_radar_layer,
-    decode_map_tile, denoise_radar_png, has_resolved_coordinates, iem_tile_url, is_us_zip,
-    map_viewport, maptiler_tile_url, osm_tile_url, radar_frame_at, scale_raster, tile_camera,
+    Alert, DecodedTile, Error, Forecast, HttpClient, LIVE_TILE_MARGIN, MapCamera, MapViewport,
+    Place, RadarFrame, Raster, compose_viewport, compose_viewport_ground,
+    compose_viewport_radar_layer, decode_map_tile, denoise_radar_png, has_resolved_coordinates,
+    iem_tile_url, is_us_zip, map_viewport, maptiler_tile_url, osm_tile_url, radar_frame_at,
+    scale_raster, tile_camera,
 };
+use cosmic::iced::widget::image::Handle;
 
 /// Compact Radar tab image. Near full popup content width so the on-map timeline
 /// (lookback · slider · Now · Play · speed) fits beside the zoom plate.
 pub const MAP_VIEW_WIDTH: u32 = 416;
 pub const MAP_VIEW_HEIGHT: u32 = 220;
 const TILE_MARGIN: u32 = 1;
-const DENOISE_CAP: usize = 512;
-const BASEMAP_CAP: usize = 256;
+const DENOISE_CAP: usize = 1024;
+const BASEMAP_CAP: usize = 512;
+/// Max tiles per live-fetch batch while gesturing.
+pub const LIVE_FETCH_BATCH: usize = 24;
+
+/// Shared RGBA bytes so the iced handle and decoded tile do not double memory.
+struct SharedPixels(DecodedTile);
+
+impl AsRef<[u8]> for SharedPixels {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_raw()
+    }
+}
+
+/// One decoded tile plus a GPU handle created once at insert.
+#[derive(Clone)]
+pub struct CachedTile {
+    pub image: DecodedTile,
+    pub handle: Handle,
+}
+
+impl fmt::Debug for CachedTile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CachedTile")
+            .field("width", &self.image.width())
+            .field("height", &self.image.height())
+            .finish_non_exhaustive()
+    }
+}
+
+fn handle_for(image: &DecodedTile) -> Handle {
+    Handle::from_rgba(
+        image.width(),
+        image.height(),
+        cosmic::iced::core::Bytes::from_owner(SharedPixels(Arc::clone(image))),
+    )
+}
 
 #[derive(Clone)]
 pub enum BasemapKind {
@@ -60,23 +98,23 @@ pub struct LoadedFrame {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum TileLayer {
+pub enum TileLayer {
     MapTiler,
     Osm,
     Radar { offset_minutes: u32 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct TileKey {
-    layer: TileLayer,
-    zoom: u32,
-    x: u32,
-    y: u32,
+pub struct TileKey {
+    pub layer: TileLayer,
+    pub zoom: u32,
+    pub x: u32,
+    pub y: u32,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TileCache {
-    tiles: HashMap<TileKey, Option<DecodedTile>>,
+    tiles: HashMap<TileKey, Option<CachedTile>>,
     /// Insertion order for denoised radar tiles (LRU eviction at [`DENOISE_CAP`]).
     denoise_order: VecDeque<TileKey>,
     /// Insertion order for basemap tiles (LRU eviction at [`BASEMAP_CAP`]).
@@ -100,7 +138,7 @@ impl TileCache {
                 let is_radar = matches!(key.layer, TileLayer::Radar { .. });
                 let is_basemap = matches!(key.layer, TileLayer::MapTiler | TileLayer::Osm);
                 let already = matches!(self.tiles.get(key), Some(Some(_)));
-                self.tiles.insert(*key, Some(Arc::clone(tile)));
+                self.tiles.insert(*key, Some(tile.clone()));
                 if is_radar && !already {
                     self.touch_denoise(*key);
                 }
@@ -111,14 +149,27 @@ impl TileCache {
         }
     }
 
-    fn get(&self, key: TileKey) -> Option<&Option<DecodedTile>> {
+    fn get(&self, key: TileKey) -> Option<&Option<CachedTile>> {
         self.tiles.get(&key)
     }
 
-    fn insert_ok(&mut self, key: TileKey, tile: DecodedTile) {
+    /// Successful tile for a key, if present.
+    #[must_use]
+    pub fn lookup(&self, key: TileKey) -> Option<&CachedTile> {
+        self.get(key).and_then(Option::as_ref)
+    }
+
+    /// Successful tile by layer coordinates.
+    #[must_use]
+    pub fn lookup_xy(&self, layer: TileLayer, zoom: u32, x: u32, y: u32) -> Option<&CachedTile> {
+        self.lookup(TileKey { layer, zoom, x, y })
+    }
+
+    pub(crate) fn insert_ok(&mut self, key: TileKey, image: DecodedTile) {
         let is_radar = matches!(key.layer, TileLayer::Radar { .. });
         let is_basemap = matches!(key.layer, TileLayer::MapTiler | TileLayer::Osm);
-        self.tiles.insert(key, Some(tile));
+        let handle = handle_for(&image);
+        self.tiles.insert(key, Some(CachedTile { image, handle }));
         if is_radar {
             self.touch_denoise(key);
         }
@@ -166,6 +217,17 @@ impl TileCache {
     /// True when the cache has no successful tile yet (absent or prior miss).
     fn needs_fetch(&self, key: TileKey) -> bool {
         !matches!(self.get(key), Some(Some(_)))
+    }
+
+    /// Count of successful radar tiles for an offset at this viewport.
+    #[must_use]
+    pub fn radar_tile_count(&self, viewport: &MapViewport, offset_minutes: u32) -> usize {
+        let layer = TileLayer::Radar { offset_minutes };
+        viewport
+            .tile_coords()
+            .iter()
+            .filter(|&&(x, y)| self.lookup_xy(layer, viewport.zoom, x, y).is_some())
+            .count()
     }
 }
 
@@ -225,6 +287,52 @@ pub fn viewport_for(
     view_width: u32,
     view_height: u32,
 ) -> (MapViewport, f64) {
+    viewport_for_margin(
+        latitude,
+        longitude,
+        zoom,
+        pan_x,
+        pan_y,
+        view_width,
+        view_height,
+        TILE_MARGIN,
+    )
+}
+
+/// Viewport with the live-gesture tile margin.
+#[must_use]
+pub fn viewport_for_live(
+    latitude: f64,
+    longitude: f64,
+    zoom: f64,
+    pan_x: f64,
+    pan_y: f64,
+    view_width: u32,
+    view_height: u32,
+) -> (MapViewport, f64) {
+    viewport_for_margin(
+        latitude,
+        longitude,
+        zoom,
+        pan_x,
+        pan_y,
+        view_width,
+        view_height,
+        LIVE_TILE_MARGIN,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn viewport_for_margin(
+    latitude: f64,
+    longitude: f64,
+    zoom: f64,
+    pan_x: f64,
+    pan_y: f64,
+    view_width: u32,
+    view_height: u32,
+    margin: u32,
+) -> (MapViewport, f64) {
     let tile = tile_camera(zoom, pan_x, pan_y, view_width, view_height);
     let viewport = map_viewport(MapCamera {
         latitude,
@@ -234,7 +342,7 @@ pub fn viewport_for(
         pan_y: tile.pan_y,
         view_width: tile.view_width,
         view_height: tile.view_height,
-        margin: TILE_MARGIN,
+        margin,
     });
     (viewport, tile.scale)
 }
@@ -319,16 +427,14 @@ pub async fn ensure_map_frames(
 #[must_use]
 pub fn lookback_ready_offsets(
     cache: &TileCache,
-    kind: &BasemapKind,
+    _kind: &BasemapKind,
     viewport: &MapViewport,
-    present: PresentScale,
+    _present: PresentScale,
     attempted: &[u32],
 ) -> Vec<u32> {
     let mut newly_ready = Vec::new();
     for offset in attempted {
-        if let Ok(frame) = compose_cached(cache, kind, viewport, present, *offset)
-            && frame.radar_tiles > 0
-        {
+        if cache.radar_tile_count(viewport, *offset) > 0 {
             newly_ready.push(*offset);
         }
     }
@@ -445,7 +551,7 @@ pub fn compose_cached(
             };
             match cache.get(key) {
                 None | Some(None) => basemap.push(None),
-                Some(Some(tile)) => basemap.push(Some(Arc::clone(tile))),
+                Some(Some(tile)) => basemap.push(Some(Arc::clone(&tile.image))),
             }
         } else {
             basemap.push(None);
@@ -460,7 +566,7 @@ pub fn compose_cached(
             None | Some(None) => radar.push(None),
             Some(Some(tile)) => {
                 radar_tiles += 1;
-                radar.push(Some(Arc::clone(tile)));
+                radar.push(Some(Arc::clone(&tile.image)));
             }
         }
     }
@@ -503,7 +609,7 @@ pub fn compose_relief_layers(
             };
             match cache.get(key) {
                 None | Some(None) => basemap.push(None),
-                Some(Some(tile)) => basemap.push(Some(Arc::clone(tile))),
+                Some(Some(tile)) => basemap.push(Some(Arc::clone(&tile.image))),
             }
         } else {
             basemap.push(None);
@@ -518,7 +624,7 @@ pub fn compose_relief_layers(
             None | Some(None) => radar.push(None),
             Some(Some(tile)) => {
                 radar_tiles += 1;
-                radar.push(Some(Arc::clone(tile)));
+                radar.push(Some(Arc::clone(&tile.image)));
             }
         }
     }
@@ -544,13 +650,13 @@ fn present_raster(raster: &Raster, present: PresentScale) -> Raster {
     scale_raster(raster, out_w, out_h)
 }
 
-async fn fill_viewport_tiles(
-    client: &HttpClient,
-    cache: &mut TileCache,
+fn missing_for_viewport(
+    cache: &TileCache,
     kind: &BasemapKind,
     viewport: &MapViewport,
     frame: &RadarFrame,
-) {
+    inflight: Option<&HashSet<TileKey>>,
+) -> Vec<(TileKey, String, bool)> {
     let mut missing: Vec<(TileKey, String, bool)> = Vec::new();
     for (x, y) in viewport.tile_coords() {
         match kind {
@@ -561,7 +667,9 @@ async fn fill_viewport_tiles(
                     x,
                     y,
                 };
-                if cache.needs_fetch(tile_key) {
+                if cache.needs_fetch(tile_key)
+                    && inflight.is_none_or(|set| !set.contains(&tile_key))
+                {
                     missing.push((tile_key, maptiler_tile_url(viewport.zoom, x, y, key), false));
                 }
             }
@@ -572,7 +680,9 @@ async fn fill_viewport_tiles(
                     x,
                     y,
                 };
-                if cache.needs_fetch(tile_key) {
+                if cache.needs_fetch(tile_key)
+                    && inflight.is_none_or(|set| !set.contains(&tile_key))
+                {
                     missing.push((tile_key, osm_tile_url(viewport.zoom, x, y), false));
                 }
             }
@@ -586,7 +696,7 @@ async fn fill_viewport_tiles(
             x,
             y,
         };
-        if cache.needs_fetch(radar_key) {
+        if cache.needs_fetch(radar_key) && inflight.is_none_or(|set| !set.contains(&radar_key)) {
             missing.push((
                 radar_key,
                 iem_tile_url(&frame.layer, viewport.zoom, x, y),
@@ -594,6 +704,17 @@ async fn fill_viewport_tiles(
             ));
         }
     }
+    missing
+}
+
+async fn fill_viewport_tiles(
+    client: &HttpClient,
+    cache: &mut TileCache,
+    kind: &BasemapKind,
+    viewport: &MapViewport,
+    frame: &RadarFrame,
+) {
+    let missing = missing_for_viewport(cache, kind, viewport, frame, None);
     if missing.is_empty() {
         return;
     }
@@ -603,6 +724,63 @@ async fn fill_viewport_tiles(
     });
     for (key, bytes, denoise) in futures::future::join_all(downloads).await {
         // Leave failures absent so the next settle can retry.
+        let Some(bytes) = bytes else {
+            continue;
+        };
+        cache.store_fetched(key, bytes, denoise);
+    }
+}
+
+/// Keys and URLs for a live-fetch batch at the gesture camera.
+#[must_use]
+pub fn live_fetch_jobs(
+    cache: &TileCache,
+    kind: &BasemapKind,
+    request: &MapRequest,
+    frozen_frames: &[RadarFrame],
+    inflight: &HashSet<TileKey>,
+) -> Vec<(TileKey, String, bool)> {
+    let (viewport, _) = viewport_for_live(
+        request.latitude,
+        request.longitude,
+        request.zoom,
+        request.pan_x,
+        request.pan_y,
+        request.view_width,
+        request.view_height,
+    );
+    let frame = resolve_frame(request.offset_minutes, frozen_frames);
+    let mut missing = missing_for_viewport(cache, kind, &viewport, &frame, Some(inflight));
+    // Prefer tiles inside the core view (no margin) by sorting margin tiles later.
+    let (core, _) = viewport_for(
+        request.latitude,
+        request.longitude,
+        request.zoom,
+        request.pan_x,
+        request.pan_y,
+        request.view_width,
+        request.view_height,
+    );
+    let core_set: HashSet<(u32, u32)> = core.tile_coords().into_iter().collect();
+    missing.sort_by_key(|(key, _, _)| !core_set.contains(&(key.x, key.y)));
+    missing.truncate(LIVE_FETCH_BATCH);
+    missing
+}
+
+/// Fetch a prepared live batch into `cache`.
+pub async fn fetch_tile_jobs(
+    client: &HttpClient,
+    cache: &mut TileCache,
+    jobs: Vec<(TileKey, String, bool)>,
+) {
+    if jobs.is_empty() {
+        return;
+    }
+    let downloads = jobs.into_iter().map(|(key, url, denoise)| {
+        let client = client.clone();
+        async move { (key, client.get_bytes(&url).await.ok(), denoise) }
+    });
+    for (key, bytes, denoise) in futures::future::join_all(downloads).await {
         let Some(bytes) = bytes else {
             continue;
         };
@@ -645,10 +823,14 @@ mod tests {
                 )),
             );
         }
-        assert!(cache.get(basemap_key(0)).is_none());
-        assert!(cache.get(basemap_key(3)).is_none());
-        assert!(cache.get(basemap_key(4)).is_some());
-        assert!(cache.get(basemap_key((BASEMAP_CAP + 3) as u32)).is_some());
+        assert!(cache.lookup(basemap_key(0)).is_none());
+        assert!(cache.lookup(basemap_key(3)).is_none());
+        assert!(cache.lookup(basemap_key(4)).is_some());
+        assert!(
+            cache
+                .lookup(basemap_key((BASEMAP_CAP + 3) as u32))
+                .is_some()
+        );
     }
 
     #[test]
@@ -704,7 +886,7 @@ mod tests {
         let mut cache = TileCache::default();
         let key = radar_key(0, 1);
         cache.store_fetched(key, b"not-a-png".to_vec(), true);
-        assert!(!matches!(cache.get(key), Some(Some(_))));
+        assert!(cache.lookup(key).is_none());
     }
 
     #[test]

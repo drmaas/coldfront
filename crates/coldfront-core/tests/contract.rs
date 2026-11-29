@@ -7,14 +7,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use coldfront_core::{
-    OrthoFit, RadarLookback, RadarSpeed, RouteTarget, applet_radar_frames_at,
+    LIVE_TILE_MARGIN, OrthoFit, RadarLookback, RadarSpeed, RouteTarget, applet_radar_frames_at,
     applet_radar_frames_for, applet_radar_interval_ms, band_height, chart_points, day_label,
     describe, display_icon, display_temperature, display_wind_mph, fit_ortho_half_extents,
     forecast_url, format_as_of, format_clock_time, format_radar_clock, hour_label, iem_tile_url,
     is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours, parse_alerts,
     parse_geocode_search, parse_open_meteo, parse_route_path, parse_zippopotam,
-    place_from_geocode_hit, range_placement, round_half_away_from_zero, tile_window,
-    web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
+    place_from_geocode_hit, range_placement, round_half_away_from_zero, tile_fallbacks,
+    tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
 };
 use serde_json::Value;
 
@@ -354,6 +354,54 @@ fn radar_tiles_and_frames_match_the_contract() {
     assert_eq!(
         iem_tile_url("q2-hsr-900913", point.zoom, point.x, point.y),
         tile["url"].as_str().unwrap()
+    );
+    assert_eq!(
+        LIVE_TILE_MARGIN,
+        contract["live_tile_margin"].as_u64().unwrap() as u32
+    );
+    let fallbacks = &contract["tile_fallbacks"];
+    let interior = &fallbacks["interior"];
+    let list = tile_fallbacks(
+        interior["zoom"].as_u64().unwrap() as u32,
+        interior["x"].as_u64().unwrap() as u32,
+        interior["y"].as_u64().unwrap() as u32,
+    );
+    let expected = interior["entries"].as_array().unwrap();
+    assert_eq!(list.len(), expected.len());
+    for (actual, want) in list.iter().zip(expected) {
+        assert_eq!(actual.zoom, want["zoom"].as_u64().unwrap() as u32);
+        assert_eq!(actual.x, want["x"].as_u64().unwrap() as u32);
+        assert_eq!(actual.y, want["y"].as_u64().unwrap() as u32);
+        assert_eq!(actual.src_x, want["src_x"].as_u64().unwrap() as u32);
+        assert_eq!(actual.src_y, want["src_y"].as_u64().unwrap() as u32);
+        assert_eq!(actual.src_w, want["src_w"].as_u64().unwrap() as u32);
+        assert_eq!(actual.src_h, want["src_h"].as_u64().unwrap() as u32);
+        assert_eq!(actual.dest_x, want["dest_x"].as_u64().unwrap() as u32);
+        assert_eq!(actual.dest_y, want["dest_y"].as_u64().unwrap() as u32);
+        assert_eq!(actual.dest_w, want["dest_w"].as_u64().unwrap() as u32);
+        assert_eq!(actual.dest_h, want["dest_h"].as_u64().unwrap() as u32);
+    }
+    let min_zoom = &fallbacks["min_zoom"];
+    let min_list = tile_fallbacks(
+        min_zoom["zoom"].as_u64().unwrap() as u32,
+        min_zoom["x"].as_u64().unwrap() as u32,
+        min_zoom["y"].as_u64().unwrap() as u32,
+    );
+    assert_eq!(min_list.len(), min_zoom["count"].as_u64().unwrap() as usize);
+    assert_eq!(
+        min_list[0].zoom,
+        min_zoom["first_zoom"].as_u64().unwrap() as u32
+    );
+    let max_zoom = &fallbacks["max_zoom"];
+    let max_list = tile_fallbacks(
+        max_zoom["zoom"].as_u64().unwrap() as u32,
+        max_zoom["x"].as_u64().unwrap() as u32,
+        max_zoom["y"].as_u64().unwrap() as u32,
+    );
+    assert_eq!(max_list.len(), max_zoom["count"].as_u64().unwrap() as usize);
+    assert_eq!(
+        max_list[0].zoom,
+        max_zoom["first_zoom"].as_u64().unwrap() as u32
     );
 
     let window = &contract["window"];

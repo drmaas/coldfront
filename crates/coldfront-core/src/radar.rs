@@ -18,6 +18,8 @@ pub const MAP_DISPLAY_HEIGHT: u32 = 260;
 pub const APPLET_ZOOM_MIN: u32 = 5;
 pub const APPLET_ZOOM_MAX: u32 = 11;
 pub const TILE_SIZE: u32 = 256;
+/// Extra tiles around the live viewport while gesturing.
+pub const LIVE_TILE_MARGIN: u32 = 2;
 /// Default web radar playback interval (1×).
 pub const WEB_RADAR_INTERVAL_MS: u32 = 750;
 /// Default applet radar playback interval (1×).
@@ -127,6 +129,27 @@ pub struct Raster {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+}
+
+/// Alternate tile to draw when `(zoom, x, y)` is not cached yet.
+///
+/// Ancestors come first (z-1 then z-2), then the four children at z+1.
+/// `src_*` is the sample rect inside the fallback tile (0..256).
+/// `dest_*` is where that sample lands inside the missing tile's screen rect
+/// (also 0..256). Scale both by the live screen size of one tile when drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileFallback {
+    pub zoom: u32,
+    pub x: u32,
+    pub y: u32,
+    pub src_x: u32,
+    pub src_y: u32,
+    pub src_w: u32,
+    pub src_h: u32,
+    pub dest_x: u32,
+    pub dest_y: u32,
+    pub dest_w: u32,
+    pub dest_h: u32,
 }
 
 /// Tile grid and crop for an interactive map view (pan/zoom).
@@ -474,6 +497,67 @@ pub fn zoom_toward(
         pan_x: factor * (width / 2.0 + camera.pan_x - origin_x) - width / 2.0 + origin_x,
         pan_y: factor * (height / 2.0 + camera.pan_y - origin_y) - height / 2.0 + origin_y,
     }
+}
+
+/// Ordered parent/child substitutes for a missing tile at `(zoom, x, y)`.
+///
+/// Zoom is clamped to [`APPLET_ZOOM_MIN`]..=[`APPLET_ZOOM_MAX`]. Ancestors
+/// outside the min zoom and children outside the max zoom are omitted.
+#[must_use]
+pub fn tile_fallbacks(zoom: u32, x: u32, y: u32) -> Vec<TileFallback> {
+    let zoom = zoom.clamp(APPLET_ZOOM_MIN, APPLET_ZOOM_MAX);
+    let limit = 1u32 << zoom;
+    let x = x.min(limit.saturating_sub(1));
+    let y = y.min(limit.saturating_sub(1));
+    let mut out = Vec::with_capacity(6);
+
+    for steps in 1u32..=2 {
+        let parent_zoom = zoom.saturating_sub(steps);
+        if parent_zoom < APPLET_ZOOM_MIN || parent_zoom >= zoom {
+            continue;
+        }
+        let shift = steps;
+        let parent_x = x >> shift;
+        let parent_y = y >> shift;
+        let cell = TILE_SIZE >> shift;
+        let src_x = (x & ((1 << shift) - 1)) * cell;
+        let src_y = (y & ((1 << shift) - 1)) * cell;
+        out.push(TileFallback {
+            zoom: parent_zoom,
+            x: parent_x,
+            y: parent_y,
+            src_x,
+            src_y,
+            src_w: cell,
+            src_h: cell,
+            dest_x: 0,
+            dest_y: 0,
+            dest_w: TILE_SIZE,
+            dest_h: TILE_SIZE,
+        });
+    }
+
+    let child_zoom = zoom + 1;
+    if child_zoom <= APPLET_ZOOM_MAX {
+        let half = TILE_SIZE / 2;
+        for (dx, dy) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+            out.push(TileFallback {
+                zoom: child_zoom,
+                x: x * 2 + dx,
+                y: y * 2 + dy,
+                src_x: 0,
+                src_y: 0,
+                src_w: TILE_SIZE,
+                src_h: TILE_SIZE,
+                dest_x: dx * half,
+                dest_y: dy * half,
+                dest_w: half,
+                dest_h: half,
+            });
+        }
+    }
+
+    out
 }
 
 /// Map a continuous zoom onto the integer [`map_viewport`] camera.
@@ -843,9 +927,9 @@ mod tests {
 
     use super::{
         APPLET_ZOOM_MAX, APPLET_ZOOM_MIN, DecodedTile, GestureCamera, MAP_DISPLAY_HEIGHT,
-        MAP_DISPLAY_WIDTH, MapCamera, MapViewport, TileWindow, compose_radar_map, compose_viewport,
-        decode_map_tile, map_viewport, pin_mercator, radar_layer, snapshot_transform,
-        world_to_screen, zoom_toward,
+        MAP_DISPLAY_WIDTH, MapCamera, MapViewport, TILE_SIZE, TileWindow, compose_radar_map,
+        compose_viewport, decode_map_tile, map_viewport, pin_mercator, radar_layer,
+        snapshot_transform, tile_fallbacks, world_to_screen, zoom_toward,
     };
     use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
     use jiff::Timestamp;
@@ -1095,6 +1179,52 @@ mod tests {
         assert!((xform.scale - 1.0).abs() < 1e-12);
         assert!(xform.tx.abs() < 1e-10);
         assert!(xform.ty.abs() < 1e-10);
+    }
+
+    #[test]
+    fn tile_fallbacks_lists_ancestors_then_children() {
+        let list = tile_fallbacks(7, 30, 47);
+        assert_eq!(list.len(), 6);
+        assert_eq!(list[0].zoom, 6);
+        assert_eq!(list[0].x, 15);
+        assert_eq!(list[0].y, 23);
+        assert_eq!(list[0].src_x, 0);
+        assert_eq!(list[0].src_y, 128);
+        assert_eq!(list[0].src_w, 128);
+        assert_eq!(list[0].dest_w, TILE_SIZE);
+        assert_eq!(list[1].zoom, 5);
+        assert_eq!(list[1].x, 7);
+        assert_eq!(list[1].y, 11);
+        assert_eq!(list[1].src_x, 128);
+        assert_eq!(list[1].src_y, 192);
+        assert_eq!(list[1].src_w, 64);
+        assert_eq!(list[2].zoom, 8);
+        assert_eq!(list[2].x, 60);
+        assert_eq!(list[2].y, 94);
+        assert_eq!(list[2].dest_x, 0);
+        assert_eq!(list[2].dest_y, 0);
+        assert_eq!(list[2].dest_w, 128);
+        assert_eq!(list[5].x, 61);
+        assert_eq!(list[5].y, 95);
+        assert_eq!(list[5].dest_x, 128);
+        assert_eq!(list[5].dest_y, 128);
+    }
+
+    #[test]
+    fn tile_fallbacks_omits_ancestors_at_min_zoom() {
+        let list = tile_fallbacks(APPLET_ZOOM_MIN, 4, 5);
+        assert!(list.iter().all(|item| item.zoom > APPLET_ZOOM_MIN));
+        assert_eq!(list.len(), 4);
+        assert_eq!(list[0].zoom, APPLET_ZOOM_MIN + 1);
+    }
+
+    #[test]
+    fn tile_fallbacks_omits_children_at_max_zoom() {
+        let list = tile_fallbacks(APPLET_ZOOM_MAX, 100, 200);
+        assert!(list.iter().all(|item| item.zoom < APPLET_ZOOM_MAX));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].zoom, APPLET_ZOOM_MAX - 1);
+        assert_eq!(list[1].zoom, APPLET_ZOOM_MAX - 2);
     }
 
     #[test]

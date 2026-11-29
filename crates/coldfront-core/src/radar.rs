@@ -5,6 +5,8 @@
 //! libcosmic has no map widget. The applet fetches these tiles and draws the
 //! composited image. The web app uses the same URL and frame list.
 
+use std::sync::Arc;
+
 use crate::error::Error;
 use crate::units::round_half_away_from_zero;
 use image::{Rgba, RgbaImage, imageops};
@@ -24,6 +26,9 @@ pub const APPLET_RADAR_INTERVAL_MS: u32 = 800;
 pub const WEB_RADAR_STEP_MINUTES: u32 = 5;
 /// Applet frame step in minutes (2h and 3h lookbacks).
 pub const APPLET_RADAR_STEP_MINUTES: u32 = 10;
+
+/// Decoded 256×256 map tile kept in the applet tile cache.
+pub type DecodedTile = Arc<RgbaImage>;
 
 /// Session lookback for the radar loop. Default is one hour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -615,8 +620,8 @@ pub fn map_viewport(camera: MapCamera) -> MapViewport {
 /// Output size matches `viewport.view_width` by `viewport.view_height`.
 pub fn compose_viewport(
     viewport: &MapViewport,
-    basemap: &[Option<Vec<u8>>],
-    radar: &[Option<Vec<u8>>],
+    basemap: &[Option<DecodedTile>],
+    radar: &[Option<DecodedTile>],
 ) -> Result<Raster, Error> {
     let mut output =
         compose_viewport_layers(viewport, basemap, radar, Rgba([213, 227, 236, 255]), true)?;
@@ -631,9 +636,9 @@ pub fn compose_viewport(
 /// Basemap (or pale fill) plus the ZIP pin. No radar underlay for Relief.
 pub fn compose_viewport_ground(
     viewport: &MapViewport,
-    basemap: &[Option<Vec<u8>>],
+    basemap: &[Option<DecodedTile>],
 ) -> Result<Raster, Error> {
-    let empty: Vec<Option<Vec<u8>>> = vec![None; basemap.len().max(1)];
+    let empty: Vec<Option<DecodedTile>> = vec![None; basemap.len().max(1)];
     let mut output =
         compose_viewport_layers(viewport, basemap, &empty, Rgba([213, 227, 236, 255]), true)?;
     draw_pin(&mut output, viewport.pin_x, viewport.pin_y);
@@ -647,9 +652,9 @@ pub fn compose_viewport_ground(
 /// Radar tiles only on a transparent clear. Same crop and size as the ground.
 pub fn compose_viewport_radar_layer(
     viewport: &MapViewport,
-    radar: &[Option<Vec<u8>>],
+    radar: &[Option<DecodedTile>],
 ) -> Result<Raster, Error> {
-    let empty: Vec<Option<Vec<u8>>> = vec![None; radar.len().max(1)];
+    let empty: Vec<Option<DecodedTile>> = vec![None; radar.len().max(1)];
     let output = compose_viewport_layers(viewport, &empty, radar, Rgba([0, 0, 0, 0]), false)?;
     Ok(Raster {
         width: output.width(),
@@ -660,8 +665,8 @@ pub fn compose_viewport_radar_layer(
 
 fn compose_viewport_layers(
     viewport: &MapViewport,
-    basemap: &[Option<Vec<u8>>],
-    radar: &[Option<Vec<u8>>],
+    basemap: &[Option<DecodedTile>],
+    radar: &[Option<DecodedTile>],
     clear: Rgba<u8>,
     blit_basemap: bool,
 ) -> Result<RgbaImage, Error> {
@@ -704,14 +709,22 @@ pub fn compose_radar_map(
     basemap: &[Option<Vec<u8>>],
     radar: &[Option<Vec<u8>>],
 ) -> Result<Raster, Error> {
+    let decode_layer = |tiles: &[Option<Vec<u8>>]| -> Vec<Option<DecodedTile>> {
+        tiles
+            .iter()
+            .map(|item| item.as_ref().and_then(|bytes| decode_map_tile(bytes)))
+            .collect()
+    };
+    let basemap_decoded = decode_layer(basemap);
+    let radar_decoded = decode_layer(radar);
     let width = grid.span_x.saturating_mul(TILE_SIZE);
     let height = grid.span_y.saturating_mul(TILE_SIZE);
     if width == 0 || height == 0 {
         return Err(Error::Parse("map grid is empty".into()));
     }
     let mut image = RgbaImage::from_pixel(width, height, Rgba([213, 227, 236, 255]));
-    blit_tiles(&mut image, grid, basemap);
-    blit_tiles(&mut image, grid, radar);
+    blit_tiles(&mut image, grid, &basemap_decoded);
+    blit_tiles(&mut image, grid, &radar_decoded);
 
     let crop_w = 512.min(width);
     let crop_h = 340.min(height);
@@ -766,19 +779,16 @@ fn clamp_pixel(value: f64) -> u32 {
     round_half_away_from_zero(value).clamp(0, 255) as u32
 }
 
-fn blit_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<Vec<u8>>]) {
+fn blit_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<DecodedTile>]) {
     for row in 0..grid.span_y {
         for col in 0..grid.span_x {
             let index = (row * grid.span_x + col) as usize;
-            let Some(bytes) = tiles.get(index).and_then(Option::as_ref) else {
-                continue;
-            };
-            let Some(tile) = decode_tile(bytes) else {
+            let Some(tile) = tiles.get(index).and_then(Option::as_ref) else {
                 continue;
             };
             imageops::overlay(
                 image,
-                &tile,
+                tile.as_ref(),
                 i64::from(col * TILE_SIZE),
                 i64::from(row * TILE_SIZE),
             );
@@ -786,32 +796,13 @@ fn blit_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<Vec<u8>>
     }
 }
 
-fn decode_tile(bytes: &[u8]) -> Option<RgbaImage> {
-    use std::collections::HashMap;
-    use std::hash::{Hash, Hasher};
-    use std::sync::Mutex;
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    let key = hasher.finish();
-
-    static CACHE: Mutex<Option<HashMap<u64, RgbaImage>>> = Mutex::new(None);
-    if let Ok(mut guard) = CACHE.lock() {
-        let cache = guard.get_or_insert_with(HashMap::new);
-        if let Some(image) = cache.get(&key) {
-            return Some(image.clone());
-        }
-        let image = decode_tile_uncached(bytes)?;
-        if cache.len() > 96 {
-            cache.clear();
-        }
-        cache.insert(key, image.clone());
-        return Some(image);
-    }
-    decode_tile_uncached(bytes)
+/// Decode a PNG tile once for the applet cache.
+#[must_use]
+pub fn decode_map_tile(bytes: &[u8]) -> Option<DecodedTile> {
+    decode_map_tile_uncached(bytes).map(Arc::new)
 }
 
-fn decode_tile_uncached(bytes: &[u8]) -> Option<RgbaImage> {
+fn decode_map_tile_uncached(bytes: &[u8]) -> Option<RgbaImage> {
     let image = image::load_from_memory(bytes).ok()?.to_rgba8();
     if image.width() == TILE_SIZE && image.height() == TILE_SIZE {
         Some(image)
@@ -848,10 +839,13 @@ fn draw_disc(image: &mut RgbaImage, cx: i32, cy: i32, radius: i32, color: Rgba<u
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{
-        APPLET_ZOOM_MAX, APPLET_ZOOM_MIN, GestureCamera, MAP_DISPLAY_HEIGHT, MAP_DISPLAY_WIDTH,
-        MapCamera, TileWindow, compose_radar_map, compose_viewport, map_viewport, pin_mercator,
-        radar_layer, snapshot_transform, world_to_screen, zoom_toward,
+        APPLET_ZOOM_MAX, APPLET_ZOOM_MIN, DecodedTile, GestureCamera, MAP_DISPLAY_HEIGHT,
+        MAP_DISPLAY_WIDTH, MapCamera, MapViewport, TileWindow, compose_radar_map, compose_viewport,
+        decode_map_tile, map_viewport, pin_mercator, radar_layer, snapshot_transform,
+        world_to_screen, zoom_toward,
     };
     use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
     use jiff::Timestamp;
@@ -964,12 +958,75 @@ mod tests {
     }
 
     #[test]
-    fn compose_viewport_matches_view_size_and_draws_pin() {
-        let tile = RgbaImage::from_pixel(256, 256, Rgba([10, 20, 200, 255]));
-        let mut bytes = Vec::new();
-        PngEncoder::new(&mut bytes)
-            .write_image(tile.as_raw(), 256, 256, ExtendedColorType::Rgba8)
+    fn compose_viewport_matches_compose_radar_map_on_same_png_bytes() {
+        let basemap = RgbaImage::from_pixel(256, 256, Rgba([40, 80, 120, 255]));
+        let mut basemap_bytes = Vec::new();
+        PngEncoder::new(&mut basemap_bytes)
+            .write_image(basemap.as_raw(), 256, 256, ExtendedColorType::Rgba8)
             .expect("png");
+        let radar = RgbaImage::from_pixel(256, 256, Rgba([200, 50, 50, 180]));
+        let mut radar_bytes = Vec::new();
+        PngEncoder::new(&mut radar_bytes)
+            .write_image(radar.as_raw(), 256, 256, ExtendedColorType::Rgba8)
+            .expect("png");
+        let grid = TileWindow {
+            zoom: 7,
+            origin_x: 0,
+            origin_y: 0,
+            span_x: 3,
+            span_y: 3,
+            pin_x: 384,
+            pin_y: 384,
+        };
+        let basemap_tiles = vec![Some(basemap_bytes.clone()); 9];
+        let radar_tiles = vec![Some(radar_bytes.clone()); 9];
+        let legacy =
+            compose_radar_map(&grid, &basemap_tiles, &radar_tiles).expect("legacy compose");
+        let basemap_decoded: Vec<Option<DecodedTile>> = basemap_tiles
+            .iter()
+            .map(|tile| tile.as_ref().and_then(|bytes| decode_map_tile(bytes)))
+            .collect();
+        let radar_decoded: Vec<Option<DecodedTile>> = radar_tiles
+            .iter()
+            .map(|tile| tile.as_ref().and_then(|bytes| decode_map_tile(bytes)))
+            .collect();
+        let width = grid.span_x * 256;
+        let height = grid.span_y * 256;
+        let crop_w = 512.min(width);
+        let crop_h = 340.min(height);
+        let pin_x = grid.pin_x.min(width.saturating_sub(1));
+        let pin_y = grid.pin_y.min(height.saturating_sub(1));
+        let left = (pin_x as i32 - crop_w as i32 / 2).clamp(0, (width - crop_w) as i32) as u32;
+        let top = (pin_y as i32 - crop_h as i32 / 2).clamp(0, (height - crop_h) as i32) as u32;
+        let local_x = pin_x as i32 - left as i32;
+        let local_y = pin_y as i32 - top as i32;
+        let scale_x = f64::from(MAP_DISPLAY_WIDTH) / f64::from(crop_w);
+        let scale_y = f64::from(MAP_DISPLAY_HEIGHT) / f64::from(crop_h);
+        let draw_x = (f64::from(local_x) * scale_x).round() as i32;
+        let draw_y = (f64::from(local_y) * scale_y).round() as i32;
+        let viewport = MapViewport {
+            zoom: grid.zoom,
+            origin_x: grid.origin_x,
+            origin_y: grid.origin_y,
+            span_x: grid.span_x,
+            span_y: grid.span_y,
+            crop_x: left,
+            crop_y: top,
+            view_width: MAP_DISPLAY_WIDTH,
+            view_height: MAP_DISPLAY_HEIGHT,
+            pin_x: draw_x,
+            pin_y: draw_y,
+        };
+        let modern =
+            compose_viewport(&viewport, &basemap_decoded, &radar_decoded).expect("viewport");
+        assert_eq!(legacy.width, modern.width);
+        assert_eq!(legacy.height, modern.height);
+        assert_eq!(legacy.pixels, modern.pixels);
+    }
+
+    #[test]
+    fn compose_viewport_matches_view_size_and_draws_pin() {
+        let tile = Arc::new(RgbaImage::from_pixel(256, 256, Rgba([10, 20, 200, 255])));
         let view = map_viewport(MapCamera {
             latitude: 0.0,
             longitude: 0.0,
@@ -980,8 +1037,8 @@ mod tests {
             view_height: 150,
             margin: 0,
         });
-        let tiles: Vec<Option<Vec<u8>>> = (0..(view.span_x * view.span_y))
-            .map(|_| Some(bytes.clone()))
+        let tiles: Vec<Option<DecodedTile>> = (0..(view.span_x * view.span_y))
+            .map(|_| Some(Arc::clone(&tile)))
             .collect();
         let raster = compose_viewport(&view, &tiles, &vec![None; tiles.len()]).expect("compose");
         assert_eq!(raster.width, 200);

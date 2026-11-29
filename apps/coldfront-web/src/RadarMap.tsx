@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  formatRadarClock,
   nextPlaybackStep,
   nextRadarLookback,
   nextRadarSpeed,
@@ -35,13 +34,24 @@ import {
   type EchoSample,
   type ReliefScene,
 } from "./radarRelief";
-import { radarAutoplays, reducedMotionQuery } from "./radarAutoplay";
+import {
+  initialRadarPlaying,
+  playingAfterMotionChange,
+  reducedMotionQuery,
+} from "./radarAutoplay";
+import { resolveDeferredFrameIndex } from "./radarPlayback";
+import {
+  frameForShownOffset,
+  nextFrameAfterShown,
+  radarCaptionAndClock,
+} from "./radarShownFrame";
 import { pinCssAt } from "./radarPin";
 import {
   fetchRadarLayers,
   fetchViewTiles,
   placeCachedTiles,
   prefetchAround,
+  setRadarTileGesturing,
   viewRadarReady,
   type PlacedTile,
 } from "./radarTiles";
@@ -76,7 +86,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   const [speed, setSpeed] = useState<RadarSpeed>(1);
   const frames = useMemo(() => webRadarFramesFor(lookback), [lookback]);
   const [index, setIndex] = useState(() => webRadarFramesFor(1).length - 1);
-  const [playing, setPlaying] = useState(() => radarAutoplays(reducedMotionQuery()));
+  const [playing, setPlaying] = useState(initialRadarPlaying);
+  const playingRef = useRef(playing);
   const [, setReadyTick] = useState(0);
   const [zoom, setZoom] = useState(6);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -105,22 +116,31 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   const settleTimer = useRef(0);
   const settleGen = useRef(0);
   const gesturingRef = useRef(false);
+  const deferredOffsetRef = useRef<number | null>(null);
+  const framesRef = useRef(frames);
+  const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastGestureAt = useRef(0);
   const snapshotRef = useRef<Snapshot | null>(null);
   const boardTransformRef = useRef<BoardTransform>({ scale: 1, tx: 0, ty: 0 });
   const flatBufferRef = useRef<HTMLCanvasElement | null>(null);
-  const groundBufferRef = useRef<HTMLCanvasElement | null>(null);
   const reliefSceneRef = useRef<ReliefScene | null>(null);
   const reliefRecenter = useRef<(() => void) | null>(null);
   // Keep shown offset across lookback changes. Do not sample frames[oldIndex]
   // after the list swaps — that would pick the wrong minute.
+  framesRef.current = frames;
   if (lookbackForIndexRef.current === lookback && frames[index]) {
     shownOffsetRef.current = frames[index].offsetMinutes;
   }
-  const frame = frames[index] ?? frames[frames.length - 1];
-  const nextFrame = frames[(index + 1) % frames.length] ?? frame;
+  const shownFrame = frameForShownOffset(frames, shownOffsetRef.current);
+  const shownLayerRef = useRef(shownFrame.layer);
+  shownLayerRef.current = shownFrame.layer;
+  const nextFrame = nextFrameAfterShown(frames, shownOffsetRef.current);
+  const { caption: shownCaption, clock: clockLabel } = radarCaptionAndClock(
+    frames,
+    shownOffsetRef.current,
+    timeZone,
+  );
   const oldestLabel = frames[0]?.label ?? "55 min ago";
-  const clockLabel = formatRadarClock(frame.instantMs, timeZone);
   const intervalMs = webRadarIntervalMs(speed);
   const withBasemap = basemap === "maptiler";
   const relief = mode === "relief" && glOk;
@@ -128,8 +148,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     latitude,
     longitude,
     withBasemap,
-    layer: frame.layer,
-    offsetMinutes: frame.offsetMinutes,
+    layer: shownFrame.layer,
+    offsetMinutes: shownFrame.offsetMinutes,
     nextLayer: nextFrame.layer,
     glOk,
   });
@@ -149,8 +169,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     latitude,
     longitude,
     withBasemap,
-    layer: frame.layer,
-    offsetMinutes: frame.offsetMinutes,
+    layer: shownFrame.layer,
+    offsetMinutes: shownFrame.offsetMinutes,
     nextLayer: nextFrame.layer,
     glOk,
   };
@@ -159,6 +179,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     setZoom(zoomRef.current);
     setPan(panRef.current);
   };
+
+  playingRef.current = playing;
 
   const applyBoardTransform = () => {
     const snap = snapshotRef.current;
@@ -284,6 +306,13 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     // Ground = basemap (or fill) only. Radar lives in the heightfield; pin sits on the mast.
     context.setTransform(1, 0, 0, 1, 0, 0);
     const ground = context.getImageData(0, 0, canvas.width, canvas.height);
+    context.setTransform(view.ratio * view.scale, 0, 0, view.ratio * view.scale, 0, 0);
+    context.imageSmoothingEnabled = Math.abs(view.scale - 1) > 0.001;
+    for (const tile of placed) {
+      if (tile.kind === "radar" && tile.source) {
+        context.drawImage(tile.source, tile.dx, tile.dy, TILE, TILE);
+      }
+    }
     const radar = mosaicRadar(placed, view);
     const grid = radar ? echoGrid(radar.image.width, radar.image.height) : { cols: 200, rows: 120 };
     const echoes = radar ? sampleEchoes(radar.image, grid.cols, grid.rows) : [];
@@ -303,9 +332,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     }
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.drawImage(source, 0, 0);
-    const snapCanvas = document.createElement("canvas");
-    snapCanvas.width = width;
-    snapCanvas.height = height;
+    const snapCanvas = ensureBuffer(snapshotCanvasRef, width, height);
     const snapCtx = snapCanvas.getContext("2d");
     if (!snapCtx) return;
     snapCtx.drawImage(source, 0, 0);
@@ -354,12 +381,24 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     if (!view) return;
     const wantRelief = modeRef.current === "relief" && args.glOk;
     const hadSnapshot = snapshotRef.current !== null;
+    gesturingRef.current = false;
+    setRadarTileGesturing(false);
+    const deferredIndex = resolveDeferredFrameIndex(
+      framesRef.current,
+      playingRef.current,
+      deferredOffsetRef.current,
+    );
+    if (deferredIndex !== null) {
+      setIndex(deferredIndex);
+    }
+    deferredOffsetRef.current = null;
+    syncReactCamera();
 
     let placed = placeCachedTiles(view, args.withBasemap, args.layer);
     const missing = placed.some((tile) => tile.source === null);
     // Never wipe a good frame with pale holes — fetch first, then paint once.
     if (missing) {
-      await fetchViewTiles(view, args.withBasemap, args.layer);
+      await fetchViewTiles(view, args.withBasemap, args.layer, 1);
       if (gen !== settleGen.current) return;
       if (!cameraUnchanged(camera)) {
         scheduleSettle(0);
@@ -371,10 +410,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     const width = Math.round(view.cssWidth * view.ratio);
     const height = Math.round(view.cssHeight * view.ratio);
     const flatTarget = ensureBuffer(flatBufferRef, width, height);
-    const result = wantRelief
-      ? paintSettled(ensureBuffer(groundBufferRef, width, height), view, placed, true)
-      : paintSettled(flatTarget, view, placed, false);
-    if (wantRelief) paintSettled(flatTarget, view, placed, false);
+    const result = paintSettled(flatTarget, view, placed, wantRelief);
     if (gen !== settleGen.current) return;
     if (!cameraUnchanged(camera)) {
       scheduleSettle(0);
@@ -459,12 +495,12 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
 
   const onCameraGesture = () => {
     gesturingRef.current = true;
+    setRadarTileGesturing(true);
     lastGestureAt.current = performance.now();
     scheduleBlit();
     if (!wheelRaf.current) {
       wheelRaf.current = window.requestAnimationFrame(() => {
         wheelRaf.current = 0;
-        syncReactCamera();
       });
     }
     scheduleSettle();
@@ -487,6 +523,13 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     lookbackFetchGen.current += 1;
     lookbackFetchInflight.current = false;
   }, [latitude, longitude, basemap]);
+
+  useEffect(
+    () => () => {
+      setRadarTileGesturing(false);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!glOk && mode === "relief") setMode("flat");
@@ -540,6 +583,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     void fetchRadarLayers(
       view,
       missing.map((item) => item.layer),
+      shownLayerRef.current,
     ).then(() => {
       if (gen !== lookbackFetchGen.current) return;
       lookbackFetchInflight.current = false;
@@ -573,7 +617,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     const query = reducedMotionQuery();
     if (!query) return undefined;
     const onMotionChange = () => {
-      if (query.matches) setPlaying(false);
+      setPlaying((current) => playingAfterMotionChange(current, query));
     };
     onMotionChange();
     query.addEventListener("change", onMotionChange);
@@ -584,28 +628,52 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     if (!playing) return undefined;
     const offsets = frames.map((item) => item.offsetMinutes);
     const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       let kickLookback = false;
-      setIndex((current) => {
-        const shown = frames[current]?.offsetMinutes ?? offsets[offsets.length - 1] ?? 0;
+      const advance = () => {
+        setIndex((current) => {
+          const shown = frames[current]?.offsetMinutes ?? offsets[offsets.length - 1] ?? 0;
+          const step = nextPlaybackStep(
+            offsets,
+            readyOffsetsRef.current,
+            pendingOffsetsRef.current,
+            shown,
+          );
+          if (step.kind === "wait") {
+            if (pendingOffsetsRef.current.size > 0 && !lookbackFetchInflight.current) {
+              kickLookback = true;
+            }
+            return current;
+          }
+          if (step.kind !== "advance") return current;
+          const next = frames.findIndex((item) => item.offsetMinutes === step.offsetMinutes);
+          return next >= 0 ? next : current;
+        });
+      };
+      if (gesturingRef.current) {
+        const current = frames.findIndex((item) => item.offsetMinutes === shownOffsetRef.current);
+        const shown = frames[current >= 0 ? current : frames.length - 1]?.offsetMinutes ?? 0;
         const step = nextPlaybackStep(
           offsets,
           readyOffsetsRef.current,
           pendingOffsetsRef.current,
           shown,
         );
-        if (step.kind === "wait") {
-          if (pendingOffsetsRef.current.size > 0 && !lookbackFetchInflight.current) {
-            kickLookback = true;
-          }
-          return current;
+        if (step.kind === "wait" && pendingOffsetsRef.current.size > 0 && !lookbackFetchInflight.current) {
+          kickLookback = true;
         }
-        if (step.kind !== "advance") return current;
-        const next = frames.findIndex((item) => item.offsetMinutes === step.offsetMinutes);
-        return next >= 0 ? next : current;
-      });
+        if (step.kind === "advance") {
+          deferredOffsetRef.current = step.offsetMinutes;
+        }
+        if (kickLookback) setLookbackKick((kick) => kick + 1);
+        return;
+      }
+      advance();
       if (kickLookback) setLookbackKick((kick) => kick + 1);
     }, intervalMs);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+    };
   }, [playing, frames, intervalMs]);
 
   useEffect(() => {
@@ -652,7 +720,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       window.clearTimeout(settleTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- gesture settle uses scheduleSettle
-  }, [latitude, longitude, frame.layer, withBasemap, sizeTick, relief, index]);
+  }, [latitude, longitude, shownFrame.layer, shownFrame.offsetMinutes, withBasemap, sizeTick, relief]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -718,10 +786,12 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
 
     const flushPanZoom = () => {
       gestureRaf = 0;
-      syncReactCamera();
     };
 
     const scheduleFlush = () => {
+      gesturingRef.current = true;
+      setRadarTileGesturing(true);
+      lastGestureAt.current = performance.now();
       if (!gestureRaf) gestureRaf = window.requestAnimationFrame(flushPanZoom);
       apiRef.current.scheduleBlit();
       apiRef.current.scheduleSettle();
@@ -966,16 +1036,14 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     );
     zoomRef.current = next.zoom;
     panRef.current = next.pan;
-    setZoom(next.zoom);
-    setPan(next.pan);
     apiRef.current.onCameraGesture();
   }
 
   function recenter() {
     panRef.current = { x: 0, y: 0 };
-    setPan({ x: 0, y: 0 });
     reliefRecenter.current?.();
     apiRef.current.onCameraGesture();
+    apiRef.current.scheduleSettle(0);
   }
 
   return (
@@ -1091,11 +1159,23 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
           aria-label="Radar time"
           onChange={(event) => {
             setPlaying(false);
+            deferredOffsetRef.current = null;
             setIndex(Number(event.target.value));
           }}
         />
         <span>Now</span>
-        <button type="button" className="pause" onClick={() => setPlaying((value) => !value)}>
+        <button
+          type="button"
+          className="pause"
+          onClick={() => {
+            setPlaying((value) => {
+              if (value) {
+                deferredOffsetRef.current = null;
+              }
+              return !value;
+            });
+          }}
+        >
           {playing ? "Pause" : "Play"}
         </button>
         <button
@@ -1109,7 +1189,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
         </button>
       </div>
       <p className="radar-caption">
-        {frame.label} · MRMS hybrid-scan reflectivity
+        {shownCaption} · MRMS hybrid-scan reflectivity
         {relief ? " · Relief" : ""}
       </p>
       <p className="radar-note">

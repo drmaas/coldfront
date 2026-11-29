@@ -4,6 +4,8 @@ mod app;
 mod config;
 mod i18n;
 mod mapload;
+mod motion_settings;
+mod radar_autoplay;
 mod view;
 
 fn main() -> cosmic::iced::Result {

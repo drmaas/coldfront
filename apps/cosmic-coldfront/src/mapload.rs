@@ -8,12 +8,13 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::sync::Arc;
 
 use coldfront_core::{
-    Alert, Error, Forecast, HttpClient, MapCamera, MapViewport, Place, RadarFrame, Raster,
-    compose_viewport, compose_viewport_ground, compose_viewport_radar_layer, denoise_radar_png,
-    has_resolved_coordinates, iem_tile_url, is_us_zip, map_viewport, maptiler_tile_url,
-    osm_tile_url, radar_frame_at, scale_raster, tile_camera,
+    Alert, DecodedTile, Error, Forecast, HttpClient, MapCamera, MapViewport, Place, RadarFrame,
+    Raster, compose_viewport, compose_viewport_ground, compose_viewport_radar_layer,
+    decode_map_tile, denoise_radar_png, has_resolved_coordinates, iem_tile_url, is_us_zip,
+    map_viewport, maptiler_tile_url, osm_tile_url, radar_frame_at, scale_raster, tile_camera,
 };
 
 /// Compact Radar tab image. Near full popup content width so the on-map timeline
@@ -75,7 +76,7 @@ struct TileKey {
 
 #[derive(Clone, Debug, Default)]
 pub struct TileCache {
-    tiles: HashMap<TileKey, Option<Vec<u8>>>,
+    tiles: HashMap<TileKey, Option<DecodedTile>>,
     /// Insertion order for denoised radar tiles (LRU eviction at [`DENOISE_CAP`]).
     denoise_order: VecDeque<TileKey>,
     /// Insertion order for basemap tiles (LRU eviction at [`BASEMAP_CAP`]).
@@ -95,11 +96,11 @@ impl TileCache {
     /// longer matches, so pan does not lose work that already finished.
     pub fn absorb(&mut self, other: &TileCache) {
         for (key, value) in &other.tiles {
-            if let Some(bytes) = value {
+            if let Some(tile) = value {
                 let is_radar = matches!(key.layer, TileLayer::Radar { .. });
                 let is_basemap = matches!(key.layer, TileLayer::MapTiler | TileLayer::Osm);
                 let already = matches!(self.tiles.get(key), Some(Some(_)));
-                self.tiles.insert(*key, Some(bytes.clone()));
+                self.tiles.insert(*key, Some(Arc::clone(tile)));
                 if is_radar && !already {
                     self.touch_denoise(*key);
                 }
@@ -110,14 +111,14 @@ impl TileCache {
         }
     }
 
-    fn get(&self, key: TileKey) -> Option<&Option<Vec<u8>>> {
+    fn get(&self, key: TileKey) -> Option<&Option<DecodedTile>> {
         self.tiles.get(&key)
     }
 
-    fn insert_ok(&mut self, key: TileKey, bytes: Vec<u8>) {
+    fn insert_ok(&mut self, key: TileKey, tile: DecodedTile) {
         let is_radar = matches!(key.layer, TileLayer::Radar { .. });
         let is_basemap = matches!(key.layer, TileLayer::MapTiler | TileLayer::Osm);
-        self.tiles.insert(key, Some(bytes));
+        self.tiles.insert(key, Some(tile));
         if is_radar {
             self.touch_denoise(key);
         }
@@ -151,14 +152,15 @@ impl TileCache {
     /// Store fetched tile bytes, denoising radar tiles once. Denoise failure leaves
     /// the key absent so the next settle retries.
     fn store_fetched(&mut self, key: TileKey, bytes: Vec<u8>, denoise: bool) {
-        if denoise {
-            let Some(stored) = denoise_radar_png(&bytes) else {
-                return;
-            };
-            self.insert_ok(key, stored);
+        let raw = if denoise {
+            denoise_radar_png(&bytes).unwrap_or(bytes)
+        } else {
+            bytes
+        };
+        let Some(tile) = decode_map_tile(&raw) else {
             return;
-        }
-        self.insert_ok(key, bytes);
+        };
+        self.insert_ok(key, tile);
     }
 
     /// True when the cache has no successful tile yet (absent or prior miss).
@@ -284,7 +286,7 @@ pub async fn ensure_map_frames(
     cache: &mut TileCache,
     kind: &BasemapKind,
     request: &MapRequest,
-    extra_offsets: &[u32],
+    _extra_offsets: &[u32],
     frozen_frames: &[RadarFrame],
 ) -> Result<LoadedFrame, Error> {
     let (viewport, scale) = viewport_for(
@@ -298,14 +300,7 @@ pub async fn ensure_map_frames(
     );
     let primary = resolve_frame(request.offset_minutes, frozen_frames);
     fill_viewport_tiles(client, cache, kind, &viewport, &primary).await;
-    for offset in extra_offsets {
-        if *offset == request.offset_minutes {
-            continue;
-        }
-        let frame = resolve_frame(*offset, frozen_frames);
-        fill_viewport_tiles(client, cache, kind, &viewport, &frame).await;
-    }
-    compose_cached(
+    let frame = compose_cached(
         cache,
         kind,
         &viewport,
@@ -316,7 +311,58 @@ pub async fn ensure_map_frames(
             pixel_ratio: request.pixel_ratio,
         },
         request.offset_minutes,
-    )
+    )?;
+    Ok(frame)
+}
+
+/// Offsets from a lookback batch that already have radar tiles at this viewport.
+#[must_use]
+pub fn lookback_ready_offsets(
+    cache: &TileCache,
+    kind: &BasemapKind,
+    viewport: &MapViewport,
+    present: PresentScale,
+    attempted: &[u32],
+) -> Vec<u32> {
+    let mut newly_ready = Vec::new();
+    for offset in attempted {
+        if let Ok(frame) = compose_cached(cache, kind, viewport, present, *offset)
+            && frame.radar_tiles > 0
+        {
+            newly_ready.push(*offset);
+        }
+    }
+    newly_ready
+}
+
+/// Fill tiles for extra radar offsets at the current camera. Does not composite.
+pub async fn backfill_viewport_offsets(
+    client: &HttpClient,
+    cache: &mut TileCache,
+    kind: &BasemapKind,
+    request: &MapRequest,
+    extra_offsets: &[u32],
+    frozen_frames: &[RadarFrame],
+) {
+    if extra_offsets.is_empty() {
+        return;
+    }
+    let (viewport, _) = viewport_for(
+        request.latitude,
+        request.longitude,
+        request.zoom,
+        request.pan_x,
+        request.pan_y,
+        request.view_width,
+        request.view_height,
+    );
+    for offset in extra_offsets {
+        if *offset == request.offset_minutes {
+            continue;
+        }
+        let frame = resolve_frame(*offset, frozen_frames);
+        fill_viewport_tiles(client, cache, kind, &viewport, &frame).await;
+    }
 }
 
 /// Warm tiles for neighbor integer zooms and an optional next radar offset.
@@ -399,7 +445,7 @@ pub fn compose_cached(
             };
             match cache.get(key) {
                 None | Some(None) => basemap.push(None),
-                Some(Some(bytes)) => basemap.push(Some(bytes.clone())),
+                Some(Some(tile)) => basemap.push(Some(Arc::clone(tile))),
             }
         } else {
             basemap.push(None);
@@ -412,9 +458,9 @@ pub fn compose_cached(
         };
         match cache.get(key) {
             None | Some(None) => radar.push(None),
-            Some(Some(bytes)) => {
+            Some(Some(tile)) => {
                 radar_tiles += 1;
-                radar.push(Some(bytes.clone()));
+                radar.push(Some(Arc::clone(tile)));
             }
         }
     }
@@ -457,7 +503,7 @@ pub fn compose_relief_layers(
             };
             match cache.get(key) {
                 None | Some(None) => basemap.push(None),
-                Some(Some(bytes)) => basemap.push(Some(bytes.clone())),
+                Some(Some(tile)) => basemap.push(Some(Arc::clone(tile))),
             }
         } else {
             basemap.push(None);
@@ -470,9 +516,9 @@ pub fn compose_relief_layers(
         };
         match cache.get(key) {
             None | Some(None) => radar.push(None),
-            Some(Some(bytes)) => {
+            Some(Some(tile)) => {
                 radar_tiles += 1;
-                radar.push(Some(bytes.clone()));
+                radar.push(Some(Arc::clone(tile)));
             }
         }
     }
@@ -577,9 +623,9 @@ mod tests {
         }
     }
 
-    fn radar_key(x: u32) -> TileKey {
+    fn radar_key(offset_minutes: u32, x: u32) -> TileKey {
         TileKey {
-            layer: TileLayer::Radar { offset_minutes: 0 },
+            layer: TileLayer::Radar { offset_minutes },
             zoom: 7,
             x,
             y: 0,
@@ -590,7 +636,14 @@ mod tests {
     fn basemap_cache_evicts_at_cap() {
         let mut cache = TileCache::default();
         for x in 0..BASEMAP_CAP + 4 {
-            cache.insert_ok(basemap_key(x as u32), vec![x as u8]);
+            cache.insert_ok(
+                basemap_key(x as u32),
+                Arc::new(image::RgbaImage::from_pixel(
+                    256,
+                    256,
+                    image::Rgba([x as u8; 4]),
+                )),
+            );
         }
         assert!(cache.get(basemap_key(0)).is_none());
         assert!(cache.get(basemap_key(3)).is_none());
@@ -599,9 +652,57 @@ mod tests {
     }
 
     #[test]
+    fn lookback_batch_offsets_ready_when_radar_tiles_cached() {
+        let viewport = map_viewport(MapCamera {
+            latitude: 41.6,
+            longitude: -93.6,
+            zoom: 7,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            view_width: MAP_VIEW_WIDTH,
+            view_height: MAP_VIEW_HEIGHT,
+            margin: TILE_MARGIN,
+        });
+        let present = PresentScale {
+            frac_scale: 1.0,
+            view_width: MAP_VIEW_WIDTH,
+            view_height: MAP_VIEW_HEIGHT,
+            pixel_ratio: 1.0,
+        };
+        let mut cache = TileCache::default();
+        let tile = Arc::new(image::RgbaImage::from_pixel(
+            256,
+            256,
+            image::Rgba([40, 120, 200, 255]),
+        ));
+        for &(x, y) in &viewport.tile_coords() {
+            for offset in [120_u32, 110] {
+                cache.insert_ok(
+                    TileKey {
+                        layer: TileLayer::Radar {
+                            offset_minutes: offset,
+                        },
+                        zoom: viewport.zoom,
+                        x,
+                        y,
+                    },
+                    Arc::clone(&tile),
+                );
+            }
+        }
+        let attempted = vec![120, 110];
+        let ready =
+            lookback_ready_offsets(&cache, &BasemapKind::None, &viewport, present, &attempted);
+        assert_eq!(ready, attempted);
+        let missing =
+            lookback_ready_offsets(&cache, &BasemapKind::None, &viewport, present, &[100]);
+        assert!(missing.is_empty());
+    }
+
+    #[test]
     fn denoise_failure_does_not_cache_radar_tile() {
         let mut cache = TileCache::default();
-        let key = radar_key(1);
+        let key = radar_key(0, 1);
         cache.store_fetched(key, b"not-a-png".to_vec(), true);
         assert!(!matches!(cache.get(key), Some(Some(_))));
     }
@@ -609,8 +710,14 @@ mod tests {
     #[test]
     fn radar_and_basemap_lru_are_independent() {
         let mut cache = TileCache::default();
-        cache.insert_ok(basemap_key(0), vec![1]);
-        cache.insert_ok(radar_key(0), vec![2]);
+        cache.insert_ok(
+            basemap_key(0),
+            Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([1; 4]))),
+        );
+        cache.insert_ok(
+            radar_key(0, 0),
+            Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([2; 4]))),
+        );
         assert_eq!(cache.tiles.len(), 2);
     }
 }

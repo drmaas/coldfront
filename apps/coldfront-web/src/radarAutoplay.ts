@@ -4,9 +4,18 @@ interface MotionQuery {
   matches: boolean;
 }
 
-/** Autoplay only when the reader has not asked the OS to reduce motion. */
-export function radarAutoplays(query: MotionQuery | null): boolean {
-  return !query?.matches;
+/** Radar always starts paused; users press Play when they want a loop. */
+export function initialRadarPlaying(): boolean {
+  return false;
+}
+
+/**
+ * Reduced motion forces pause and never auto-starts. Otherwise keep the user's
+ * Play/Pause choice (`playing` unchanged).
+ */
+export function playingAfterMotionChange(playing: boolean, query: MotionQuery | null): boolean {
+  if (query?.matches) return false;
+  return playing;
 }
 
 /** The OS reduce-motion setting, or null where matchMedia is unavailable. */

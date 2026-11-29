@@ -9,6 +9,25 @@ const resolvedImages = new Map<string, HTMLImageElement>();
 const DENOISE_CAP = 512;
 const denoiseCache = new Map<string, HTMLCanvasElement>();
 
+const DENOISE_CONCURRENCY = 4;
+
+type DenoiseJob = {
+  url: string;
+  priority: number;
+  resolve: (canvas: HTMLCanvasElement | null) => void;
+};
+
+let gesturing = false;
+let denoiseInflight = 0;
+const denoiseQueue: DenoiseJob[] = [];
+
+export function setRadarTileGesturing(active: boolean) {
+  gesturing = active;
+  if (!active) {
+    pumpDenoiseQueue();
+  }
+}
+
 export type TileKind = "base" | "radar";
 
 export interface PlacedTile {
@@ -55,13 +74,7 @@ function touchDenoise(url: string, canvas: HTMLCanvasElement): void {
   }
 }
 
-/** Decode and denoise a 256px radar tile once; later settles blit the cached canvas. */
-export async function loadDenoisedRadar(url: string): Promise<HTMLCanvasElement | null> {
-  const hit = denoiseCache.get(url);
-  if (hit) {
-    touchDenoise(url, hit);
-    return hit;
-  }
+async function decodeAndDenoise(url: string): Promise<HTMLCanvasElement | null> {
   const image = await loadImage(url);
   if (!image) return null;
   const canvas = document.createElement("canvas");
@@ -75,6 +88,45 @@ export async function loadDenoisedRadar(url: string): Promise<HTMLCanvasElement 
   context.putImageData(pixels, 0, 0);
   touchDenoise(url, canvas);
   return canvas;
+}
+
+function enqueueDenoise(url: string, priority: number): Promise<HTMLCanvasElement | null> {
+  const hit = peekDenoisedRadar(url);
+  if (hit) return Promise.resolve(hit);
+  return new Promise((resolve) => {
+    denoiseQueue.push({ url, priority, resolve });
+  });
+}
+
+function pumpDenoiseQueue() {
+  if (gesturing) return;
+  denoiseQueue.sort((left, right) => right.priority - left.priority);
+  while (denoiseInflight < DENOISE_CONCURRENCY && denoiseQueue.length > 0) {
+    const job = denoiseQueue.shift();
+    if (!job) break;
+    if (peekDenoisedRadar(job.url)) {
+      job.resolve(peekDenoisedRadar(job.url));
+      continue;
+    }
+    if (gesturing) {
+      denoiseQueue.unshift(job);
+      return;
+    }
+    denoiseInflight += 1;
+    void decodeAndDenoise(job.url)
+      .then((canvas) => job.resolve(canvas))
+      .finally(() => {
+        denoiseInflight -= 1;
+        pumpDenoiseQueue();
+      });
+  }
+}
+
+/** Decode and denoise a 256px radar tile once; later settles blit the cached canvas. */
+export function loadDenoisedRadar(url: string, priority = 0): Promise<HTMLCanvasElement | null> {
+  const pending = enqueueDenoise(url, priority);
+  pumpDenoiseQueue();
+  return pending;
 }
 
 /** Sync peek — null when not decoded yet (paint holes, then refetch). */
@@ -136,16 +188,19 @@ export async function fetchViewTiles(
   view: View,
   withBasemap: boolean,
   layer: string,
+  radarPriority = 0,
 ): Promise<void> {
-  const jobs: Array<Promise<unknown>> = [];
+  const radarWaits: Promise<HTMLCanvasElement | null>[] = [];
+  const baseWaits: Promise<HTMLImageElement | null>[] = [];
   forEachTileUrl(view, withBasemap, layer, (url, _x, _y, kind) => {
     if (kind === "radar") {
-      if (!peekDenoisedRadar(url)) jobs.push(loadDenoisedRadar(url));
+      if (!peekDenoisedRadar(url)) radarWaits.push(enqueueDenoise(url, radarPriority));
       return;
     }
-    if (!peekResolvedImage(url)) jobs.push(loadImage(url));
+    if (!peekResolvedImage(url)) baseWaits.push(loadImage(url));
   });
-  await Promise.all(jobs);
+  pumpDenoiseQueue();
+  await Promise.all([...radarWaits, ...baseWaits]);
 }
 
 /** True when every radar tile URL for this view is already denoised. */
@@ -161,9 +216,27 @@ export function viewRadarReady(view: View, layer: string): boolean {
 }
 
 /** Fetch radar tiles for many layers at the current view (lookback grow). */
-export async function fetchRadarLayers(view: View, layers: string[]): Promise<void> {
-  const unique = [...new Set(layers)];
-  await Promise.all(unique.map((layer) => fetchViewTiles(view, false, layer)));
+export async function fetchRadarLayers(
+  view: View,
+  layers: string[],
+  shownLayer?: string,
+): Promise<void> {
+  const unique = [...new Set(layers)].sort((left, right) => {
+    const leftP = left === shownLayer ? 1 : 0;
+    const rightP = right === shownLayer ? 1 : 0;
+    return rightP - leftP;
+  });
+  const radarWaits: Promise<HTMLCanvasElement | null>[] = [];
+  for (const layer of unique) {
+    const priority = layer === shownLayer ? 1 : 0;
+    forEachTileUrl(view, false, layer, (url, _x, _y, kind) => {
+      if (kind === "radar" && !peekDenoisedRadar(url)) {
+        radarWaits.push(enqueueDenoise(url, priority));
+      }
+    });
+  }
+  pumpDenoiseQueue();
+  await Promise.all(radarWaits);
 }
 
 /** Warm neighbor integer zooms and the next loop frame without blocking paint. */
@@ -180,15 +253,15 @@ export function prefetchAround(
   devicePixelRatio: number,
 ): void {
   const floor = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.floor(zoom)));
-  const warmZoom = (z: number, lyr: string) => {
+  const warmZoom = (z: number, lyr: string, priority: number) => {
     const nv = readView(cssWidth, cssHeight, latitude, longitude, z, pan, devicePixelRatio);
     if (!nv) return;
     forEachTileUrl(nv, withBasemap, lyr, (url, _x, _y, kind) => {
-      if (kind === "radar") void loadDenoisedRadar(url);
+      if (kind === "radar") void loadDenoisedRadar(url, priority);
       else void loadImage(url);
     });
   };
-  if (floor > MIN_ZOOM) warmZoom(floor - 1, layer);
-  if (floor < MAX_ZOOM) warmZoom(floor + 1, layer);
-  if (nextLayer && nextLayer !== layer) warmZoom(zoom, nextLayer);
+  if (floor > MIN_ZOOM) warmZoom(floor - 1, layer, 0);
+  if (floor < MAX_ZOOM) warmZoom(floor + 1, layer, 0);
+  if (nextLayer && nextLayer !== layer) warmZoom(zoom, nextLayer, 0);
 }

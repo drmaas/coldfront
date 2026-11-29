@@ -30,6 +30,11 @@ use crate::fl;
 use crate::mapload::{
     self, BasemapKind, LoadedFrame, MAP_VIEW_HEIGHT, MAP_VIEW_WIDTH, TileCache, WeatherBundle,
 };
+use crate::motion_settings;
+use crate::radar_autoplay::{
+    deferred_offset_in_radar_frames, initial_radar_playing, playing_after_motion_change,
+    should_apply_deferred_shown_offset,
+};
 use crate::view;
 
 pub const APP_ID: &str = "io.github.drmaas.CosmicColdfront";
@@ -43,13 +48,10 @@ const WEATHER_REFRESH: Duration = Duration::from_secs(30 * 60);
 /// Debounce before fetching newly visible edge tiles. Short so pan feels like
 /// the web canvas (tiles stream in while the camera moves).
 const MAP_SETTLE: Duration = Duration::from_millis(50);
-/// Longest gap between paints while the camera moves. Pointer motion slides the
-/// last frame between these, so compose runs at most once per display frame.
+/// Poll host animation settings while the Radar popup is open on the Radar tab.
+const SETTINGS_POLL: Duration = Duration::from_secs(2);
+/// Relief orbit repaints from cache at most once per display frame.
 const GESTURE_FRAME: Duration = Duration::from_millis(16);
-/// Most pixels a gesture frame may compose. Larger views render smaller and the
-/// canvas scales them up until settle, so a fullscreen pan paints inside a
-/// frame instead of blocking the event loop on a resample.
-const GESTURE_PIXEL_BUDGET: f64 = 500_000.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PopupTab {
@@ -95,6 +97,9 @@ pub struct AppModel {
     pub(crate) unit_model: segmented_button::SingleSelectModel,
     // Radar
     tile_cache: TileCache,
+    tile_cache_epoch: u64,
+    backfill_offsets_after_ready: Option<Vec<u32>>,
+    relief_orbit_paint_at: Option<Instant>,
     pub(crate) map_handle: Option<cosmic::iced::widget::image::Handle>,
     pub(crate) map_loading: bool,
     pub(crate) radar_tiles: usize,
@@ -117,10 +122,8 @@ pub struct AppModel {
     settled_height: u32,
     pixel_ratio: f64,
     gesturing: bool,
-    /// When a gesture last painted the map from cache.
-    gesture_paint_at: Option<Instant>,
-    /// A coalesced gesture paint is waiting out the frame budget.
-    gesture_paint_scheduled: bool,
+    animations_enabled: Option<bool>,
+    settings_watch_active: bool,
     /// Show the on-map pan/zoom hint until the first map gesture.
     gesture_hint: bool,
     pending_offsets: Vec<u32>,
@@ -214,12 +217,13 @@ pub enum Message {
     MapMove(Point),
     MapScroll(ScrollDelta),
     MapSettle(u64),
-    /// Deferred gesture paint, scheduled by [`AppModel::paint_gesture`].
-    GestureCompose,
     PrefetchDone {
         generation: u64,
+        cache_epoch: u64,
         cache: Box<TileCache>,
     },
+    SettingsAnimations(Option<bool>),
+    PollSettingsAnimations,
     ScaleFactor(f64),
     Modifiers(Modifiers),
     WeatherReady(Box<WeatherLoaded>),
@@ -229,6 +233,7 @@ pub enum Message {
     },
     MapReady {
         generation: u64,
+        cache_epoch: u64,
         zoom: f64,
         pan_x: f64,
         pan_y: f64,
@@ -238,6 +243,7 @@ pub enum Message {
     },
     OlderFrame {
         generation: u64,
+        cache_epoch: u64,
         zoom: f64,
         pan_x: f64,
         pan_y: f64,
@@ -255,8 +261,10 @@ pub enum Message {
     },
     LookbackBatch {
         generation: u64,
+        cache_epoch: u64,
         newly_ready: Vec<u32>,
         attempted: Vec<u32>,
+        fetched: bool,
         cache: Box<TileCache>,
     },
     SelectForecastDay(usize),
@@ -311,12 +319,15 @@ impl cosmic::Application for AppModel {
             selected_forecast_day: None,
             active_tab,
             tile_cache: TileCache::default(),
+            tile_cache_epoch: 0,
+            backfill_offsets_after_ready: None,
+            relief_orbit_paint_at: None,
             map_handle: None,
             map_loading: false,
             radar_tiles: 0,
             shown_offset: 0,
             deferred_shown_offset: None,
-            playing: true,
+            playing: initial_radar_playing(),
             radar_speed: RadarSpeed::X1,
             radar_lookback: RadarLookback::Hours1,
             radar_frames: applet_radar_frames_lookback(RadarLookback::Hours1),
@@ -330,8 +341,8 @@ impl cosmic::Application for AppModel {
             settled_height: MAP_VIEW_HEIGHT,
             pixel_ratio: 1.0,
             gesturing: false,
-            gesture_paint_at: None,
-            gesture_paint_scheduled: false,
+            animations_enabled: None,
+            settings_watch_active: false,
             gesture_hint: true,
             pending_offsets: Vec::new(),
             frames_ready: Vec::new(),
@@ -398,6 +409,12 @@ impl cosmic::Application for AppModel {
         } else if self.config.has_weather_location() {
             subscriptions
                 .push(cosmic::iced::time::every(WEATHER_REFRESH).map(|_| Message::RefreshWeather));
+        }
+        if self.popup.is_some() && self.settings_watch_active && self.active_tab == PopupTab::Radar
+        {
+            subscriptions.push(
+                cosmic::iced::time::every(SETTINGS_POLL).map(|_| Message::PollSettingsAnimations),
+            );
         }
         if self.popup.is_some()
             && self.active_tab == PopupTab::Radar
@@ -593,7 +610,12 @@ impl cosmic::Application for AppModel {
                     self.unit_model = build_unit_model(fahrenheit);
                 }
             }
-            Message::TogglePlay => self.playing = !self.playing,
+            Message::TogglePlay => {
+                self.playing = !self.playing;
+                if !self.playing {
+                    self.deferred_shown_offset = None;
+                }
+            }
             Message::CycleRadarSpeed => {
                 self.radar_speed = self.radar_speed.next();
             }
@@ -604,6 +626,7 @@ impl cosmic::Application for AppModel {
             }
             Message::FrameSlider(index) => {
                 self.playing = false;
+                self.deferred_shown_offset = None;
                 if let Some(offset) = self.frame_offset_at(index as usize) {
                     self.shown_offset = offset;
                     if self.gesturing {
@@ -714,15 +737,31 @@ impl cosmic::Application for AppModel {
                     return self.refresh_visible_map();
                 }
             }
-            Message::GestureCompose => {
-                self.gesture_paint_scheduled = false;
-                if self.gesturing {
-                    self.gesture_paint_at = Some(Instant::now());
-                    self.paint_gesture_frame();
+            Message::SettingsAnimations(enabled) => {
+                let Some(enabled) = enabled else {
+                    return Task::none();
+                };
+                if self.animations_enabled != Some(enabled) {
+                    self.animations_enabled = Some(enabled);
+                    self.playing = playing_after_motion_change(self.playing, Some(enabled));
                 }
             }
-            Message::PrefetchDone { generation, cache } => {
-                if prefetch_absorb_allowed(generation, self.map_generation) {
+            Message::PollSettingsAnimations => {
+                if self.popup.is_none() || self.active_tab != PopupTab::Radar {
+                    return Task::none();
+                }
+                return cosmic::task::future(async move {
+                    Message::SettingsAnimations(motion_settings::read_animations_enabled().await)
+                });
+            }
+            Message::PrefetchDone {
+                generation,
+                cache_epoch,
+                cache,
+            } => {
+                if prefetch_absorb_allowed(generation, self.map_generation)
+                    && cache_absorb_allowed(cache_epoch, self.tile_cache_epoch)
+                {
                     self.tile_cache.absorb(&cache);
                 }
             }
@@ -775,6 +814,7 @@ impl cosmic::Application for AppModel {
             }
             Message::MapReady {
                 generation,
+                cache_epoch,
                 zoom,
                 pan_x,
                 pan_y,
@@ -782,7 +822,9 @@ impl cosmic::Application for AppModel {
                 pending,
                 cache,
             } => {
-                self.tile_cache.absorb(&cache);
+                if cache_absorb_allowed(cache_epoch, self.tile_cache_epoch) {
+                    self.tile_cache.absorb(&cache);
+                }
                 if generation != self.map_generation {
                     return Task::none();
                 }
@@ -790,23 +832,30 @@ impl cosmic::Application for AppModel {
                 self.pending_offsets = pending;
                 let presented = self.apply_frame(*frame, zoom, pan_x, pan_y);
                 let next = self.load_next_frame();
+                let backfill = self.backfill_offsets_after_ready.take();
+                let mut tasks = vec![next];
+                if let Some(offsets) = backfill.filter(|offsets| !offsets.is_empty()) {
+                    tasks.push(self.spawn_backfill_offsets(offsets));
+                }
                 if presented {
-                    let prefetch = self.schedule_prefetch();
-                    return Task::batch([next, prefetch]);
+                    tasks.push(self.schedule_prefetch());
+                    return Task::batch(tasks);
                 }
                 if !self.camera_matches(zoom, pan_x, pan_y) {
-                    return Task::batch([next, self.schedule_settle()]);
+                    tasks.push(self.schedule_settle());
+                    return Task::batch(tasks);
                 }
                 // Playback may have moved shown_offset while this fetch ran.
                 // Paint the live offset from the tiles this response just cached.
                 if self.recompose_current() {
-                    let prefetch = self.schedule_prefetch();
-                    return Task::batch([next, prefetch]);
+                    tasks.push(self.schedule_prefetch());
+                    return Task::batch(tasks);
                 }
-                return next;
+                return Task::batch(tasks);
             }
             Message::OlderFrame {
                 generation,
+                cache_epoch,
                 zoom,
                 pan_x,
                 pan_y,
@@ -814,7 +863,9 @@ impl cosmic::Application for AppModel {
                 frame,
                 cache,
             } => {
-                self.tile_cache.absorb(&cache);
+                if cache_absorb_allowed(cache_epoch, self.tile_cache_epoch) {
+                    self.tile_cache.absorb(&cache);
+                }
                 if generation != self.map_generation {
                     return Task::none();
                 }
@@ -845,14 +896,21 @@ impl cosmic::Application for AppModel {
             }
             Message::LookbackBatch {
                 generation,
+                cache_epoch,
                 newly_ready,
                 attempted,
+                fetched,
                 cache,
             } => {
-                self.tile_cache.absorb(&cache);
-                // Always clear so a bumped map_generation cannot leave fetch stuck.
-                self.lookback_batch_inflight = false;
+                let absorbed = cache_absorb_allowed(cache_epoch, self.tile_cache_epoch);
+                if absorbed {
+                    self.tile_cache.absorb(&cache);
+                }
                 if generation != self.map_generation {
+                    return Task::none();
+                }
+                self.lookback_batch_inflight = false;
+                if !fetched || !absorbed {
                     return Task::none();
                 }
                 for offset in attempted {
@@ -932,6 +990,10 @@ impl AppModel {
         }
         if tab == PopupTab::Radar {
             self.radar_opened = true;
+            self.settings_watch_active = true;
+            tasks.push(cosmic::task::future(async move {
+                Message::SettingsAnimations(motion_settings::read_animations_enabled().await)
+            }));
             if self.place.is_some() && (self.map_handle.is_none() || self.frames_ready.is_empty()) {
                 tasks.push(self.reload_map(true));
             }
@@ -1135,6 +1197,8 @@ impl AppModel {
     fn reset_map_state(&mut self) {
         self.map_generation = self.map_generation.wrapping_add(1);
         self.tile_cache.clear();
+        self.tile_cache_epoch = self.tile_cache_epoch.wrapping_add(1);
+        self.backfill_offsets_after_ready = None;
         self.map_handle = None;
         self.frames_ready.clear();
         self.pending_offsets.clear();
@@ -1173,12 +1237,14 @@ impl AppModel {
         self.rebuild_radar_frames();
         if clear_cache {
             self.tile_cache.clear();
+            self.tile_cache_epoch = self.tile_cache_epoch.wrapping_add(1);
             self.frames_ready.clear();
             self.map_handle = None;
             self.relief_ground = None;
             self.relief_field = None;
             self.relief_empty = false;
         }
+        self.backfill_offsets_after_ready = None;
         // Keep the last composite on screen while edge tiles refill after pan.
         self.map_loading = self.map_handle.is_none();
         self.map_error = None;
@@ -1190,6 +1256,7 @@ impl AppModel {
         let pixel_ratio = self.pixel_ratio;
         let shown_offset = self.shown_offset;
         let frames = self.radar_frames.clone();
+        let cache_epoch = self.tile_cache_epoch;
         let mut cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let client = match HttpClient::new() {
@@ -1238,6 +1305,7 @@ impl AppModel {
                     }
                     Message::MapReady {
                         generation,
+                        cache_epoch,
                         zoom,
                         pan_x,
                         pan_y,
@@ -1262,6 +1330,7 @@ impl AppModel {
             return Task::none();
         };
         let generation = self.map_generation;
+        let cache_epoch = self.tile_cache_epoch;
         let kind = basemap_kind(&self.config);
         let zoom = self.zoom;
         let pan_x = self.pan_x;
@@ -1294,6 +1363,7 @@ impl AppModel {
             match mapload::ensure_map_frame(&client, &mut cache, &kind, &request, &frames).await {
                 Ok(frame) => Message::OlderFrame {
                     generation,
+                    cache_epoch,
                     zoom,
                     pan_x,
                     pan_y,
@@ -1415,38 +1485,21 @@ impl AppModel {
             return false;
         };
         let (view_width, view_height) = self.map_size();
-        // Gesture paints render below display resolution: a fullscreen frame at
-        // the display pixel ratio costs more than a frame budget to resample, so
-        // the canvas scales the gesture frame up until settle repaints sharp.
-        let render_scale = if self.gesturing {
-            gesture_render_scale(view_width, view_height)
-        } else {
-            1.0
-        };
-        let render_width = ((f64::from(view_width) * render_scale).round() as u32).max(1);
-        let render_height = ((f64::from(view_height) * render_scale).round() as u32).max(1);
         let (viewport, frac_scale) = mapload::viewport_for(
             place.latitude,
             place.longitude,
             self.zoom,
-            self.pan_x * render_scale,
-            self.pan_y * render_scale,
-            render_width,
-            render_height,
+            self.pan_x,
+            self.pan_y,
+            view_width,
+            view_height,
         );
         let kind = basemap_kind(&self.config);
-        // One device pixel per logical pixel while moving: on HiDPI that is a
-        // quarter of the resample and upload of the settled frame.
-        let pixel_ratio = if self.gesturing {
-            1.0
-        } else {
-            self.pixel_ratio
-        };
         let present = mapload::PresentScale {
             frac_scale,
-            view_width: render_width,
-            view_height: render_height,
-            pixel_ratio,
+            view_width,
+            view_height,
+            pixel_ratio: self.pixel_ratio,
         };
         if self.radar_mode == RadarMode::Relief {
             let Ok((ground, radar, radar_tiles)) = mapload::compose_relief_layers(
@@ -1558,6 +1611,8 @@ impl AppModel {
             .map(|frame| frame.offset_minutes)
             .filter(|offset| !self.frames_ready.contains(offset) && *offset != shown_offset)
             .collect();
+        self.backfill_offsets_after_ready = Some(extra_offsets);
+        let cache_epoch = self.tile_cache_epoch;
         let mut cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let client = match HttpClient::new() {
@@ -1580,18 +1635,12 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: shown_offset,
             };
-            match mapload::ensure_map_frames(
-                &client,
-                &mut cache,
-                &kind,
-                &request,
-                &extra_offsets,
-                &frames,
-            )
-            .await
+            match mapload::ensure_map_frames(&client, &mut cache, &kind, &request, &[], &frames)
+                .await
             {
                 Ok(frame) => Message::MapReady {
                     generation,
+                    cache_epoch,
                     zoom,
                     pan_x,
                     pan_y,
@@ -1645,7 +1694,14 @@ impl AppModel {
     }
 
     fn apply_deferred_shown_offset(&mut self) {
-        if let Some(offset) = self.deferred_shown_offset.take() {
+        if !should_apply_deferred_shown_offset(self.playing, self.deferred_shown_offset) {
+            self.deferred_shown_offset = None;
+            return;
+        }
+        let Some(offset) = self.deferred_shown_offset.take() else {
+            return;
+        };
+        if deferred_offset_in_radar_frames(Some(offset), &self.radar_frames) {
             self.shown_offset = offset;
         }
     }
@@ -1739,48 +1795,19 @@ impl AppModel {
         }
     }
 
-    /// Repaint the live gesture camera from cache, coalesced to one paint per
-    /// [`GESTURE_FRAME`].
-    ///
-    /// Pointer motion arrives far faster than a fullscreen compose can run, so a
-    /// paint per event backs up the event loop and the map falls behind the
-    /// pointer. Between paints `board_transform` slides the last frame, which
-    /// keeps the motion immediate; the scheduled paint then catches up.
+    /// Mark the camera live. [`RadarStage`] applies `board_transform` until settle
+    /// repaints tiles once at the display pixel ratio.
     fn paint_gesture(&mut self) -> Task<cosmic::Action<Message>> {
         self.gesturing = true;
         self.gesture_hint = false;
-        let settle = self.schedule_settle();
-        if self.gesture_paint_scheduled {
-            return settle;
-        }
-        let now = Instant::now();
-        if gesture_paint_due(self.gesture_paint_at, now) {
-            self.gesture_paint_at = Some(now);
-            self.paint_gesture_frame();
-            return settle;
-        }
-        self.gesture_paint_scheduled = true;
-        let wait = self
-            .gesture_paint_at
-            .map(|last| GESTURE_FRAME.saturating_sub(now.duration_since(last)))
-            .unwrap_or_default();
-        Task::batch([
-            settle,
-            cosmic::task::future(async move {
-                tokio::time::sleep(wait).await;
-                Message::GestureCompose
-            }),
-        ])
-    }
-
-    /// Paint one gesture frame: relief orbit re-renders the heightfield, every
-    /// other gesture recomposes the viewport.
-    fn paint_gesture_frame(&mut self) {
         if matches!(self.drag, Some(DragState::Orbit { .. })) {
-            self.paint_relief_from_cache();
-        } else {
-            let _ = self.recompose_current();
+            let now = Instant::now();
+            if relief_orbit_paint_due(self.relief_orbit_paint_at, now) {
+                self.relief_orbit_paint_at = Some(now);
+                self.paint_relief_from_cache();
+            }
         }
+        self.schedule_settle()
     }
 
     fn schedule_settle(&mut self) -> Task<cosmic::Action<Message>> {
@@ -1823,12 +1850,14 @@ impl AppModel {
             PlaybackStep::Wait | PlaybackStep::Stay => None,
         };
         let generation = self.map_generation;
+        let cache_epoch = self.tile_cache_epoch;
         let frames = self.radar_frames.clone();
         let mut cache = self.tile_cache.clone();
         cosmic::task::future(async move {
             let Ok(client) = HttpClient::new() else {
                 return Message::PrefetchDone {
                     generation,
+                    cache_epoch,
                     cache: Box::new(cache),
                 };
             };
@@ -1847,6 +1876,58 @@ impl AppModel {
                 .await;
             Message::PrefetchDone {
                 generation,
+                cache_epoch,
+                cache: Box::new(cache),
+            }
+        })
+    }
+
+    fn spawn_backfill_offsets(&mut self, extra_offsets: Vec<u32>) -> Task<cosmic::Action<Message>> {
+        let Some(place) = self.place.clone() else {
+            return Task::none();
+        };
+        let generation = self.map_generation;
+        let cache_epoch = self.tile_cache_epoch;
+        let kind = basemap_kind(&self.config);
+        let zoom = self.zoom;
+        let pan_x = self.pan_x;
+        let pan_y = self.pan_y;
+        let (view_width, view_height) = self.map_size();
+        let pixel_ratio = self.pixel_ratio;
+        let shown_offset = self.shown_offset;
+        let frames = self.radar_frames.clone();
+        let mut cache = self.tile_cache.clone();
+        cosmic::task::future(async move {
+            let Ok(client) = HttpClient::new() else {
+                return Message::PrefetchDone {
+                    generation,
+                    cache_epoch,
+                    cache: Box::new(cache),
+                };
+            };
+            let request = mapload::MapRequest {
+                latitude: place.latitude,
+                longitude: place.longitude,
+                zoom,
+                pan_x,
+                pan_y,
+                view_width,
+                view_height,
+                pixel_ratio,
+                offset_minutes: shown_offset,
+            };
+            mapload::backfill_viewport_offsets(
+                &client,
+                &mut cache,
+                &kind,
+                &request,
+                &extra_offsets,
+                &frames,
+            )
+            .await;
+            Message::PrefetchDone {
+                generation,
+                cache_epoch,
                 cache: Box::new(cache),
             }
         })
@@ -1979,6 +2060,7 @@ impl AppModel {
         };
         self.lookback_batch_inflight = true;
         let generation = self.map_generation;
+        let cache_epoch = self.tile_cache_epoch;
         let kind = basemap_kind(&self.config);
         let zoom = self.zoom;
         let pan_x = self.pan_x;
@@ -1993,8 +2075,10 @@ impl AppModel {
             let Ok(client) = HttpClient::new() else {
                 return Message::LookbackBatch {
                     generation,
+                    cache_epoch,
                     newly_ready: Vec::new(),
                     attempted,
+                    fetched: false,
                     cache: Box::new(cache),
                 };
             };
@@ -2009,7 +2093,9 @@ impl AppModel {
                 pixel_ratio,
                 offset_minutes: shown_offset,
             };
-            let _ = mapload::ensure_map_frames(
+            let _ = mapload::ensure_map_frames(&client, &mut cache, &kind, &request, &[], &frames)
+                .await;
+            mapload::backfill_viewport_offsets(
                 &client, &mut cache, &kind, &request, &attempted, &frames,
             )
             .await;
@@ -2028,19 +2114,14 @@ impl AppModel {
                 view_height,
                 pixel_ratio,
             };
-            let mut newly_ready = Vec::new();
-            for offset in &attempted {
-                if let Ok(frame) =
-                    mapload::compose_cached(&cache, &kind, &viewport, present, *offset)
-                    && frame.radar_tiles > 0
-                {
-                    newly_ready.push(*offset);
-                }
-            }
+            let newly_ready =
+                mapload::lookback_ready_offsets(&cache, &kind, &viewport, present, &attempted);
             Message::LookbackBatch {
                 generation,
+                cache_epoch,
                 newly_ready,
                 attempted,
+                fetched: true,
                 cache: Box::new(cache),
             }
         })
@@ -2084,14 +2165,8 @@ impl AppModel {
         self.drag.is_some()
     }
 
-    /// True while a gesture frame is painted below display resolution, so the
-    /// canvas should smooth it while scaling back up.
     pub(crate) fn gesture_low_res(&self) -> bool {
-        if !self.gesturing {
-            return false;
-        }
-        let (view_width, view_height) = self.map_size();
-        self.pixel_ratio > 1.0 || gesture_render_scale(view_width, view_height) < 1.0
+        false
     }
 
     /// Show the pan/zoom hint until the first map gesture paints a frame.
@@ -2242,6 +2317,14 @@ pub(crate) fn prefetch_absorb_allowed(task_generation: u64, current_generation: 
     task_generation == current_generation
 }
 
+pub(crate) fn cache_absorb_allowed(task_epoch: u64, current_epoch: u64) -> bool {
+    task_epoch == current_epoch
+}
+
+pub(crate) fn relief_orbit_paint_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|last| now.duration_since(last) >= GESTURE_FRAME)
+}
+
 pub(crate) fn playback_advance_during_gesture(
     gesturing: bool,
     shown_offset: u32,
@@ -2252,22 +2335,6 @@ pub(crate) fn playback_advance_during_gesture(
     } else {
         (next_offset, None)
     }
-}
-
-/// True when a gesture may paint now: immediately when nothing has painted yet,
-/// otherwise once [`GESTURE_FRAME`] has passed since the last paint.
-pub(crate) fn gesture_paint_due(last: Option<Instant>, now: Instant) -> bool {
-    last.is_none_or(|last| now.duration_since(last) >= GESTURE_FRAME)
-}
-
-/// Linear scale for a gesture frame: 1.0 when the view already fits
-/// [`GESTURE_PIXEL_BUDGET`], otherwise the factor that fits it.
-pub(crate) fn gesture_render_scale(view_width: u32, view_height: u32) -> f64 {
-    let pixels = f64::from(view_width.max(1)) * f64::from(view_height.max(1));
-    if pixels <= GESTURE_PIXEL_BUDGET {
-        return 1.0;
-    }
-    (GESTURE_PIXEL_BUDGET / pixels).sqrt().clamp(0.5, 1.0)
 }
 
 /// Next loop step over the full lookback list.
@@ -2307,12 +2374,14 @@ pub(crate) fn next_playback_step(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use coldfront_core::{RadarSpeed, applet_radar_interval_ms};
 
     use super::{
-        GESTURE_FRAME, GESTURE_PIXEL_BUDGET, PlaybackStep, format_panel_temperature,
-        gesture_paint_due, gesture_render_scale, merge_lookback_offsets, next_playback_step,
-        playback_advance_during_gesture, prefetch_absorb_allowed,
+        GESTURE_FRAME, MAP_SETTLE, PlaybackStep, cache_absorb_allowed, format_panel_temperature,
+        merge_lookback_offsets, next_playback_step, playback_advance_during_gesture,
+        prefetch_absorb_allowed, relief_orbit_paint_due,
     };
 
     #[test]
@@ -2323,21 +2392,22 @@ mod tests {
     }
 
     #[test]
-    fn gesture_paint_waits_for_the_frame_budget() {
-        let now = std::time::Instant::now();
-        assert!(gesture_paint_due(None, now));
-        assert!(!gesture_paint_due(Some(now), now + GESTURE_FRAME / 2));
-        assert!(gesture_paint_due(Some(now), now + GESTURE_FRAME));
+    fn gesture_pan_waits_for_settle_before_recompose() {
+        assert_eq!(MAP_SETTLE, Duration::from_millis(50));
     }
 
     #[test]
-    fn gesture_frames_stay_inside_the_pixel_budget() {
-        assert!((gesture_render_scale(416, 220) - 1.0).abs() < 1e-9);
-        let fullscreen = gesture_render_scale(1872, 880);
-        assert!(fullscreen < 1.0);
-        let painted = f64::from(1872) * f64::from(880) * fullscreen * fullscreen;
-        assert!((painted - GESTURE_PIXEL_BUDGET).abs() < 1.0);
-        assert!((gesture_render_scale(8000, 4000) - 0.5).abs() < 1e-9);
+    fn stale_cache_epoch_is_not_absorbed() {
+        assert!(cache_absorb_allowed(2, 2));
+        assert!(!cache_absorb_allowed(1, 2));
+    }
+
+    #[test]
+    fn relief_orbit_repaints_at_most_each_gesture_frame() {
+        let now = Instant::now();
+        assert!(relief_orbit_paint_due(None, now));
+        assert!(!relief_orbit_paint_due(Some(now), now + GESTURE_FRAME / 2));
+        assert!(relief_orbit_paint_due(Some(now), now + GESTURE_FRAME));
     }
 
     #[test]

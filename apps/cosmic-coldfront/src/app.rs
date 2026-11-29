@@ -32,7 +32,8 @@ use crate::mapload::{
 };
 use crate::motion_settings;
 use crate::radar_autoplay::{
-    initial_radar_playing, playing_after_motion_change, should_apply_deferred_shown_offset,
+    deferred_offset_in_radar_frames, initial_radar_playing, playing_after_motion_change,
+    should_apply_deferred_shown_offset,
 };
 use crate::view;
 
@@ -905,11 +906,10 @@ impl cosmic::Application for AppModel {
                 if absorbed {
                     self.tile_cache.absorb(&cache);
                 }
-                // Always clear so a bumped map_generation cannot leave fetch stuck.
-                self.lookback_batch_inflight = false;
                 if generation != self.map_generation {
                     return Task::none();
                 }
+                self.lookback_batch_inflight = false;
                 if !fetched || !absorbed {
                     return Task::none();
                 }
@@ -1698,7 +1698,10 @@ impl AppModel {
             self.deferred_shown_offset = None;
             return;
         }
-        if let Some(offset) = self.deferred_shown_offset.take() {
+        let Some(offset) = self.deferred_shown_offset.take() else {
+            return;
+        };
+        if deferred_offset_in_radar_frames(Some(offset), &self.radar_frames) {
             self.shown_offset = offset;
         }
     }

@@ -40,7 +40,7 @@ import {
   playingAfterMotionChange,
   reducedMotionQuery,
 } from "./radarAutoplay";
-import { shouldApplyDeferredFrameIndex } from "./radarPlayback";
+import { resolveDeferredFrameIndex } from "./radarPlayback";
 import { pinCssAt } from "./radarPin";
 import {
   fetchRadarLayers,
@@ -112,7 +112,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   const settleTimer = useRef(0);
   const settleGen = useRef(0);
   const gesturingRef = useRef(false);
-  const deferredIndexRef = useRef<number | null>(null);
+  const deferredOffsetRef = useRef<number | null>(null);
+  const framesRef = useRef(frames);
   const snapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastGestureAt = useRef(0);
   const snapshotRef = useRef<Snapshot | null>(null);
@@ -122,12 +123,17 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   const reliefRecenter = useRef<(() => void) | null>(null);
   // Keep shown offset across lookback changes. Do not sample frames[oldIndex]
   // after the list swaps — that would pick the wrong minute.
+  framesRef.current = frames;
   if (lookbackForIndexRef.current === lookback && frames[index]) {
     shownOffsetRef.current = frames[index].offsetMinutes;
   }
   const frame = frames[index] ?? frames[frames.length - 1];
-  const shownLayerRef = useRef(frame.layer);
-  shownLayerRef.current = frame.layer;
+  const shownFrame =
+    frames.find((item) => item.offsetMinutes === shownOffsetRef.current) ??
+    frames[frames.length - 1] ??
+    frame;
+  const shownLayerRef = useRef(shownFrame.layer);
+  shownLayerRef.current = shownFrame.layer;
   const nextFrame = frames[(index + 1) % frames.length] ?? frame;
   const oldestLabel = frames[0]?.label ?? "55 min ago";
   const clockLabel = formatRadarClock(frame.instantMs, timeZone);
@@ -373,13 +379,15 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     const hadSnapshot = snapshotRef.current !== null;
     gesturingRef.current = false;
     setRadarTileGesturing(false);
-    if (
-      shouldApplyDeferredFrameIndex(playingRef.current, deferredIndexRef.current) &&
-      deferredIndexRef.current !== null
-    ) {
-      setIndex(deferredIndexRef.current);
+    const deferredIndex = resolveDeferredFrameIndex(
+      framesRef.current,
+      playingRef.current,
+      deferredOffsetRef.current,
+    );
+    if (deferredIndex !== null) {
+      setIndex(deferredIndex);
     }
-    deferredIndexRef.current = null;
+    deferredOffsetRef.current = null;
     syncReactCamera();
 
     let placed = placeCachedTiles(view, args.withBasemap, args.layer);
@@ -651,8 +659,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
           kickLookback = true;
         }
         if (step.kind === "advance") {
-          const next = frames.findIndex((item) => item.offsetMinutes === step.offsetMinutes);
-          if (next >= 0) deferredIndexRef.current = next;
+          deferredOffsetRef.current = step.offsetMinutes;
         }
         if (kickLookback) setLookbackKick((kick) => kick + 1);
         return;
@@ -1148,7 +1155,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
           aria-label="Radar time"
           onChange={(event) => {
             setPlaying(false);
-            deferredIndexRef.current = null;
+            deferredOffsetRef.current = null;
             setIndex(Number(event.target.value));
           }}
         />
@@ -1159,7 +1166,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
           onClick={() => {
             setPlaying((value) => {
               if (value) {
-                deferredIndexRef.current = null;
+                deferredOffsetRef.current = null;
               }
               return !value;
             });

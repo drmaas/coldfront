@@ -21,10 +21,22 @@ pub fn should_apply_deferred_shown_offset(playing: bool, deferred: Option<u32>) 
     playing && deferred.is_some()
 }
 
+/// Deferred offset must still exist in the frozen playback list (e.g. after lookback shrinks).
+#[must_use]
+pub fn deferred_offset_in_radar_frames(
+    deferred: Option<u32>,
+    frames: &[coldfront_core::RadarFrame],
+) -> bool {
+    deferred.is_some_and(|offset| frames.iter().any(|frame| frame.offset_minutes == offset))
+}
+
 #[cfg(test)]
 mod tests {
+    use coldfront_core::radar_frame_at;
+
     use super::{
-        initial_radar_playing, playing_after_motion_change, should_apply_deferred_shown_offset,
+        deferred_offset_in_radar_frames, initial_radar_playing, playing_after_motion_change,
+        should_apply_deferred_shown_offset,
     };
 
     #[test]
@@ -55,5 +67,15 @@ mod tests {
         assert!(!should_apply_deferred_shown_offset(false, Some(40)));
         assert!(!should_apply_deferred_shown_offset(true, None));
         assert!(should_apply_deferred_shown_offset(true, Some(40)));
+    }
+
+    #[test]
+    fn deferred_offset_dropped_when_not_in_frame_list() {
+        let one_hour: Vec<_> = [50, 40, 30, 20, 10, 0]
+            .into_iter()
+            .map(radar_frame_at)
+            .collect();
+        assert!(deferred_offset_in_radar_frames(Some(40), &one_hour));
+        assert!(!deferred_offset_in_radar_frames(Some(120), &one_hour));
     }
 }

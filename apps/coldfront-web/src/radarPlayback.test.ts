@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { nextPlaybackStep } from "../lib/domain";
 import {
+  abandonStalledPendingGap,
+  allowRadarZoomFallbacks,
+  enqueueLookbackMissing,
+  PLAYBACK_PENDING_STALL_MS,
+  playbackWaitTick,
   resolveDeferredFrameIndex,
+  revalidateReadyOffsets,
+  shouldAdoptShownOffset,
   shouldApplyDeferredFrameOffset,
+  stalledPendingOffset,
 } from "./radarPlayback";
 
 describe("shouldApplyDeferredFrameOffset", () => {
@@ -47,5 +56,101 @@ describe("resolveDeferredFrameIndex", () => {
 
   it("returns null when playback is off", () => {
     expect(resolveDeferredFrameIndex(oneHour, false, 40)).toBeNull();
+  });
+});
+
+describe("allowRadarZoomFallbacks", () => {
+  it("blocks zoom fallbacks while settled and not fully covered", () => {
+    expect(allowRadarZoomFallbacks(false, false)).toBe(false);
+    expect(allowRadarZoomFallbacks(true, false)).toBe(true);
+    expect(allowRadarZoomFallbacks(false, true)).toBe(true);
+  });
+});
+
+describe("shouldAdoptShownOffset", () => {
+  it("does not promote a partial offset into the picture", () => {
+    expect(shouldAdoptShownOffset(new Set([0]), 40)).toBe(false);
+    expect(shouldAdoptShownOffset(new Set(), 40)).toBe(false);
+    expect(shouldAdoptShownOffset(new Set([40]), 40)).toBe(true);
+  });
+});
+
+describe("revalidateReadyOffsets", () => {
+  it("camera move invalidates stale ready and re-queues pending", () => {
+    const ready = new Set([0, 50]);
+    const pending = new Set([40]);
+    const dropped = revalidateReadyOffsets(ready, pending, [0, 50, 40], (offset) => offset === 0);
+    expect(dropped).toEqual([50]);
+    expect([...ready]).toEqual([0]);
+    expect(pending.has(50)).toBe(true);
+    expect(pending.has(40)).toBe(true);
+  });
+});
+
+describe("stalledPendingOffset", () => {
+  it("does not freeze Play when a tile never arrives", () => {
+    const full = [50, 40, 30, 0];
+    const ready = new Set([0, 50, 30]);
+    const pending = new Set([40]);
+    expect(stalledPendingOffset(full, ready, pending, 50, 0)).toBeNull();
+    expect(
+      stalledPendingOffset(full, ready, pending, 50, PLAYBACK_PENDING_STALL_MS),
+    ).toBe(40);
+    pending.delete(40);
+    expect(nextPlaybackStep(full, ready, pending, 50)).toEqual({
+      kind: "advance",
+      offsetMinutes: 30,
+    });
+  });
+});
+
+describe("playbackWaitTick + lookback enqueue", () => {
+  it("skips two consecutive pending frames without lookback re-queueing them", () => {
+    // Same path RadarMap uses: stall wait tick, then lookback kick enqueue.
+    const full = [50, 40, 30, 0];
+    const ready = new Set([50, 0]);
+    const pending = new Set([40, 30]);
+    const abandoned = new Set<number>();
+
+    const tick = playbackWaitTick(
+      full,
+      ready,
+      pending,
+      abandoned,
+      50,
+      PLAYBACK_PENDING_STALL_MS,
+      false,
+    );
+    expect(tick.abandonedNow.sort((a, b) => b - a)).toEqual([40, 30]);
+    expect(tick.step).toEqual({ kind: "advance", offsetMinutes: 0 });
+    expect(pending.size).toBe(0);
+    expect(tick.kickLookback).toBe(false);
+
+    // Lookback effect would try to re-queue every not-ready offset, including the gap.
+    enqueueLookbackMissing(pending, [40, 30], abandoned);
+    expect(pending.size).toBe(0);
+    expect(abandoned.has(40)).toBe(true);
+    expect(abandoned.has(30)).toBe(true);
+    expect(nextPlaybackStep(full, ready, pending, 50)).toEqual({
+      kind: "advance",
+      offsetMinutes: 0,
+    });
+  });
+
+  it("keeps a later successful ready mark after abandonment", () => {
+    const full = [50, 40, 0];
+    const ready = new Set([50, 0]);
+    const pending = new Set([40]);
+    const abandoned = new Set<number>();
+    abandonStalledPendingGap(full, ready, pending, abandoned, 50, PLAYBACK_PENDING_STALL_MS);
+    expect(abandoned.has(40)).toBe(true);
+    // Fetch eventually lands: mark ready and clear abandoned (RadarMap does this).
+    ready.add(40);
+    pending.delete(40);
+    abandoned.delete(40);
+    expect(nextPlaybackStep(full, ready, pending, 50)).toEqual({
+      kind: "advance",
+      offsetMinutes: 40,
+    });
   });
 });

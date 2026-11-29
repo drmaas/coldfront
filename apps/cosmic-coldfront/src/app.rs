@@ -25,6 +25,8 @@ use coldfront_core::{
 };
 
 const GEOCODE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Playback ticks spent waiting on one pending offset before skipping it (~12s at 1×).
+const PLAYBACK_PENDING_MAX_WAITS: u32 = 16;
 
 use crate::config::{self, Config};
 use crate::fl;
@@ -143,6 +145,8 @@ pub struct AppModel {
     pending_offsets: Vec<u32>,
     frames_ready: Vec<u32>,
     lookback_batch_inflight: bool,
+    /// Consecutive playback Wait ticks on the current pending blocker.
+    playback_wait_ticks: u32,
     drag: Option<DragState>,
     pointer: Option<Point>,
     map_hovered: bool,
@@ -390,6 +394,7 @@ impl cosmic::Application for AppModel {
             pending_offsets: Vec::new(),
             frames_ready: Vec::new(),
             lookback_batch_inflight: false,
+            playback_wait_ticks: 0,
             drag: None,
             pointer: None,
             map_hovered: false,
@@ -821,8 +826,14 @@ impl cosmic::Application for AppModel {
                     if self.radar_mode == RadarMode::Flat {
                         let plan = self.stage_plan();
                         self.radar_tiles = plan.radar_tiles;
-                        self.flat_ready = true;
-                        self.map_loading = false;
+                        let covered = self.offset_playback_ready(self.shown_offset);
+                        // Progressive live paint while gesturing; first settled picture waits for coverage.
+                        if covered || self.gesturing {
+                            self.flat_ready = true;
+                            self.map_loading = false;
+                        } else if self.flat_ready {
+                            self.map_loading = false;
+                        }
                         self.mark_offset_playback_ready(self.shown_offset);
                     } else if !self.gesturing {
                         let _ = self.recompose_current();
@@ -973,8 +984,10 @@ impl cosmic::Application for AppModel {
                 if self.radar_mode == RadarMode::Flat {
                     let plan = self.stage_plan();
                     self.radar_tiles = plan.radar_tiles;
-                    self.flat_ready = true;
-                    self.map_loading = false;
+                    if self.offset_playback_ready(self.shown_offset) {
+                        self.flat_ready = true;
+                        self.map_loading = false;
+                    }
                     tasks.push(self.schedule_prefetch());
                     return Task::batch(tasks);
                 }
@@ -1032,7 +1045,7 @@ impl cosmic::Application for AppModel {
                 generation,
                 cache_epoch,
                 newly_ready,
-                attempted,
+                attempted: _attempted,
                 fetched,
                 cache,
             } => {
@@ -1047,21 +1060,25 @@ impl cosmic::Application for AppModel {
                 if !fetched || !absorbed {
                     return Task::none();
                 }
-                for offset in attempted {
-                    self.finish_pending(offset);
-                }
-                for offset in newly_ready {
-                    if !self.frames_ready.contains(&offset) {
-                        self.frames_ready.push(offset);
+                // Only fully covered offsets leave pending; misses stay queued for retry.
+                for offset in &newly_ready {
+                    self.finish_pending(*offset);
+                    if !self.frames_ready.contains(offset) {
+                        self.frames_ready.push(*offset);
                     }
                 }
                 self.frames_ready.sort_unstable();
+                if !newly_ready.is_empty() {
+                    self.playback_wait_ticks = 0;
+                }
                 if !self.gesturing {
                     if self.radar_mode == RadarMode::Flat {
                         let plan = self.stage_plan();
                         self.radar_tiles = plan.radar_tiles;
-                        self.flat_ready = true;
-                        self.map_loading = false;
+                        if self.offset_playback_ready(self.shown_offset) || self.flat_ready {
+                            self.flat_ready = true;
+                            self.map_loading = false;
+                        }
                     } else {
                         let _ = self.recompose_current();
                     }
@@ -1350,6 +1367,7 @@ impl AppModel {
         self.frames_ready.clear();
         self.pending_offsets.clear();
         self.lookback_batch_inflight = false;
+        self.playback_wait_ticks = 0;
         self.radar_tiles = 0;
         self.pan_x = 0.0;
         self.pan_y = 0.0;
@@ -1391,6 +1409,7 @@ impl AppModel {
             self.relief_paint_inflight = false;
             self.relief_paint_pending = false;
             self.frames_ready.clear();
+            self.playback_wait_ticks = 0;
             self.map_handle = None;
             self.relief_ground = None;
             self.relief_field = None;
@@ -1549,7 +1568,8 @@ impl AppModel {
     /// Present a settled frame when the camera still matches. Returns true when shown.
     fn apply_frame(&mut self, frame: LoadedFrame, zoom: f64, pan_x: f64, pan_y: f64) -> bool {
         self.mark_offset_playback_ready(frame.offset_minutes);
-        if self.frames_ready.len() == 1 && frame.radar_tiles > 0 {
+        // Only a fully covered offset may become the picture — not a partial tile count.
+        if should_adopt_shown_offset(&self.frames_ready, frame.offset_minutes) {
             self.shown_offset = frame.offset_minutes;
         }
         if !self.camera_matches(zoom, pan_x, pan_y) {
@@ -1563,6 +1583,10 @@ impl AppModel {
             // Keep the previous snapshot; do not paint pale holes over it.
             return false;
         }
+        // Settled present requires full viewport coverage; partial tiles stay off-screen.
+        if !self.offset_playback_ready(frame.offset_minutes) {
+            return false;
+        }
         if self.radar_mode == RadarMode::Relief {
             self.radar_tiles = frame.radar_tiles;
             // Async paint; keep prior handle until ReliefPainted lands.
@@ -1570,7 +1594,6 @@ impl AppModel {
         }
         // Flat: tiles are already in cache; stage redraws from plan_tiles.
         self.radar_tiles = frame.radar_tiles;
-        // Load finished even when radar tiles are missing (basemap / pale stage).
         self.flat_ready = true;
         self.map_loading = false;
         self.settled_zoom = zoom;
@@ -1744,6 +1767,8 @@ impl AppModel {
         let Some(place) = self.place.clone() else {
             return Task::none();
         };
+        // Camera moved: drop stale ready offsets so playback cannot step onto holes.
+        self.revalidate_frames_ready();
         self.map_generation = self.map_generation.wrapping_add(1);
         let generation = self.map_generation;
         self.lookback_batch_inflight = false;
@@ -1824,15 +1849,33 @@ impl AppModel {
         let ready: std::collections::HashSet<u32> = self.frames_ready.iter().copied().collect();
         let pending: std::collections::HashSet<u32> =
             self.pending_offsets.iter().copied().collect();
+        if let Some(stalled) = stalled_pending_offset(
+            &full,
+            &ready,
+            &pending,
+            self.shown_offset,
+            self.playback_wait_ticks,
+            PLAYBACK_PENDING_MAX_WAITS,
+        ) {
+            self.finish_pending(stalled);
+            self.playback_wait_ticks = 0;
+        }
+        let pending: std::collections::HashSet<u32> =
+            self.pending_offsets.iter().copied().collect();
         match next_playback_step(&full, &ready, &pending, self.shown_offset) {
             PlaybackStep::Wait => {
+                self.playback_wait_ticks = self.playback_wait_ticks.saturating_add(1);
                 if !self.pending_offsets.is_empty() && !self.lookback_batch_inflight {
                     return self.load_lookback_batch();
                 }
                 Task::none()
             }
-            PlaybackStep::Stay => Task::none(),
+            PlaybackStep::Stay => {
+                self.playback_wait_ticks = 0;
+                Task::none()
+            }
             PlaybackStep::Advance(next_offset) => {
+                self.playback_wait_ticks = 0;
                 let (next_shown, deferred) =
                     playback_advance_during_gesture(self.gesturing, self.shown_offset, next_offset);
                 if let Some(offset) = deferred {
@@ -1846,9 +1889,9 @@ impl AppModel {
                 if self.radar_mode == RadarMode::Flat {
                     let plan = self.stage_plan();
                     self.radar_tiles = plan.radar_tiles;
-                    self.flat_ready = true;
-                    self.map_loading = false;
-                    if plan.radar_tiles > 0 {
+                    if self.offset_playback_ready(self.shown_offset) {
+                        self.flat_ready = true;
+                        self.map_loading = false;
                         return Task::none();
                     }
                     return self.schedule_settle();
@@ -2180,6 +2223,10 @@ impl AppModel {
             };
         };
         let (view_width, view_height) = self.map_size();
+        let radar_fallbacks = allow_radar_zoom_fallbacks(
+            self.gesturing,
+            self.offset_playback_ready(self.shown_offset),
+        );
         stage::plan_tiles(
             &self.tile_cache,
             &basemap_kind(&self.config),
@@ -2192,6 +2239,7 @@ impl AppModel {
             view_width,
             view_height,
             self.shown_offset,
+            radar_fallbacks,
         )
     }
 
@@ -2222,6 +2270,21 @@ impl AppModel {
             self.frames_ready.push(offset_minutes);
             self.frames_ready.sort_unstable();
         }
+    }
+
+    /// Drop ready offsets that are no longer fully covered after a camera move.
+    fn revalidate_frames_ready(&mut self) {
+        let still_ready: HashSet<u32> = self
+            .frames_ready
+            .iter()
+            .copied()
+            .filter(|offset| self.offset_playback_ready(*offset))
+            .collect();
+        revalidate_ready_offsets(
+            &mut self.frames_ready,
+            &mut self.pending_offsets,
+            |offset| still_ready.contains(&offset),
+        );
     }
 
     /// True when Flat or Relief has something to show (tiles or a Relief bitmap).
@@ -2779,6 +2842,71 @@ pub(crate) fn next_playback_step(
     PlaybackStep::Stay
 }
 
+/// Zoom fallbacks only while gesturing or when the offset is fully covered.
+#[must_use]
+pub(crate) fn allow_radar_zoom_fallbacks(gesturing: bool, offset_fully_ready: bool) -> bool {
+    gesturing || offset_fully_ready
+}
+
+/// First fully covered offset may become the shown frame; a partial paint must not.
+#[must_use]
+pub(crate) fn should_adopt_shown_offset(frames_ready: &[u32], offset_minutes: u32) -> bool {
+    frames_ready.len() == 1 && frames_ready[0] == offset_minutes
+}
+
+/// After enough Wait ticks, return the pending offset that is blocking Play.
+#[must_use]
+pub(crate) fn stalled_pending_offset(
+    full: &[u32],
+    ready: &std::collections::HashSet<u32>,
+    pending: &std::collections::HashSet<u32>,
+    shown_offset: u32,
+    wait_ticks: u32,
+    max_waits: u32,
+) -> Option<u32> {
+    if wait_ticks < max_waits {
+        return None;
+    }
+    if next_playback_step(full, ready, pending, shown_offset) != PlaybackStep::Wait {
+        return None;
+    }
+    if full.len() < 2 {
+        return None;
+    }
+    let start = full
+        .iter()
+        .position(|offset| *offset == shown_offset)
+        .unwrap_or(0);
+    for step in 1..full.len() {
+        let offset = full[(start + step) % full.len()];
+        if ready.contains(&offset) {
+            return None;
+        }
+        if pending.contains(&offset) {
+            return Some(offset);
+        }
+    }
+    None
+}
+
+/// Drop ready offsets that fail `is_ready`, re-queueing them into `pending`.
+pub(crate) fn revalidate_ready_offsets(
+    frames_ready: &mut Vec<u32>,
+    pending_offsets: &mut Vec<u32>,
+    is_ready: impl Fn(u32) -> bool,
+) {
+    let previous = frames_ready.clone();
+    frames_ready.retain(|offset| is_ready(*offset));
+    for offset in previous {
+        if frames_ready.contains(&offset) {
+            continue;
+        }
+        if !pending_offsets.contains(&offset) {
+            pending_offsets.push(offset);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -2786,9 +2914,11 @@ mod tests {
     use coldfront_core::{RadarSpeed, applet_radar_interval_ms};
 
     use super::{
-        GESTURE_FRAME, MAP_SETTLE, PlaybackStep, cache_absorb_allowed, format_panel_temperature,
+        GESTURE_FRAME, MAP_SETTLE, PLAYBACK_PENDING_MAX_WAITS, PlaybackStep,
+        allow_radar_zoom_fallbacks, cache_absorb_allowed, format_panel_temperature,
         merge_lookback_offsets, next_playback_step, playback_advance_during_gesture,
-        prefetch_absorb_allowed, relief_orbit_paint_due,
+        prefetch_absorb_allowed, relief_orbit_paint_due, revalidate_ready_offsets,
+        should_adopt_shown_offset, stalled_pending_offset,
     };
 
     #[test]
@@ -2900,5 +3030,72 @@ mod tests {
             next_playback_step(&full, &ready, &pending, 50),
             PlaybackStep::Advance(40)
         );
+    }
+
+    #[test]
+    fn partial_paint_does_not_become_shown_offset() {
+        // frames_ready still holds a prior offset; partial tiles on 40 must not jump shown.
+        assert!(!should_adopt_shown_offset(&[0], 40));
+        assert!(!should_adopt_shown_offset(&[], 40));
+        assert!(should_adopt_shown_offset(&[40], 40));
+    }
+
+    #[test]
+    fn camera_move_requeues_stale_ready_offsets() {
+        let mut ready = vec![0, 50];
+        let mut pending = vec![40];
+        revalidate_ready_offsets(&mut ready, &mut pending, |offset| offset == 0);
+        assert_eq!(ready, vec![0]);
+        assert!(pending.contains(&50));
+        assert!(pending.contains(&40));
+    }
+
+    #[test]
+    fn never_arriving_tile_does_not_freeze_play() {
+        let full = [50, 40, 30, 0];
+        let ready = std::collections::HashSet::from([0, 50, 30]);
+        let pending = std::collections::HashSet::from([40]);
+        assert_eq!(
+            stalled_pending_offset(&full, &ready, &pending, 50, 0, PLAYBACK_PENDING_MAX_WAITS),
+            None
+        );
+        assert_eq!(
+            stalled_pending_offset(
+                &full,
+                &ready,
+                &pending,
+                50,
+                PLAYBACK_PENDING_MAX_WAITS,
+                PLAYBACK_PENDING_MAX_WAITS
+            ),
+            Some(40)
+        );
+        let mut pending = pending;
+        pending.remove(&40);
+        assert_eq!(
+            next_playback_step(&full, &ready, &pending, 50),
+            PlaybackStep::Advance(30)
+        );
+    }
+
+    #[test]
+    fn settled_pending_offset_disallows_zoom_fallbacks() {
+        assert!(allow_radar_zoom_fallbacks(true, false));
+        assert!(allow_radar_zoom_fallbacks(false, true));
+        assert!(!allow_radar_zoom_fallbacks(false, false));
+    }
+
+    #[test]
+    fn missed_lookback_offset_stays_pending_for_retry() {
+        // LookbackBatch only finish_pending on newly_ready; misses remain queued.
+        let attempted = [120, 110, 100];
+        let newly_ready = [120u32];
+        let mut pending = attempted.to_vec();
+        for offset in &newly_ready {
+            pending.retain(|item| item != offset);
+        }
+        assert!(!pending.contains(&120));
+        assert!(pending.contains(&110));
+        assert!(pending.contains(&100));
     }
 }

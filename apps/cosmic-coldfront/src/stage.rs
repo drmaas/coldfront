@@ -32,7 +32,11 @@ pub struct StagePlan {
 }
 
 /// Plan Flat draws from the tile cache at the live camera.
+///
+/// When `radar_fallbacks` is false, radar slots use exact tiles only so a pending
+/// offset cannot paint parent/child zoom fill as the picture.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn plan_tiles(
     cache: &TileCache,
     kind: &BasemapKind,
@@ -41,6 +45,7 @@ pub fn plan_tiles(
     view_width: u32,
     view_height: u32,
     offset_minutes: u32,
+    radar_fallbacks: bool,
 ) -> StagePlan {
     let tile = tile_camera(
         camera.zoom,
@@ -97,6 +102,7 @@ pub fn plan_tiles(
                     y,
                     dest,
                     screen_tile,
+                    true,
                 ));
             }
             let before = radar.len();
@@ -108,6 +114,7 @@ pub fn plan_tiles(
                 y,
                 dest,
                 screen_tile,
+                radar_fallbacks,
             ));
             if radar.len() > before {
                 // Count exact radar hits only for readiness.
@@ -183,6 +190,7 @@ fn tile_dest(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_draws(
     cache: &TileCache,
     layer: TileLayer,
@@ -191,6 +199,7 @@ fn resolve_draws(
     y: u32,
     dest: Rectangle,
     screen_tile: f64,
+    allow_fallbacks: bool,
 ) -> Vec<DrawTile> {
     if let Some(tile) = cache.lookup_xy(layer, zoom, x, y) {
         return vec![DrawTile {
@@ -199,6 +208,9 @@ fn resolve_draws(
             clip: None,
             smooth: (screen_tile - f64::from(TILE_SIZE)).abs() > 0.5,
         }];
+    }
+    if !allow_fallbacks {
+        return Vec::new();
     }
     let fallbacks = tile_fallbacks(zoom, x, y);
     for fb in &fallbacks {
@@ -285,6 +297,7 @@ mod tests {
             416,
             220,
             0,
+            true,
         );
         assert!(plan.basemap.is_empty());
         assert!(plan.radar.is_empty());
@@ -325,6 +338,7 @@ mod tests {
             416,
             220,
             0,
+            true,
         );
         assert!(!plan.radar.is_empty());
         assert!(plan.radar_tiles > 0);
@@ -333,5 +347,62 @@ mod tests {
             assert!((tile.dest.width - 256.0).abs() < 0.5);
             assert!((tile.dest.height - 256.0).abs() < 0.5);
         }
+    }
+
+    #[test]
+    fn plan_tiles_without_fallbacks_skips_parent_radar() {
+        let mut cache = TileCache::default();
+        let image = Arc::new(image::RgbaImage::from_pixel(
+            256,
+            256,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        // Parent zoom only — exact z7 slots stay empty.
+        cache.insert_ok(
+            TileKey {
+                layer: TileLayer::Radar { offset_minutes: 0 },
+                zoom: 6,
+                x: 15,
+                y: 23,
+            },
+            image,
+        );
+        let with_fallbacks = plan_tiles(
+            &cache,
+            &BasemapKind::None,
+            &place(),
+            GestureCamera {
+                zoom: 7.0,
+                pan_x: 0.0,
+                pan_y: 0.0,
+            },
+            416,
+            220,
+            0,
+            true,
+        );
+        let exact_only = plan_tiles(
+            &cache,
+            &BasemapKind::None,
+            &place(),
+            GestureCamera {
+                zoom: 7.0,
+                pan_x: 0.0,
+                pan_y: 0.0,
+            },
+            416,
+            220,
+            0,
+            false,
+        );
+        assert!(
+            !with_fallbacks.radar.is_empty(),
+            "parent fallback should paint when allowed"
+        );
+        assert!(
+            exact_only.radar.is_empty(),
+            "pending offset must not paint zoom fallbacks"
+        );
+        assert_eq!(exact_only.radar_tiles, 0);
     }
 }

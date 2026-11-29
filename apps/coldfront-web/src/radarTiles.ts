@@ -299,9 +299,11 @@ export function resolveTilePlacements(
   y: number,
   kind: TileKind,
   layer: string,
+  allowFallbacks = true,
 ): PlacedTile[] {
   const exact = placeExact(view, x, y, kind, layer);
   if (exact) return [exact];
+  if (!allowFallbacks) return [];
   const fallbacks = tileFallbacks(view.tileZoom, x, y);
   for (const fb of fallbacks) {
     if (fb.zoom >= view.tileZoom) continue;
@@ -317,12 +319,19 @@ export function resolveTilePlacements(
   return children;
 }
 
-/** Place whatever is already decoded, with parent/child fallback for holes. */
+export interface PlaceCachedTilesOptions {
+  /** When false, radar slots use exact tiles only (no parent/child zoom fill). */
+  radarFallbacks?: boolean;
+}
+
+/** Place whatever is already decoded; radar may omit zoom fallbacks when pending. */
 export function placeCachedTiles(
   view: View,
   withBasemap: boolean,
   layer: string,
+  options?: PlaceCachedTilesOptions,
 ): PlacedTile[] {
+  const radarFallbacks = options?.radarFallbacks ?? true;
   const placed: PlacedTile[] = [];
   const x0 = Math.floor(view.left);
   const y0 = Math.floor(view.top);
@@ -333,7 +342,7 @@ export function placeCachedTiles(
     for (let y = y0; y <= y1; y += 1) {
       if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
       if (withBasemap) placed.push(...resolveTilePlacements(view, x, y, "base", layer));
-      placed.push(...resolveTilePlacements(view, x, y, "radar", layer));
+      placed.push(...resolveTilePlacements(view, x, y, "radar", layer, radarFallbacks));
     }
   }
   return placed;

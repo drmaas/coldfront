@@ -40,7 +40,12 @@ import {
   playingAfterMotionChange,
   reducedMotionQuery,
 } from "./radarAutoplay";
-import { resolveDeferredFrameIndex } from "./radarPlayback";
+import {
+  allowRadarZoomFallbacks,
+  resolveDeferredFrameIndex,
+  revalidateReadyOffsets,
+  stalledPendingOffset,
+} from "./radarPlayback";
 import {
   frameForShownOffset,
   nextFrameAfterShown,
@@ -107,6 +112,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   const pendingOffsetsRef = useRef(new Set<number>());
   const lookbackFetchGen = useRef(0);
   const lookbackFetchInflight = useRef(false);
+  const playbackWaitStartedAt = useRef(0);
   const wheelRaf = useRef(0);
   const drawRaf = useRef(0);
   const settleTimer = useRef(0);
@@ -297,7 +303,10 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       cssWidth: view.cssWidth + 2 * LIVE_TILE_MARGIN * TILE * view.scale,
       cssHeight: view.cssHeight + 2 * LIVE_TILE_MARGIN * TILE * view.scale,
     };
-    const placed = placeCachedTiles(overscan, args.withBasemap, args.layer);
+    const offsetReady = viewRadarReady(view, args.layer);
+    const placed = placeCachedTiles(overscan, args.withBasemap, args.layer, {
+      radarFallbacks: allowRadarZoomFallbacks(gesturingRef.current, offsetReady),
+    });
     const overW = Math.round(overscan.cssWidth * overscan.ratio);
     const overH = Math.round(overscan.cssHeight * overscan.ratio);
     const viewW = Math.round(view.cssWidth * view.ratio);
@@ -350,17 +359,22 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     setEchoRows(rows);
     setGround(ground);
     if (drewRadar) {
-      if (!flatReadyRef.current) {
-        flatReadyRef.current = true;
-        setReady(true);
-        setFailed(false);
-      }
       if (offsetPlaybackReady(true, view, args.layer)) {
+        if (!flatReadyRef.current) {
+          flatReadyRef.current = true;
+          setReady(true);
+          setFailed(false);
+        }
         readyOffsetsRef.current.add(args.offsetMinutes);
         pendingOffsetsRef.current.delete(args.offsetMinutes);
       } else {
         readyOffsetsRef.current.delete(args.offsetMinutes);
         pendingOffsetsRef.current.add(args.offsetMinutes);
+        if (gesturingRef.current && !flatReadyRef.current) {
+          flatReadyRef.current = true;
+          setReady(true);
+          setFailed(false);
+        }
       }
     } else if (!flatReadyRef.current) {
       setFailed(true);
@@ -393,28 +407,34 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       canvas.width = width;
       canvas.height = height;
     }
-    const placed = placeCachedTiles(view, args.withBasemap, args.layer);
+    const offsetReady = viewRadarReady(view, args.layer);
+    const radarFallbacks = allowRadarZoomFallbacks(gesturingRef.current, offsetReady);
+    // First load: wait for full coverage before radar is the picture.
+    // After a prior ready frame (or during gesture): paint exact tiles only when pending.
+    const paintRadar = gesturingRef.current || offsetReady || flatReadyRef.current;
+    const placed = placeCachedTiles(view, args.withBasemap, args.layer, { radarFallbacks });
     context.setTransform(view.ratio * view.scale, 0, 0, view.ratio * view.scale, 0, 0);
     context.imageSmoothingEnabled = Math.abs(view.scale - 1) > 0.001;
     context.fillStyle = "#d5e3ec";
     context.fillRect(0, 0, view.viewWidth, view.viewHeight);
     drawPlacedTiles(context, placed, "base");
-    const drewRadar = drawPlacedTiles(context, placed, "radar");
-    if (drewRadar) {
+    const drewRadar = paintRadar ? drawPlacedTiles(context, placed, "radar") : false;
+    if (offsetReady) {
       if (!flatReadyRef.current) {
         flatReadyRef.current = true;
         setReady(true);
         setFailed(false);
       }
-      if (offsetPlaybackReady(true, view, args.layer)) {
-        readyOffsetsRef.current.add(args.offsetMinutes);
-        pendingOffsetsRef.current.delete(args.offsetMinutes);
-      } else {
-        readyOffsetsRef.current.delete(args.offsetMinutes);
-        pendingOffsetsRef.current.add(args.offsetMinutes);
+      readyOffsetsRef.current.add(args.offsetMinutes);
+      pendingOffsetsRef.current.delete(args.offsetMinutes);
+    } else {
+      readyOffsetsRef.current.delete(args.offsetMinutes);
+      pendingOffsetsRef.current.add(args.offsetMinutes);
+      if (gesturingRef.current && drewRadar && !flatReadyRef.current) {
+        flatReadyRef.current = true;
+        setReady(true);
+        setFailed(false);
       }
-    } else if (!flatReadyRef.current) {
-      setFailed(true);
     }
     syncPinOverlay();
   };
@@ -503,6 +523,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     zoomPrefetchFloor.current = null;
     readyOffsetsRef.current.clear();
     pendingOffsetsRef.current.clear();
+    playbackWaitStartedAt.current = 0;
     lookbackFetchGen.current += 1;
     lookbackFetchInflight.current = false;
   }, [latitude, longitude, basemap]);
@@ -547,13 +568,21 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       window.devicePixelRatio || 1,
     );
     if (!view) return undefined;
+    // Zoom/pan settle updates React camera; drop stale ready offsets at the new view.
+    const layerByOffset = new Map(frames.map((item) => [item.offsetMinutes, item.layer]));
+    revalidateReadyOffsets(
+      readyOffsetsRef.current,
+      pendingOffsetsRef.current,
+      frames.map((item) => item.offsetMinutes),
+      (offsetMinutes) => {
+        const layer = layerByOffset.get(offsetMinutes);
+        return layer !== undefined && viewRadarReady(view, layer);
+      },
+    );
     for (const item of frames) {
       if (viewRadarReady(view, item.layer)) {
         readyOffsetsRef.current.add(item.offsetMinutes);
         pendingOffsetsRef.current.delete(item.offsetMinutes);
-      } else if (readyOffsetsRef.current.has(item.offsetMinutes)) {
-        readyOffsetsRef.current.delete(item.offsetMinutes);
-        pendingOffsetsRef.current.add(item.offsetMinutes);
       }
     }
     const missing = frames.filter((item) => {
@@ -599,7 +628,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       apiRef.current.scheduleDraw();
     });
     return undefined;
-  }, [lookback, frames, latitude, longitude, basemap, sizeTick, lookbackKick]);
+    // zoom/pan: invalidate stale ready after settle (camera React state updates then).
+  }, [lookback, frames, latitude, longitude, basemap, sizeTick, lookbackKick, zoom, pan]);
 
   useEffect(() => {
     const query = reducedMotionQuery();
@@ -613,14 +643,32 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
   }, []);
 
   useEffect(() => {
-    if (!playing) return undefined;
+    if (!playing) {
+      playbackWaitStartedAt.current = 0;
+      return undefined;
+    }
     const offsets = frames.map((item) => item.offsetMinutes);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
       let kickLookback = false;
+      const maybeAbandonStall = (shown: number) => {
+        const waitedMs =
+          playbackWaitStartedAt.current > 0 ? performance.now() - playbackWaitStartedAt.current : 0;
+        const stalled = stalledPendingOffset(
+          offsets,
+          readyOffsetsRef.current,
+          pendingOffsetsRef.current,
+          shown,
+          waitedMs,
+        );
+        if (stalled === null) return;
+        pendingOffsetsRef.current.delete(stalled);
+        playbackWaitStartedAt.current = 0;
+      };
       const advance = () => {
         setIndex((current) => {
           const shown = frames[current]?.offsetMinutes ?? offsets[offsets.length - 1] ?? 0;
+          maybeAbandonStall(shown);
           const step = nextPlaybackStep(
             offsets,
             readyOffsetsRef.current,
@@ -628,11 +676,15 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
             shown,
           );
           if (step.kind === "wait") {
+            if (playbackWaitStartedAt.current === 0) {
+              playbackWaitStartedAt.current = performance.now();
+            }
             if (pendingOffsetsRef.current.size > 0 && !lookbackFetchInflight.current) {
               kickLookback = true;
             }
             return current;
           }
+          playbackWaitStartedAt.current = 0;
           if (step.kind !== "advance") return current;
           const next = frames.findIndex((item) => item.offsetMinutes === step.offsetMinutes);
           return next >= 0 ? next : current;
@@ -641,14 +693,22 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       if (gesturingRef.current) {
         const current = frames.findIndex((item) => item.offsetMinutes === shownOffsetRef.current);
         const shown = frames[current >= 0 ? current : frames.length - 1]?.offsetMinutes ?? 0;
+        maybeAbandonStall(shown);
         const step = nextPlaybackStep(
           offsets,
           readyOffsetsRef.current,
           pendingOffsetsRef.current,
           shown,
         );
-        if (step.kind === "wait" && pendingOffsetsRef.current.size > 0 && !lookbackFetchInflight.current) {
-          kickLookback = true;
+        if (step.kind === "wait") {
+          if (playbackWaitStartedAt.current === 0) {
+            playbackWaitStartedAt.current = performance.now();
+          }
+          if (pendingOffsetsRef.current.size > 0 && !lookbackFetchInflight.current) {
+            kickLookback = true;
+          }
+        } else {
+          playbackWaitStartedAt.current = 0;
         }
         if (step.kind === "advance") {
           deferredOffsetRef.current = step.offsetMinutes;

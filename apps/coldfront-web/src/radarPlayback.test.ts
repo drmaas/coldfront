@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { nextPlaybackStep } from "../lib/domain";
 import {
+  allowRadarZoomFallbacks,
+  PLAYBACK_PENDING_STALL_MS,
   resolveDeferredFrameIndex,
+  revalidateReadyOffsets,
+  shouldAdoptShownOffset,
   shouldApplyDeferredFrameOffset,
+  stalledPendingOffset,
 } from "./radarPlayback";
 
 describe("shouldApplyDeferredFrameOffset", () => {
@@ -47,5 +53,50 @@ describe("resolveDeferredFrameIndex", () => {
 
   it("returns null when playback is off", () => {
     expect(resolveDeferredFrameIndex(oneHour, false, 40)).toBeNull();
+  });
+});
+
+describe("allowRadarZoomFallbacks", () => {
+  it("blocks zoom fallbacks while settled and not fully covered", () => {
+    expect(allowRadarZoomFallbacks(false, false)).toBe(false);
+    expect(allowRadarZoomFallbacks(true, false)).toBe(true);
+    expect(allowRadarZoomFallbacks(false, true)).toBe(true);
+  });
+});
+
+describe("shouldAdoptShownOffset", () => {
+  it("does not promote a partial offset into the picture", () => {
+    expect(shouldAdoptShownOffset(new Set([0]), 40)).toBe(false);
+    expect(shouldAdoptShownOffset(new Set(), 40)).toBe(false);
+    expect(shouldAdoptShownOffset(new Set([40]), 40)).toBe(true);
+  });
+});
+
+describe("revalidateReadyOffsets", () => {
+  it("camera move invalidates stale ready and re-queues pending", () => {
+    const ready = new Set([0, 50]);
+    const pending = new Set([40]);
+    const dropped = revalidateReadyOffsets(ready, pending, [0, 50, 40], (offset) => offset === 0);
+    expect(dropped).toEqual([50]);
+    expect([...ready]).toEqual([0]);
+    expect(pending.has(50)).toBe(true);
+    expect(pending.has(40)).toBe(true);
+  });
+});
+
+describe("stalledPendingOffset", () => {
+  it("does not freeze Play when a tile never arrives", () => {
+    const full = [50, 40, 30, 0];
+    const ready = new Set([0, 50, 30]);
+    const pending = new Set([40]);
+    expect(stalledPendingOffset(full, ready, pending, 50, 0)).toBeNull();
+    expect(
+      stalledPendingOffset(full, ready, pending, 50, PLAYBACK_PENDING_STALL_MS),
+    ).toBe(40);
+    pending.delete(40);
+    expect(nextPlaybackStep(full, ready, pending, 50)).toEqual({
+      kind: "advance",
+      offsetMinutes: 30,
+    });
   });
 });

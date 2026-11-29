@@ -444,6 +444,11 @@ export function requestLiveTiles(
   }
 }
 
+/** Mark an offset ready for playback only when the full viewport has radar tiles. */
+export function offsetPlaybackReady(drewRadar: boolean, view: View, layer: string): boolean {
+  return drewRadar && viewRadarReady(view, layer);
+}
+
 /** True when every radar tile URL for this view is already denoised. */
 export function viewRadarReady(view: View, layer: string, margin = 0): boolean {
   let saw = false;

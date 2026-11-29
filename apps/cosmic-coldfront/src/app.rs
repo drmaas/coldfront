@@ -823,10 +823,7 @@ impl cosmic::Application for AppModel {
                         self.radar_tiles = plan.radar_tiles;
                         self.flat_ready = true;
                         self.map_loading = false;
-                        if plan.radar_tiles > 0 && !self.frames_ready.contains(&self.shown_offset) {
-                            self.frames_ready.push(self.shown_offset);
-                            self.frames_ready.sort_unstable();
-                        }
+                        self.mark_offset_playback_ready(self.shown_offset);
                     } else if !self.gesturing {
                         let _ = self.recompose_current();
                     } else {
@@ -884,10 +881,7 @@ impl cosmic::Application for AppModel {
                 self.present_snapshot(width, height, pixels, zoom, pan_x, pan_y);
                 self.flat_ready = true;
                 self.map_loading = false;
-                if radar_tiles > 0 && !self.frames_ready.contains(&self.shown_offset) {
-                    self.frames_ready.push(self.shown_offset);
-                    self.frames_ready.sort_unstable();
-                }
+                self.mark_offset_playback_ready(self.shown_offset);
                 if pending {
                     return self.schedule_relief_paint(true);
                 }
@@ -1554,10 +1548,7 @@ impl AppModel {
 
     /// Present a settled frame when the camera still matches. Returns true when shown.
     fn apply_frame(&mut self, frame: LoadedFrame, zoom: f64, pan_x: f64, pan_y: f64) -> bool {
-        if frame.radar_tiles > 0 && !self.frames_ready.contains(&frame.offset_minutes) {
-            self.frames_ready.push(frame.offset_minutes);
-            self.frames_ready.sort_unstable();
-        }
+        self.mark_offset_playback_ready(frame.offset_minutes);
         if self.frames_ready.len() == 1 && frame.radar_tiles > 0 {
             self.shown_offset = frame.offset_minutes;
         }
@@ -2202,6 +2193,35 @@ impl AppModel {
             view_height,
             self.shown_offset,
         )
+    }
+
+    /// Playback may step onto this offset only when every viewport radar tile is cached.
+    fn offset_playback_ready(&self, offset_minutes: u32) -> bool {
+        let Some(place) = &self.place else {
+            return false;
+        };
+        let (view_width, view_height) = self.map_size();
+        let (viewport, _) = mapload::viewport_for(
+            place.latitude,
+            place.longitude,
+            self.zoom,
+            self.pan_x,
+            self.pan_y,
+            view_width,
+            view_height,
+        );
+        self.tile_cache
+            .viewport_offset_radar_ready(&viewport, offset_minutes)
+    }
+
+    fn mark_offset_playback_ready(&mut self, offset_minutes: u32) {
+        if !self.offset_playback_ready(offset_minutes) {
+            return;
+        }
+        if !self.frames_ready.contains(&offset_minutes) {
+            self.frames_ready.push(offset_minutes);
+            self.frames_ready.sort_unstable();
+        }
     }
 
     /// True when Flat or Relief has something to show (tiles or a Relief bitmap).

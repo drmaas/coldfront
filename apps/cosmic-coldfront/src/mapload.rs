@@ -229,6 +229,13 @@ impl TileCache {
             .filter(|&&(x, y)| self.lookup_xy(layer, viewport.zoom, x, y).is_some())
             .count()
     }
+
+    /// True when every radar slot for this viewport has an exact cached tile.
+    #[must_use]
+    pub fn viewport_offset_radar_ready(&self, viewport: &MapViewport, offset_minutes: u32) -> bool {
+        let coords = viewport.tile_coords();
+        !coords.is_empty() && self.radar_tile_count(viewport, offset_minutes) == coords.len()
+    }
 }
 
 pub async fn load_weather(client: &HttpClient, zip: &str) -> Result<WeatherBundle, Error> {
@@ -434,7 +441,7 @@ pub fn lookback_ready_offsets(
 ) -> Vec<u32> {
     let mut newly_ready = Vec::new();
     for offset in attempted {
-        if cache.radar_tile_count(viewport, *offset) > 0 {
+        if cache.viewport_offset_radar_ready(viewport, *offset) {
             newly_ready.push(*offset);
         }
     }
@@ -879,6 +886,59 @@ mod tests {
         let missing =
             lookback_ready_offsets(&cache, &BasemapKind::None, &viewport, present, &[100]);
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn lookback_batch_waits_for_full_viewport_radar() {
+        let viewport = map_viewport(MapCamera {
+            latitude: 41.6,
+            longitude: -93.6,
+            zoom: 7,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            view_width: MAP_VIEW_WIDTH,
+            view_height: MAP_VIEW_HEIGHT,
+            margin: TILE_MARGIN,
+        });
+        let present = PresentScale {
+            frac_scale: 1.0,
+            view_width: MAP_VIEW_WIDTH,
+            view_height: MAP_VIEW_HEIGHT,
+            pixel_ratio: 1.0,
+        };
+        let mut cache = TileCache::default();
+        let tile = Arc::new(image::RgbaImage::from_pixel(
+            256,
+            256,
+            image::Rgba([40, 120, 200, 255]),
+        ));
+        let coords = viewport.tile_coords();
+        assert!(coords.len() > 1);
+        let &(x, y) = &coords[0];
+        cache.insert_ok(
+            TileKey {
+                layer: TileLayer::Radar { offset_minutes: 50 },
+                zoom: viewport.zoom,
+                x,
+                y,
+            },
+            Arc::clone(&tile),
+        );
+        let ready = lookback_ready_offsets(&cache, &BasemapKind::None, &viewport, present, &[50]);
+        assert!(ready.is_empty());
+        for &(tx, ty) in &coords {
+            cache.insert_ok(
+                TileKey {
+                    layer: TileLayer::Radar { offset_minutes: 50 },
+                    zoom: viewport.zoom,
+                    x: tx,
+                    y: ty,
+                },
+                Arc::clone(&tile),
+            );
+        }
+        let ready = lookback_ready_offsets(&cache, &BasemapKind::None, &viewport, present, &[50]);
+        assert_eq!(ready, vec![50]);
     }
 
     #[test]

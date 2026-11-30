@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   LIVE_TILE_MARGIN,
+  mapBackgroundCss,
   nextRadarLookback,
   nextRadarSpeed,
   webRadarFramesFor,
@@ -68,6 +69,8 @@ interface RadarMapProps {
   latitude: number;
   longitude: number;
   basemap: "maptiler" | "none";
+  /** Resolved color scheme; dark pulls MapTiler `basic-v2-dark` tiles. */
+  dark?: boolean;
   timeZone?: string | null;
 }
 
@@ -77,7 +80,7 @@ const RELIEF_REBUILD_MS = 100;
 
 type RadarMode = "flat" | "relief";
 
-export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapProps) {
+export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone }: RadarMapProps) {
   const cardRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -156,6 +159,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     latitude,
     longitude,
     withBasemap,
+    dark,
+    stageFill: mapBackgroundCss(dark),
     layer: shownFrame.layer,
     offsetMinutes: shownFrame.offsetMinutes,
     nextLayer: nextFrame.layer,
@@ -177,6 +182,8 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     latitude,
     longitude,
     withBasemap,
+    dark,
+    stageFill: mapBackgroundCss(dark),
     layer: shownFrame.layer,
     offsetMinutes: shownFrame.offsetMinutes,
     nextLayer: nextFrame.layer,
@@ -260,9 +267,16 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     if (now - lastLiveFetchAt.current < LIVE_FETCH_MS) return;
     lastLiveFetchAt.current = now;
     const args = settleArgsRef.current;
-    requestLiveTiles(view, args.withBasemap, args.layer, () => {
-      apiRef.current.scheduleDraw();
-    }, LIVE_TILE_MARGIN);
+    requestLiveTiles(
+      view,
+      args.withBasemap,
+      args.layer,
+      () => {
+        apiRef.current.scheduleDraw();
+      },
+      LIVE_TILE_MARGIN,
+      args.dark,
+    );
   };
 
   const maybePrefetchZoomNeighbors = () => {
@@ -283,6 +297,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       args.layer,
       args.nextLayer,
       window.devicePixelRatio || 1,
+      args.dark,
     );
   };
 
@@ -308,6 +323,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     const offsetReady = viewRadarReady(view, args.layer);
     const placed = placeCachedTiles(overscan, args.withBasemap, args.layer, {
       radarFallbacks: allowRadarZoomFallbacks(gesturingRef.current, offsetReady),
+      dark: args.dark,
     });
     const overW = Math.round(overscan.cssWidth * overscan.ratio);
     const overH = Math.round(overscan.cssHeight * overscan.ratio);
@@ -321,7 +337,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     }
     context.setTransform(overscan.ratio * overscan.scale, 0, 0, overscan.ratio * overscan.scale, 0, 0);
     context.imageSmoothingEnabled = Math.abs(overscan.scale - 1) > 0.001;
-    context.fillStyle = "#d5e3ec";
+    context.fillStyle = args.stageFill;
     context.fillRect(0, 0, overscan.viewWidth, overscan.viewHeight);
     drawPlacedTiles(context, placed, "base");
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -417,10 +433,13 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     // First load: wait for full coverage before radar is the picture.
     // After a prior ready frame (or during gesture): paint exact tiles only when pending.
     const paintRadar = gesturingRef.current || offsetReady || flatReadyRef.current;
-    const placed = placeCachedTiles(view, args.withBasemap, args.layer, { radarFallbacks });
+    const placed = placeCachedTiles(view, args.withBasemap, args.layer, {
+      radarFallbacks,
+      dark: args.dark,
+    });
     context.setTransform(view.ratio * view.scale, 0, 0, view.ratio * view.scale, 0, 0);
     context.imageSmoothingEnabled = Math.abs(view.scale - 1) > 0.001;
-    context.fillStyle = "#d5e3ec";
+    context.fillStyle = args.stageFill;
     context.fillRect(0, 0, view.viewWidth, view.viewHeight);
     drawPlacedTiles(context, placed, "base");
     const drewRadar = paintRadar ? drawPlacedTiles(context, placed, "radar") : false;
@@ -486,6 +505,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       args.layer,
       args.nextLayer,
       window.devicePixelRatio || 1,
+      args.dark,
     );
   };
 
@@ -535,7 +555,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     playbackWaitStartedAt.current = 0;
     lookbackFetchGen.current += 1;
     lookbackFetchInflight.current = false;
-  }, [latitude, longitude, basemap]);
+  }, [latitude, longitude, basemap, dark]);
 
   useEffect(() => {
     // New camera or frame list: allow previously stalled offsets to be fetched again.
@@ -653,7 +673,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
     });
     return undefined;
     // zoom/pan: invalidate stale ready after settle (camera React state updates then).
-  }, [lookback, frames, latitude, longitude, basemap, sizeTick, lookbackKick, zoom, pan]);
+  }, [lookback, frames, latitude, longitude, basemap, dark, sizeTick, lookbackKick, zoom, pan]);
 
   useEffect(() => {
     const query = reducedMotionQuery();
@@ -765,7 +785,7 @@ export function RadarMap({ latitude, longitude, basemap, timeZone }: RadarMapPro
       window.clearTimeout(settleTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- gesture settle uses scheduleSettle
-  }, [latitude, longitude, shownFrame.layer, shownFrame.offsetMinutes, withBasemap, sizeTick, relief]);
+  }, [latitude, longitude, shownFrame.layer, shownFrame.offsetMinutes, withBasemap, dark, sizeTick, relief]);
 
   useEffect(() => {
     const stage = stageRef.current;

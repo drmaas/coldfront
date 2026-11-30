@@ -103,7 +103,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/geocode/search?name=` | Open-Meteo geocoding (`countryCode=US`) | `public, max-age=86400` |
 | `/api/forecast?latitude&longitude` | Open-Meteo forecast | `public, max-age=300` |
 | `/api/alerts?latitude&longitude` | `api.weather.gov` active alerts | `public, max-age=60` |
-| `/api/map/{z}/{x}/{y}.png` | MapTiler `basic-v2` PNG | `public, max-age=86400` |
+| `/api/map/{z}/{x}/{y}.png` | MapTiler `basic-v2` PNG (`basic-v2-dark` when `?dark=1`) | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |
 
 Latitude must be finite and from -90 to 90. Longitude must be finite and from -180 to 180. Missing or out-of-range coordinates return 400.
@@ -132,7 +132,7 @@ The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`
 
 During pan and zoom, only the camera changes; the stage scales and translates the last settled composite so the picture moves with the pointer. React `zoom` / `pan` state updates on settle, not on every gesture tick. Playback frame steps defer while gesturing and apply on settle. Settle work paints offscreen and swaps only when the camera is still and tiles are ready; it does not wipe the live canvas with pale holes. After 50 ms without a gesture (and on frame, place, size, or mode changes), it fetches any missing tiles first (shown layer prioritized), then presents one composite in a single flat pass (relief reads ground from that same paint). A settle does not show "Loading radar…". Image loads use `crossOrigin = "anonymous"` and a module-level promise cache. Each IEM radar tile is denoised once at 256×256 and kept in an LRU, at most four decodes at once and none while gesturing; later paints blit that canvas. After a settle, the map prefetches neighbor integer zooms and the next loop frame.
 
-Canvas fills `#d5e3ec`, draws MapTiler tiles when `basemap` is `maptiler`, then draws cached IEM tiles, then draws a pin. IEM URLs go to `mesonet.agron.iastate.edu` from the browser. Basemap URLs go to `/api/map/{z}/{x}/{y}.png`.
+Canvas fills `#d5e3ec` in light mode and `#18191c` in dark mode, draws MapTiler tiles when `basemap` is `maptiler`, then draws cached IEM tiles, then draws a pin. IEM URLs go to `mesonet.agron.iastate.edu` from the browser. Basemap URLs go to `/api/map/{z}/{x}/{y}.png` (add `?dark=1` in dark mode for `basic-v2-dark`).
 
 When WebGL2 is available, a Flat / Relief control switches to `RadarRelief`. Relief keeps the same tiles, zoom range, frame list, and settle/gesture path. The same board transform moves the heightfield during pan and zoom; a settle rebuilds ground and echoes from the tile mosaic. Radar pixels are denoised per tile before Flat or Relief draws them. The ground is only the basemap (or the plain fill) plus the ZIP pin — not a copy of the Flat radar. Until you orbit, Relief keeps that same frame on the canvas and extrudes the wet cells up from it, in the widget and in fullscreen. `sampleEchoes` plus `buildEchoField` raise wet cells into an opaque heightfield on that same grid, with no extra spread; height follows the n0q color order (greens short, yellow mid, reds tall, purple tallest). Mesh lighting stays on the heightfield only; the ground texture is drawn unshaded. Drag, wheel, zoom buttons, recenter, and fullscreen use the same map pan/zoom as Flat. Shift-drag or right-drag orbits; recenter returns to the pixel-locked view. An empty echo field keeps the ground and shows "No echoes in this view." Without WebGL2 the control stays hidden and the view stays flat.
 
@@ -161,6 +161,6 @@ Radar uses MRMS hybrid-scan reflectivity (cleaner than NEXRAD base reflectivity 
 
 ### Basemap URLs
 
-MapTiler tile path, when a key exists: `https://api.maptiler.com/maps/basic-v2/{z}/{x}/{y}.png?key=...`. The web Worker builds that URL. The applet builds it in `maptiler_tile_url`. OSM tiles, applet only: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
+MapTiler tile path, when a key exists: `https://api.maptiler.com/maps/basic-v2/{z}/{x}/{y}.png?key=...` (or `basic-v2-dark` when the client is in dark mode). The web Worker builds that URL from `/api/map/...` plus optional `?dark=1`. The applet builds it in `maptiler_tile_url`. OSM tiles, applet only: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
 
 Applet basemap order: environment `MAPTILER_API_KEY`, then cosmic-config key, then OSM if `allow_osm_basemap` is on, otherwise none. Web never calls OpenStreetMap. See [architecture basemap](architecture.md#radar-and-basemap) for the OSM warning.

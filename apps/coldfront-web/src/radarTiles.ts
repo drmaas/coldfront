@@ -5,6 +5,7 @@ import {
   TILE_SIZE,
   iemTileUrl,
   tileFallbacks,
+  webMapTilePath,
 } from "../lib/domain";
 import { MAX_ZOOM, MIN_ZOOM, TILE, readView, type View } from "./radarCamera";
 import { denoiseRadar } from "./radarRelief";
@@ -208,9 +209,10 @@ function tileUrl(
   x: number,
   y: number,
   layer: string,
+  dark: boolean,
 ): string {
   if (kind === "radar") return iemTileUrl(layer, zoom, x, y);
-  return `/api/map/${zoom}/${x}/${y}.png`;
+  return webMapTilePath(zoom, x, y, dark);
 }
 
 export function forEachTileUrl(
@@ -219,6 +221,7 @@ export function forEachTileUrl(
   layer: string,
   emit: (url: string, x: number, y: number, kind: TileKind) => void,
   margin = 0,
+  dark = false,
 ): void {
   const x0 = Math.floor(view.left) - margin;
   const y0 = Math.floor(view.top) - margin;
@@ -228,7 +231,7 @@ export function forEachTileUrl(
   for (let x = x0; x <= x1; x += 1) {
     for (let y = y0; y <= y1; y += 1) {
       if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
-      if (withBasemap) emit(`/api/map/${view.tileZoom}/${x}/${y}.png`, x, y, "base");
+      if (withBasemap) emit(webMapTilePath(view.tileZoom, x, y, dark), x, y, "base");
       emit(iemTileUrl(layer, view.tileZoom, x, y), x, y, "radar");
     }
   }
@@ -244,8 +247,9 @@ function placeExact(
   y: number,
   kind: TileKind,
   layer: string,
+  dark: boolean,
 ): PlacedTile | null {
-  const url = tileUrl(kind, view.tileZoom, x, y, layer);
+  const url = tileUrl(kind, view.tileZoom, x, y, layer, dark);
   const source = peekSource(url, kind);
   if (!source) return null;
   const { dx, dy } = tileScreenPos(view, x, y);
@@ -270,9 +274,10 @@ function placeFallbackSlot(
   y: number,
   kind: TileKind,
   layer: string,
+  dark: boolean,
   fb: ReturnType<typeof tileFallbacks>[number],
 ): PlacedTile | null {
-  const url = tileUrl(kind, fb.zoom, fb.x, fb.y, layer);
+  const url = tileUrl(kind, fb.zoom, fb.x, fb.y, layer, dark);
   const source = peekSource(url, kind);
   if (!source) return null;
   const { dx, dy } = tileScreenPos(view, x, y);
@@ -300,20 +305,21 @@ export function resolveTilePlacements(
   kind: TileKind,
   layer: string,
   allowFallbacks = true,
+  dark = false,
 ): PlacedTile[] {
-  const exact = placeExact(view, x, y, kind, layer);
+  const exact = placeExact(view, x, y, kind, layer, dark);
   if (exact) return [exact];
   if (!allowFallbacks) return [];
   const fallbacks = tileFallbacks(view.tileZoom, x, y);
   for (const fb of fallbacks) {
     if (fb.zoom >= view.tileZoom) continue;
-    const placed = placeFallbackSlot(view, x, y, kind, layer, fb);
+    const placed = placeFallbackSlot(view, x, y, kind, layer, dark, fb);
     if (placed) return [placed];
   }
   const children: PlacedTile[] = [];
   for (const fb of fallbacks) {
     if (fb.zoom <= view.tileZoom) continue;
-    const placed = placeFallbackSlot(view, x, y, kind, layer, fb);
+    const placed = placeFallbackSlot(view, x, y, kind, layer, dark, fb);
     if (placed) children.push(placed);
   }
   return children;
@@ -322,6 +328,8 @@ export function resolveTilePlacements(
 export interface PlaceCachedTilesOptions {
   /** When false, radar slots use exact tiles only (no parent/child zoom fill). */
   radarFallbacks?: boolean;
+  /** Request MapTiler `basic-v2-dark` tiles when true. */
+  dark?: boolean;
 }
 
 /** Place whatever is already decoded; radar may omit zoom fallbacks when pending. */
@@ -332,6 +340,7 @@ export function placeCachedTiles(
   options?: PlaceCachedTilesOptions,
 ): PlacedTile[] {
   const radarFallbacks = options?.radarFallbacks ?? true;
+  const dark = options?.dark ?? false;
   const placed: PlacedTile[] = [];
   const x0 = Math.floor(view.left);
   const y0 = Math.floor(view.top);
@@ -341,8 +350,8 @@ export function placeCachedTiles(
   for (let x = x0; x <= x1; x += 1) {
     for (let y = y0; y <= y1; y += 1) {
       if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
-      if (withBasemap) placed.push(...resolveTilePlacements(view, x, y, "base", layer));
-      placed.push(...resolveTilePlacements(view, x, y, "radar", layer, radarFallbacks));
+      if (withBasemap) placed.push(...resolveTilePlacements(view, x, y, "base", layer, true, dark));
+      placed.push(...resolveTilePlacements(view, x, y, "radar", layer, radarFallbacks, dark));
     }
   }
   return placed;
@@ -380,6 +389,7 @@ export async function fetchViewTiles(
   layer: string,
   radarPriority = 0,
   margin = 0,
+  dark = false,
 ): Promise<void> {
   const radarWaits: Promise<HTMLCanvasElement | null>[] = [];
   const baseWaits: Promise<HTMLImageElement | null>[] = [];
@@ -395,6 +405,7 @@ export async function fetchViewTiles(
       if (!peekResolvedImage(url)) baseWaits.push(loadImage(url));
     },
     margin,
+    dark,
   );
   pumpDenoiseQueue();
   await Promise.all([...radarWaits, ...baseWaits]);
@@ -410,6 +421,7 @@ export function requestLiveTiles(
   layer: string,
   onTile: () => void,
   margin = LIVE_TILE_MARGIN,
+  dark = false,
 ): void {
   const jobs: Array<{ url: string; kind: TileKind; priority: number }> = [];
   const x0 = Math.floor(view.left);
@@ -427,6 +439,7 @@ export function requestLiveTiles(
       jobs.push({ url, kind, priority: inside ? 2 : 1 });
     },
     margin,
+    dark,
   );
   jobs.sort((left, right) => right.priority - left.priority);
   const batch = jobs.slice(0, LIVE_FETCH_BATCH);
@@ -512,15 +525,23 @@ export function prefetchAround(
   layer: string,
   nextLayer: string | null,
   devicePixelRatio: number,
+  dark = false,
 ): void {
   const floor = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.floor(zoom)));
   const warmZoom = (z: number, lyr: string, priority: number) => {
     const nv = readView(cssWidth, cssHeight, latitude, longitude, z, pan, devicePixelRatio);
     if (!nv) return;
-    forEachTileUrl(nv, withBasemap, lyr, (url, _x, _y, kind) => {
-      if (kind === "radar") void loadDenoisedRadar(url, priority);
-      else void loadImage(url);
-    });
+    forEachTileUrl(
+      nv,
+      withBasemap,
+      lyr,
+      (url, _x, _y, kind) => {
+        if (kind === "radar") void loadDenoisedRadar(url, priority);
+        else void loadImage(url);
+      },
+      0,
+      dark,
+    );
   };
   if (floor > MIN_ZOOM) warmZoom(floor - 1, layer, 0);
   if (floor < MAX_ZOOM) warmZoom(floor + 1, layer, 0);

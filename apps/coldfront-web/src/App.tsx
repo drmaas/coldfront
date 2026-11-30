@@ -40,14 +40,21 @@ type Units = "F" | "C";
 export function App() {
   const path = usePath();
   const [units, setUnits] = useUnits();
-  const [theme, setTheme] = useTheme();
+  const [theme, setTheme, colorScheme] = useTheme();
   const route = useMemo(() => parseRoutePath(path), [path]);
   return (
     <>
       {route.kind === "home" ? (
         <Landing theme={theme} onTheme={setTheme} />
       ) : (
-        <ForecastPage route={route} units={units} onUnits={setUnits} theme={theme} onTheme={setTheme} />
+        <ForecastPage
+          route={route}
+          units={units}
+          onUnits={setUnits}
+          theme={theme}
+          onTheme={setTheme}
+          colorScheme={colorScheme}
+        />
       )}
       <footer className="site-footer">
         Forecast data by Open-Meteo. Radar tiles by Iowa Environmental Mesonet, NOAA NEXRAD. Alerts by the National
@@ -88,12 +95,14 @@ function ForecastPage({
   onUnits,
   theme,
   onTheme,
+  colorScheme,
 }: {
   route: Exclude<RouteTarget, { kind: "home" }>;
   units: Units;
   onUnits: (units: Units) => void;
   theme: ThemePreference;
   onTheme: (theme: ThemePreference) => void;
+  colorScheme: "light" | "dark";
 }) {
   const initialDraft = route.kind === "zip" ? route.zip : "";
   const [draft, setDraft] = useState(initialDraft);
@@ -148,7 +157,9 @@ function ForecastPage({
       </header>
       {loading && <p className="status">Loading forecast…</p>}
       {error && !loading && <p className="status error">{error}</p>}
-      {data && !loading && <ForecastBody data={data} units={units} />}
+      {data && !loading && (
+        <ForecastBody data={data} units={units} dark={colorScheme === "dark"} />
+      )}
     </main>
   );
 }
@@ -160,7 +171,15 @@ interface ForecastData {
   basemap: "maptiler" | "none";
 }
 
-function ForecastBody({ data, units }: { data: ForecastData; units: Units }) {
+function ForecastBody({
+  data,
+  units,
+  dark,
+}: {
+  data: ForecastData;
+  units: Units;
+  dark: boolean;
+}) {
   const fahrenheit = units === "F";
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const { forecast, place } = data;
@@ -301,6 +320,7 @@ function ForecastBody({ data, units }: { data: ForecastData; units: Units }) {
         latitude={place.latitude}
         longitude={place.longitude}
         basemap={data.basemap}
+        dark={dark}
         timeZone={data.forecast.timezone}
       />
     </div>
@@ -419,18 +439,25 @@ function useUnits(): [Units, (units: Units) => void] {
   return [units, setUnits];
 }
 
-function useTheme(): [ThemePreference, (theme: ThemePreference) => void] {
+function useTheme(): [ThemePreference, (theme: ThemePreference) => void, "light" | "dark"] {
   const [theme, setTheme] = useState<ThemePreference>(() => readThemePreference());
+  const [colorScheme, setColorScheme] = useState<"light" | "dark">(() =>
+    resolveTheme(readThemePreference()),
+  );
   useEffect(() => {
     writeThemePreference(theme);
-    applyResolvedTheme(resolveTheme(theme));
+    const sync = () => {
+      const next = resolveTheme(theme);
+      setColorScheme(next);
+      applyResolvedTheme(next);
+    };
+    sync();
     if (theme !== "system") return undefined;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => applyResolvedTheme(resolveTheme("system"));
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
   }, [theme]);
-  return [theme, setTheme];
+  return [theme, setTheme, colorScheme];
 }
 
 function ThemeToggle({ theme, onTheme }: { theme: ThemePreference; onTheme: (theme: ThemePreference) => void }) {

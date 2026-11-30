@@ -88,8 +88,9 @@ export function planApi(url: URL, maptilerKey: string | undefined): ApiPlan {
     if (zoom > 18 || x >= limit || y >= limit) return text(400, "tile is out of range");
     if (!maptilerKey) return text(404, "basemap unavailable");
     const dark = url.searchParams.get("dark") === "1";
+    // Explicit 256/: bare MapTiler XYZ returns 512×512 with different coverage.
     const target = new URL(
-      `https://api.maptiler.com/maps/${maptilerStyle(dark)}/${zoom}/${x}/${y}.png`,
+      `https://api.maptiler.com/maps/${maptilerStyle(dark)}/256/${zoom}/${x}/${y}.png`,
     );
     target.searchParams.set("key", maptilerKey);
     return upstream(target.toString(), "public, max-age=86400", "png");

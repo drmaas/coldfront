@@ -14,8 +14,8 @@ use cosmic::widget;
 use cosmic::widget::svg;
 
 use coldfront_core::{
-    Day, SnapshotTransform, chart_points, day_label, describe, display_icon, display_temperature,
-    display_wind_mph, format_as_of, format_clock_time, format_geocode_label,
+    Day, Place, SnapshotTransform, chart_points, day_label, describe, display_icon,
+    display_temperature, display_wind_mph, format_as_of, format_clock_time, format_geocode_label,
     format_precip_amount_mm, hour_label, next_hours, range_placement,
 };
 
@@ -203,10 +203,26 @@ fn popup_fill(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
     }
 }
 
+/// City plus state abbreviation, matching the web place line and settings draft.
+fn place_title(place: &Place) -> String {
+    let state = if !place.state_abbreviation.is_empty() {
+        place.state_abbreviation.as_str()
+    } else {
+        place.state.as_str()
+    };
+    if place.city.is_empty() {
+        return state.to_string();
+    }
+    if state.is_empty() {
+        return place.city.clone();
+    }
+    format!("{}, {}", place.city, state)
+}
+
 fn header(app: &AppModel) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
     let title = match &app.place {
-        Some(place) => format!("{}, {}", place.city, place.state),
+        Some(place) => place_title(place),
         None => fl!("app-title"),
     };
 
@@ -1328,5 +1344,45 @@ impl canvas::Program<Message, cosmic::Theme> for RangeBar {
             },
         );
         vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(city: &str, state: &str, state_abbreviation: &str) -> Place {
+        Place {
+            zip: String::new(),
+            city: city.into(),
+            state: state.into(),
+            state_abbreviation: state_abbreviation.into(),
+            latitude: 0.0,
+            longitude: 0.0,
+        }
+    }
+
+    #[test]
+    fn place_title_prefers_abbreviation_when_full_state_empty() {
+        assert_eq!(
+            place_title(&place("Mahtomedi", "", "MN")),
+            "Mahtomedi, MN"
+        );
+    }
+
+    #[test]
+    fn place_title_prefers_abbreviation_over_full_state() {
+        assert_eq!(
+            place_title(&place("Eureka", "California", "CA")),
+            "Eureka, CA"
+        );
+    }
+
+    #[test]
+    fn place_title_falls_back_to_full_state() {
+        assert_eq!(
+            place_title(&place("Eureka", "California", "")),
+            "Eureka, California"
+        );
     }
 }

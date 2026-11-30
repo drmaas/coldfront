@@ -241,6 +241,48 @@ export function tileScreenPos(view: View, x: number, y: number): { dx: number; d
   return { dx: (x - view.left) * TILE, dy: (y - view.top) * TILE };
 }
 
+/**
+ * Pixel size of a decoded tile image. MapTiler's default (no `256/` path) is
+ * 512×512; IEM and explicit-256 MapTiler tiles are 256×256. Placement math is
+ * authored in 256-space (`TILE_SIZE`), so callers scale source rects by this.
+ */
+export function tileSourceSize(source: CanvasImageSource): { width: number; height: number } {
+  if (typeof HTMLImageElement !== "undefined" && source instanceof HTMLImageElement) {
+    const width = source.naturalWidth || source.width;
+    const height = source.naturalHeight || source.height;
+    return { width: width || TILE_SIZE, height: height || TILE_SIZE };
+  }
+  if (typeof HTMLCanvasElement !== "undefined" && source instanceof HTMLCanvasElement) {
+    return { width: source.width || TILE_SIZE, height: source.height || TILE_SIZE };
+  }
+  if (typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap) {
+    return { width: source.width || TILE_SIZE, height: source.height || TILE_SIZE };
+  }
+  if (typeof OffscreenCanvas !== "undefined" && source instanceof OffscreenCanvas) {
+    return { width: source.width || TILE_SIZE, height: source.height || TILE_SIZE };
+  }
+  return { width: TILE_SIZE, height: TILE_SIZE };
+}
+
+/** Map a 256-space sample rect onto the real bitmap (handles 512 MapTiler tiles). */
+export function scaleTileSourceRect(
+  srcX: number,
+  srcY: number,
+  srcW: number,
+  srcH: number,
+  sourceWidth: number,
+  sourceHeight: number,
+): { sx: number; sy: number; sw: number; sh: number } {
+  const xScale = sourceWidth / TILE_SIZE;
+  const yScale = sourceHeight / TILE_SIZE;
+  return {
+    sx: srcX * xScale,
+    sy: srcY * yScale,
+    sw: srcW * xScale,
+    sh: srcH * yScale,
+  };
+}
+
 function placeExact(
   view: View,
   x: number,
@@ -253,16 +295,18 @@ function placeExact(
   const source = peekSource(url, kind);
   if (!source) return null;
   const { dx, dy } = tileScreenPos(view, x, y);
+  const { width, height } = tileSourceSize(source);
+  const src = scaleTileSourceRect(0, 0, TILE_SIZE, TILE_SIZE, width, height);
   return {
     source,
     dx,
     dy,
     dw: TILE,
     dh: TILE,
-    sx: 0,
-    sy: 0,
-    sw: TILE_SIZE,
-    sh: TILE_SIZE,
+    sx: src.sx,
+    sy: src.sy,
+    sw: src.sw,
+    sh: src.sh,
     kind,
     url,
   };
@@ -282,16 +326,18 @@ function placeFallbackSlot(
   if (!source) return null;
   const { dx, dy } = tileScreenPos(view, x, y);
   const scale = TILE / TILE_SIZE;
+  const { width, height } = tileSourceSize(source);
+  const src = scaleTileSourceRect(fb.srcX, fb.srcY, fb.srcW, fb.srcH, width, height);
   return {
     source,
     dx: dx + fb.destX * scale,
     dy: dy + fb.destY * scale,
     dw: fb.destW * scale,
     dh: fb.destH * scale,
-    sx: fb.srcX,
-    sy: fb.srcY,
-    sw: fb.srcW,
-    sh: fb.srcH,
+    sx: src.sx,
+    sy: src.sy,
+    sw: src.sw,
+    sh: src.sh,
     kind,
     url,
   };

@@ -161,6 +161,6 @@ Radar uses MRMS hybrid-scan reflectivity (cleaner than NEXRAD base reflectivity 
 
 ### Basemap URLs
 
-MapTiler tile path, when a key exists: `https://api.maptiler.com/maps/basic-v2/{z}/{x}/{y}.png?key=...` (or `basic-v2-dark` when the client is in dark mode). The web Worker builds that URL from `/api/map/...` plus optional `?dark=1`. The applet builds it in `maptiler_tile_url`. OSM tiles, applet only: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
+MapTiler tile path, when a key exists: `https://api.maptiler.com/maps/basic-v2/256/{z}/{x}/{y}.png?key=...` (or `basic-v2-dark` when the client is in dark mode). The `256/` size matches IEM/OSM mercator indices; MapTiler's bare `{z}/{x}/{y}` path returns 512×512 with different coverage. The web Worker builds that URL from `/api/map/...` plus optional `?dark=1`. The applet builds it in `maptiler_tile_url`. OSM tiles, applet only: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
 
 Applet basemap order: environment `MAPTILER_API_KEY`, then cosmic-config key, then OSM if `allow_osm_basemap` is on, otherwise none. Web never calls OpenStreetMap. See [architecture basemap](architecture.md#radar-and-basemap) for the OSM warning.

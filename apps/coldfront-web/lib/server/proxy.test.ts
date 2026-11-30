@@ -15,13 +15,15 @@ describe("api proxy", () => {
     const keyed = planApi(new URL("https://coldfront.local/api/map/7/30/46.png"), "secret-key");
     expect(keyed.type).toBe("upstream");
     if (keyed.type !== "upstream") return;
-    expect(keyed.upstream.url).toBe("https://api.maptiler.com/maps/basic-v2/7/30/46.png?key=secret-key");
+    expect(keyed.upstream.url).toBe(
+      "https://api.maptiler.com/maps/basic-v2/256/7/30/46.png?key=secret-key",
+    );
     expect(keyed.upstream.headers["user-agent"]).toBe(USER_AGENT);
     const dark = planApi(new URL("https://coldfront.local/api/map/7/30/46.png?dark=1"), "secret-key");
     expect(dark.type).toBe("upstream");
     if (dark.type === "upstream") {
       expect(dark.upstream.url).toBe(
-        "https://api.maptiler.com/maps/basic-v2-dark/7/30/46.png?key=secret-key",
+        "https://api.maptiler.com/maps/basic-v2-dark/256/7/30/46.png?key=secret-key",
       );
     }
     const bad = planApi(new URL("https://coldfront.local/api/map/30/1/1.png"), "secret-key");

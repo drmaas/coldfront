@@ -373,10 +373,12 @@ pub fn map_background(dark: bool) -> Rgba<u8> {
     }
 }
 
+/// MapTiler's bare `{z}/{x}/{y}` path returns 512×512 (larger geographic coverage).
+/// Request the explicit `256/` size so XYZ indices match IEM / OSM mercator tiles.
 #[must_use]
 pub fn maptiler_tile_url(zoom: u32, x: u32, y: u32, key: &str, dark: bool) -> String {
     let style = maptiler_style(dark);
-    format!("https://api.maptiler.com/maps/{style}/{zoom}/{x}/{y}.png?key={key}")
+    format!("https://api.maptiler.com/maps/{style}/256/{zoom}/{x}/{y}.png?key={key}")
 }
 
 /// Public OSM raster tiles. The applet only requests these when the user opts in.
@@ -1134,11 +1136,11 @@ mod tests {
     fn maptiler_and_background_follow_appearance() {
         assert_eq!(
             maptiler_tile_url(7, 30, 46, "secret-key", false),
-            "https://api.maptiler.com/maps/basic-v2/7/30/46.png?key=secret-key"
+            "https://api.maptiler.com/maps/basic-v2/256/7/30/46.png?key=secret-key"
         );
         assert_eq!(
             maptiler_tile_url(7, 30, 46, "secret-key", true),
-            "https://api.maptiler.com/maps/basic-v2-dark/7/30/46.png?key=secret-key"
+            "https://api.maptiler.com/maps/basic-v2-dark/256/7/30/46.png?key=secret-key"
         );
         assert_eq!(maptiler_style(true), "basic-v2-dark");
         assert_eq!(map_background(false), Rgba([213, 227, 236, 255]));

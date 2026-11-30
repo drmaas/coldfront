@@ -30,6 +30,11 @@ const CHART_PAD: f32 = 6.0;
 const MARKER_HEIGHT: f32 = 3.0;
 const RANGE_BAR_HEIGHT: f32 = 10.0;
 const RANGE_BAR_THICKNESS: f32 = 6.0;
+/// Room for condition labels like "Partly cloudy" and "Freezing drizzle".
+const FORECAST_CONDITION_WIDTH: f32 = 72.0;
+/// The horizontal scrollbar paints over the strip's last row, so keep an empty
+/// band under the hour labels for it to sit on.
+const HOUR_SCROLLBAR_BAND: f32 = 12.0;
 /// Match web `.zoom-controls` 32px buttons.
 const MAP_CONTROL_SIZE: f32 = 32.0;
 /// Match the pale radar fill `#d5e3ec` that the web canvas uses in light mode.
@@ -785,6 +790,8 @@ fn hourly_tab(app: &AppModel) -> Element<'_, Message> {
         );
     }
 
+    let strip = widget::container(strip).padding([0.0, 0.0, HOUR_SCROLLBAR_BAND, 0.0]);
+
     widget::scrollable(strip)
         .direction(ScrollDir::Horizontal(
             Scrollbar::new().width(8).scroller_width(8).padding(4),
@@ -835,7 +842,7 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .push(widget::text::body(day_label(&day.date, &today)).width(Length::Fixed(52.0)))
             .push(weather_icon(info.icon, 26.0))
-            .push(widget::text::caption(info.label).width(Length::Fill))
+            .push(widget::text::caption(info.label).width(Length::Fixed(FORECAST_CONDITION_WIDTH)))
             .push(
                 widget::text::caption(format!("{}%", day.precip_probability))
                     .width(Length::Fixed(40.0)),
@@ -843,27 +850,13 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
             .push(widget::text::caption(format!("{low}°")).width(Length::Fixed(34.0)))
             .push(range_bar(bar.left, bar.width))
             .push(widget::text::body(format!("{high}°")).width(Length::Fixed(34.0)));
-        let mut row_wrap = widget::container(row)
-            .padding([spacing.space_xxs, spacing.space_xs])
-            .width(Length::Fill);
-        if is_selected {
-            row_wrap = row_wrap.style(|theme| {
-                let cosmic = theme.cosmic();
-                cosmic::widget::container::Style {
-                    background: Some(component_fill(theme).into()),
-                    border: cosmic::iced::Border {
-                        width: 1.0,
-                        radius: cosmic.corner_radii.radius_s.into(),
-                        color: cosmic.accent_color().into(),
-                    },
-                    ..body_fill(theme)
-                }
-            });
-        }
+        // A button, not a mouse_area: theme hover plus keyboard activation.
         col = col.push(
-            widget::mouse_area(row_wrap)
-                .interaction(mouse::Interaction::Pointer)
-                .on_press(Message::SelectForecastDay(index)),
+            widget::button::custom(row)
+                .padding([spacing.space_xxs, spacing.space_xs])
+                .width(Length::Fill)
+                .on_press(Message::SelectForecastDay(index))
+                .class(forecast_row_class(is_selected)),
         );
         if is_selected {
             col = col.push(
@@ -888,6 +881,48 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
         }
     }
     col.into()
+}
+
+/// Selectable 10-day row, styled like the map control buttons: the theme
+/// supplies the text, so the class only paints a surface. `Button::Text` would
+/// paint accent text and `Button::ListItem` would flatten the muted captions,
+/// and a bare `mouse_area` had no hover cue at all.
+fn forecast_row_class(selected: bool) -> cosmic::theme::Button {
+    cosmic::theme::Button::Custom {
+        active: Box::new(move |focused, theme| forecast_row_style(theme, focused, selected, false)),
+        disabled: Box::new(move |theme| forecast_row_style(theme, false, selected, false)),
+        hovered: Box::new(move |focused, theme| forecast_row_style(theme, focused, selected, true)),
+        pressed: Box::new(move |focused, theme| forecast_row_style(theme, focused, selected, true)),
+    }
+}
+
+fn forecast_row_style(
+    theme: &cosmic::Theme,
+    focused: bool,
+    selected: bool,
+    hovered: bool,
+) -> cosmic::widget::button::Style {
+    let cosmic = theme.cosmic();
+    let surface = cosmic.background(false);
+    let mut style = cosmic::widget::button::Style::new();
+    let fill = if hovered {
+        Color::from(surface.component.hover)
+    } else if selected {
+        Color::from(surface.component.base)
+    } else {
+        Color::TRANSPARENT
+    };
+    style.background = Some(fill.into());
+    style.border_radius = cosmic.corner_radii.radius_s.into();
+    if selected {
+        style.border_width = 1.0;
+        style.border_color = cosmic.accent_color().into();
+    }
+    if focused {
+        style.outline_width = 1.0;
+        style.outline_color = cosmic.accent_color().into();
+    }
+    style
 }
 
 fn day_details_panel(day: &Day, title: &str, fahrenheit: bool) -> Element<'static, Message> {
@@ -1333,7 +1368,7 @@ fn range_bar(left: f64, width: f64) -> Element<'static, Message> {
         )
         .push(range_gap((100.0 - left - width).max(0.0)));
     widget::container(row)
-        .width(Length::FillPortion(3))
+        .width(Length::Fill)
         .style(|theme| cosmic::widget::container::Style {
             background: Some(component_fill(theme).into()),
             border: cosmic::iced::Border {

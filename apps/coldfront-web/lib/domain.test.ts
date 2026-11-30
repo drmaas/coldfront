@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { formatClockTime, parseOpenMeteo } from "./domain";
+import {
+  formatClockTime,
+  mapBackgroundCss,
+  maptilerStyle,
+  parseOpenMeteo,
+  webMapTilePath,
+} from "./domain";
+
+describe("maptiler appearance helpers", () => {
+  it("matches coldfront-core light and dark styles", () => {
+    expect(maptilerStyle(false)).toBe("basic-v2");
+    expect(maptilerStyle(true)).toBe("basic-v2-dark");
+    expect(mapBackgroundCss(false)).toBe("#d5e3ec");
+    expect(mapBackgroundCss(true)).toBe("#18191c");
+    expect(webMapTilePath(7, 30, 46, false)).toBe("/api/map/7/30/46.png");
+    expect(webMapTilePath(7, 30, 46, true)).toBe("/api/map/7/30/46.png?dark=1");
+  });
+});
 
 describe("parseOpenMeteo optional fields", () => {
   it("maps null hourly precipitation to null", () => {

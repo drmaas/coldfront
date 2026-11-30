@@ -3,6 +3,7 @@
  * The MapTiler key stays on the server. Callers must not echo upstream URLs.
  */
 
+import { maptilerStyle } from "../domain";
 import {
   mapTileClientKey,
   mapTileSameSiteAllowed,
@@ -86,7 +87,10 @@ export function planApi(url: URL, maptilerKey: string | undefined): ApiPlan {
     const limit = 2 ** zoom;
     if (zoom > 18 || x >= limit || y >= limit) return text(400, "tile is out of range");
     if (!maptilerKey) return text(404, "basemap unavailable");
-    const target = new URL(`https://api.maptiler.com/maps/basic-v2/${zoom}/${x}/${y}.png`);
+    const dark = url.searchParams.get("dark") === "1";
+    const target = new URL(
+      `https://api.maptiler.com/maps/${maptilerStyle(dark)}/${zoom}/${x}/${y}.png`,
+    );
     target.searchParams.set("key", maptilerKey);
     return upstream(target.toString(), "public, max-age=86400", "png");
   }

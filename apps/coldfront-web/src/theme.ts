@@ -19,4 +19,5 @@ export function resolveTheme(preference: ThemePreference): "light" | "dark" {
 
 export function applyResolvedTheme(resolved: "light" | "dark"): void {
   document.documentElement.dataset.theme = resolved;
+  document.documentElement.style.colorScheme = resolved;
 }

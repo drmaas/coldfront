@@ -143,9 +143,11 @@ Applet Radar tab is about 416Ã—220 when compact (larger when expanded), zoom 5â€
 
 The applet map follows the COSMIC appearance. Dark appearance requests MapTiler
 `basic-v2-dark` tiles, the stage behind missing tiles uses the theme surface
-instead of the web's pale `#d5e3ec`, and Relief's ground clear is dark too. After
-the Radar tab has been opened, an appearance change refetches the map so light
-tiles are not kept. The web basemap stays `basic-v2`.
+instead of the pale `#d5e3ec`, and Relief's ground clear is dark too. After the
+Radar tab has been opened, an appearance change refetches the map so light tiles
+are not kept. The web radar map follows the page theme the same way: dark mode
+requests `/api/map/...png?dark=1` (Worker fetches `basic-v2-dark`) and fills the
+stage with `#18191c`.
 
 ```mermaid
 flowchart TD

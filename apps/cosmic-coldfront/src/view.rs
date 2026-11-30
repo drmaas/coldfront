@@ -1364,10 +1364,7 @@ mod tests {
 
     #[test]
     fn place_title_prefers_abbreviation_when_full_state_empty() {
-        assert_eq!(
-            place_title(&place("Mahtomedi", "", "MN")),
-            "Mahtomedi, MN"
-        );
+        assert_eq!(place_title(&place("Mahtomedi", "", "MN")), "Mahtomedi, MN");
     }
 
     #[test]

@@ -79,7 +79,7 @@ pub fn plan_tiles(
     };
 
     let basemap_layer = match kind {
-        BasemapKind::MapTiler(_) => Some(TileLayer::MapTiler),
+        BasemapKind::MapTiler { .. } => Some(TileLayer::MapTiler),
         BasemapKind::Osm => Some(TileLayer::Osm),
         BasemapKind::None => None,
     };

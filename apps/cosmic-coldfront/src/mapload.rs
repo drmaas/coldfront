@@ -14,8 +14,8 @@ use coldfront_core::{
     Alert, DecodedTile, Error, Forecast, HttpClient, LIVE_TILE_MARGIN, MapCamera, MapViewport,
     Place, RadarFrame, Raster, compose_viewport, compose_viewport_ground,
     compose_viewport_radar_layer, decode_map_tile, denoise_radar_png, has_resolved_coordinates,
-    iem_tile_url, is_us_zip, map_viewport, maptiler_tile_url, osm_tile_url, radar_frame_at,
-    scale_raster, tile_camera,
+    iem_tile_url, is_us_zip, map_background, map_viewport, maptiler_tile_url, osm_tile_url,
+    radar_frame_at, scale_raster, tile_camera,
 };
 use cosmic::iced::widget::image::Handle;
 
@@ -65,16 +65,27 @@ fn handle_for(image: &DecodedTile) -> Handle {
 
 #[derive(Clone)]
 pub enum BasemapKind {
-    MapTiler(String),
+    /// MapTiler raster tiles. `dark` follows the desktop appearance.
+    MapTiler {
+        key: String,
+        dark: bool,
+    },
     /// Opt-in only. The OSMF public tile servers are not a default app backend.
     Osm,
     None,
 }
 
+impl BasemapKind {
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        matches!(self, Self::MapTiler { dark: true, .. })
+    }
+}
+
 impl fmt::Debug for BasemapKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MapTiler(_) => write!(formatter, "MapTiler"),
+            Self::MapTiler { .. } => write!(formatter, "MapTiler"),
             Self::Osm => write!(formatter, "Osm"),
             Self::None => write!(formatter, "None"),
         }
@@ -539,7 +550,7 @@ pub fn compose_cached(
     offset_minutes: u32,
 ) -> Result<LoadedFrame, Error> {
     let basemap_layer = match kind {
-        BasemapKind::MapTiler(_) => Some(TileLayer::MapTiler),
+        BasemapKind::MapTiler { .. } => Some(TileLayer::MapTiler),
         BasemapKind::Osm => Some(TileLayer::Osm),
         BasemapKind::None => None,
     };
@@ -577,7 +588,7 @@ pub fn compose_cached(
             }
         }
     }
-    let raster = compose_viewport(viewport, &basemap, &radar)?;
+    let raster = compose_viewport(viewport, &basemap, &radar, map_background(kind.is_dark()))?;
     let out = present_raster(&raster, present);
     Ok(LoadedFrame {
         offset_minutes,
@@ -597,7 +608,7 @@ pub fn compose_relief_layers(
     offset_minutes: u32,
 ) -> Result<(Raster, Raster, usize), Error> {
     let basemap_layer = match kind {
-        BasemapKind::MapTiler(_) => Some(TileLayer::MapTiler),
+        BasemapKind::MapTiler { .. } => Some(TileLayer::MapTiler),
         BasemapKind::Osm => Some(TileLayer::Osm),
         BasemapKind::None => None,
     };
@@ -635,7 +646,7 @@ pub fn compose_relief_layers(
             }
         }
     }
-    let ground = compose_viewport_ground(viewport, &basemap)?;
+    let ground = compose_viewport_ground(viewport, &basemap, map_background(kind.is_dark()))?;
     let radar_layer = compose_viewport_radar_layer(viewport, &radar)?;
     let ground = present_raster(&ground, present);
     let radar_layer = present_raster(&radar_layer, present);
@@ -667,7 +678,7 @@ fn missing_for_viewport(
     let mut missing: Vec<(TileKey, String, bool)> = Vec::new();
     for (x, y) in viewport.tile_coords() {
         match kind {
-            BasemapKind::MapTiler(key) => {
+            BasemapKind::MapTiler { key, dark } => {
                 let tile_key = TileKey {
                     layer: TileLayer::MapTiler,
                     zoom: viewport.zoom,
@@ -677,7 +688,11 @@ fn missing_for_viewport(
                 if cache.needs_fetch(tile_key)
                     && inflight.is_none_or(|set| !set.contains(&tile_key))
                 {
-                    missing.push((tile_key, maptiler_tile_url(viewport.zoom, x, y, key), false));
+                    missing.push((
+                        tile_key,
+                        maptiler_tile_url(viewport.zoom, x, y, key, *dark),
+                        false,
+                    ));
                 }
             }
             BasemapKind::Osm => {

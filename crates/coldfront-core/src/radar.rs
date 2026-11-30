@@ -359,8 +359,24 @@ pub fn iem_tile_url(layer: &str, zoom: u32, x: u32, y: u32) -> String {
 }
 
 #[must_use]
-pub fn maptiler_tile_url(zoom: u32, x: u32, y: u32, key: &str) -> String {
-    format!("https://api.maptiler.com/maps/basic-v2/{zoom}/{x}/{y}.png?key={key}")
+pub fn maptiler_style(dark: bool) -> &'static str {
+    if dark { "basic-v2-dark" } else { "basic-v2" }
+}
+
+/// Clear color behind missing basemap tiles, matching each client's theme.
+#[must_use]
+pub fn map_background(dark: bool) -> Rgba<u8> {
+    if dark {
+        Rgba([24, 25, 28, 255])
+    } else {
+        Rgba([213, 227, 236, 255])
+    }
+}
+
+#[must_use]
+pub fn maptiler_tile_url(zoom: u32, x: u32, y: u32, key: &str, dark: bool) -> String {
+    let style = maptiler_style(dark);
+    format!("https://api.maptiler.com/maps/{style}/{zoom}/{x}/{y}.png?key={key}")
 }
 
 /// Public OSM raster tiles. The applet only requests these when the user opts in.
@@ -700,15 +716,15 @@ pub fn map_viewport(camera: MapCamera) -> MapViewport {
 
 /// Stack basemap and radar tiles for an interactive viewport and draw the pin.
 ///
-/// Missing tiles leave the pale background (basemap) or stay transparent (radar).
+/// Missing tiles leave `background` (basemap) or stay transparent (radar).
 /// Output size matches `viewport.view_width` by `viewport.view_height`.
 pub fn compose_viewport(
     viewport: &MapViewport,
     basemap: &[Option<DecodedTile>],
     radar: &[Option<DecodedTile>],
+    background: Rgba<u8>,
 ) -> Result<Raster, Error> {
-    let mut output =
-        compose_viewport_layers(viewport, basemap, radar, Rgba([213, 227, 236, 255]), true)?;
+    let mut output = compose_viewport_layers(viewport, basemap, radar, background, true)?;
     draw_pin(&mut output, viewport.pin_x, viewport.pin_y);
     Ok(Raster {
         width: output.width(),
@@ -717,14 +733,14 @@ pub fn compose_viewport(
     })
 }
 
-/// Basemap (or pale fill) plus the ZIP pin. No radar underlay for Relief.
+/// Basemap (or `background` fill) plus the ZIP pin. No radar underlay for Relief.
 pub fn compose_viewport_ground(
     viewport: &MapViewport,
     basemap: &[Option<DecodedTile>],
+    background: Rgba<u8>,
 ) -> Result<Raster, Error> {
     let empty: Vec<Option<DecodedTile>> = vec![None; basemap.len().max(1)];
-    let mut output =
-        compose_viewport_layers(viewport, basemap, &empty, Rgba([213, 227, 236, 255]), true)?;
+    let mut output = compose_viewport_layers(viewport, basemap, &empty, background, true)?;
     draw_pin(&mut output, viewport.pin_x, viewport.pin_y);
     Ok(Raster {
         width: output.width(),
@@ -928,8 +944,9 @@ mod tests {
     use super::{
         APPLET_ZOOM_MAX, APPLET_ZOOM_MIN, DecodedTile, GestureCamera, MAP_DISPLAY_HEIGHT,
         MAP_DISPLAY_WIDTH, MapCamera, MapViewport, TILE_SIZE, TileWindow, compose_radar_map,
-        compose_viewport, decode_map_tile, map_viewport, pin_mercator, radar_layer,
-        snapshot_transform, tile_fallbacks, world_to_screen, zoom_toward,
+        compose_viewport, decode_map_tile, map_background, map_viewport, maptiler_style,
+        maptiler_tile_url, pin_mercator, radar_layer, snapshot_transform, tile_fallbacks,
+        world_to_screen, zoom_toward,
     };
     use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
     use jiff::Timestamp;
@@ -1101,11 +1118,31 @@ mod tests {
             pin_x: draw_x,
             pin_y: draw_y,
         };
-        let modern =
-            compose_viewport(&viewport, &basemap_decoded, &radar_decoded).expect("viewport");
+        let modern = compose_viewport(
+            &viewport,
+            &basemap_decoded,
+            &radar_decoded,
+            map_background(false),
+        )
+        .expect("viewport");
         assert_eq!(legacy.width, modern.width);
         assert_eq!(legacy.height, modern.height);
         assert_eq!(legacy.pixels, modern.pixels);
+    }
+
+    #[test]
+    fn maptiler_and_background_follow_appearance() {
+        assert_eq!(
+            maptiler_tile_url(7, 30, 46, "secret-key", false),
+            "https://api.maptiler.com/maps/basic-v2/7/30/46.png?key=secret-key"
+        );
+        assert_eq!(
+            maptiler_tile_url(7, 30, 46, "secret-key", true),
+            "https://api.maptiler.com/maps/basic-v2-dark/7/30/46.png?key=secret-key"
+        );
+        assert_eq!(maptiler_style(true), "basic-v2-dark");
+        assert_eq!(map_background(false), Rgba([213, 227, 236, 255]));
+        assert_eq!(map_background(true), Rgba([24, 25, 28, 255]));
     }
 
     #[test]
@@ -1124,7 +1161,13 @@ mod tests {
         let tiles: Vec<Option<DecodedTile>> = (0..(view.span_x * view.span_y))
             .map(|_| Some(Arc::clone(&tile)))
             .collect();
-        let raster = compose_viewport(&view, &tiles, &vec![None; tiles.len()]).expect("compose");
+        let raster = compose_viewport(
+            &view,
+            &tiles,
+            &vec![None; tiles.len()],
+            map_background(false),
+        )
+        .expect("compose");
         assert_eq!(raster.width, 200);
         assert_eq!(raster.height, 150);
         let pin = pixel(

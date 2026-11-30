@@ -153,6 +153,8 @@ pub struct AppModel {
     ctrl_held: bool,
     shift_held: bool,
     radar_opened: bool,
+    /// Appearance the basemap tiles were fetched for.
+    map_dark: bool,
     pub(crate) radar_expanded: bool,
     expanded_size: Option<Size>,
     pub(crate) radar_mode: RadarMode,
@@ -401,6 +403,7 @@ impl cosmic::Application for AppModel {
             ctrl_held: false,
             shift_held: false,
             radar_opened: false,
+            map_dark: cosmic::theme::is_dark(),
             radar_expanded: false,
             expanded_size: None,
             radar_mode: RadarMode::Flat,
@@ -479,6 +482,18 @@ impl cosmic::Application for AppModel {
     }
 
     fn update(&mut self, message: Self::Message) -> Task<cosmic::Action<Self::Message>> {
+        // Appearance is only readable from the active theme, and a switch shows
+        // up on the next message. Refetch the tiles, then handle this event.
+        let dark = cosmic::theme::is_dark();
+        if dark != self.map_dark {
+            self.map_dark = dark;
+            if self.radar_opened {
+                return Task::batch([
+                    self.reload_map(true),
+                    Task::done(cosmic::Action::App(message)),
+                ]);
+            }
+        }
         match message {
             Message::TogglePopup => return self.toggle_popup(),
             Message::PopupClosed(id) => {
@@ -2457,7 +2472,7 @@ impl AppModel {
 
     pub(crate) fn basemap_caption(&self) -> String {
         match basemap_kind(&self.config) {
-            BasemapKind::MapTiler(_) => fl!("basemap-maptiler"),
+            BasemapKind::MapTiler { .. } => fl!("basemap-maptiler"),
             BasemapKind::Osm => fl!("basemap-osm"),
             BasemapKind::None => fl!("basemap-none"),
         }
@@ -2766,15 +2781,24 @@ fn location_changed(previous: &Config, next: &Config) -> bool {
 }
 
 pub(crate) fn basemap_kind(config: &Config) -> BasemapKind {
+    // The raster style follows the COSMIC appearance so a dark desktop gets a
+    // dark map instead of a pale one.
+    let dark = cosmic::theme::is_dark();
     if let Ok(value) = std::env::var("MAPTILER_API_KEY") {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
-            return BasemapKind::MapTiler(trimmed.to_string());
+            return BasemapKind::MapTiler {
+                key: trimmed.to_string(),
+                dark,
+            };
         }
     }
     let trimmed = config.maptiler_api_key.trim();
     if !trimmed.is_empty() {
-        return BasemapKind::MapTiler(trimmed.to_string());
+        return BasemapKind::MapTiler {
+            key: trimmed.to_string(),
+            dark,
+        };
     }
     if config.allow_osm_basemap {
         BasemapKind::Osm

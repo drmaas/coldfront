@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use cosmic::iced::mouse;
-use cosmic::iced::widget::canvas::{self, Fill, Geometry, Path, Stroke, Style};
+use cosmic::iced::widget::canvas::{self, Geometry, Path, Stroke};
 use cosmic::iced::widget::image::FilterMethod;
 use cosmic::iced::widget::scrollable::{Direction as ScrollDir, Scrollbar};
 use cosmic::iced::{Alignment, Color, Length, Point, Rectangle, Renderer, Size, Vector};
@@ -24,14 +24,15 @@ use crate::fl;
 use crate::stage::{DrawTile, StagePlan};
 
 const HOUR_COLUMN: f32 = 64.0;
-const CHART_HEIGHT: f32 = 64.0;
-const CHART_PAD: f32 = 8.0;
+const CHART_HEIGHT: f32 = 56.0;
+const CHART_PAD: f32 = 6.0;
+/// Hourly temperature marker thickness on the strip.
+const MARKER_HEIGHT: f32 = 3.0;
+const RANGE_BAR_HEIGHT: f32 = 10.0;
+const RANGE_BAR_THICKNESS: f32 = 6.0;
 /// Match web `.zoom-controls` 32px buttons.
 const MAP_CONTROL_SIZE: f32 = 32.0;
-const RANGE_TRACK: Color = Color::from_rgb(0.902, 0.910, 0.925);
-const RANGE_COOL: Color = Color::from_rgb(0.490, 0.827, 0.988);
-const RANGE_WARM: Color = Color::from_rgb(0.961, 0.620, 0.043);
-/// Match the pale radar fill `#d5e3ec`.
+/// Match the pale radar fill `#d5e3ec` that the web canvas uses in light mode.
 const RADAR_STAGE: Color = Color::from_rgb(213.0 / 255.0, 227.0 / 255.0, 236.0 / 255.0);
 
 /// Panel temperature type role by panel size tier (matches Tempest).
@@ -148,7 +149,14 @@ pub fn popup(app: &AppModel) -> Element<'_, Message> {
             .into()
     };
 
-    column = column.push(tab_body);
+    // Solid surface under every tab so a cached radar layer cannot show
+    // through transparent forecast content.
+    column = column.push(
+        widget::container(tab_body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(body_fill),
+    );
 
     let body = widget::container(column)
         .padding([
@@ -217,6 +225,50 @@ fn place_title(place: &Place) -> String {
         return place.city.clone();
     }
     format!("{}, {}", place.city, state)
+}
+
+/// Opaque popup surface with square corners, for the tab body behind tabs.
+fn body_fill(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
+    let mut style = popup_fill(theme);
+    style.border = cosmic::iced::Border {
+        width: 0.0,
+        radius: theme.cosmic().corner_radii.radius_0.into(),
+        color: style.border.color,
+    };
+    style
+}
+
+/// Secondary text mixed into the surface so it mutes in both palettes.
+fn muted_text_color(theme: &cosmic::Theme) -> Color {
+    let surface = theme.cosmic().background(false);
+    let base = Color::from(surface.base);
+    let on = Color::from(surface.on);
+    let toward_base = 0.45;
+    Color {
+        r: on.r + (base.r - on.r) * toward_base,
+        g: on.g + (base.g - on.g) * toward_base,
+        b: on.b + (base.b - on.b) * toward_base,
+        a: 1.0,
+    }
+}
+
+/// Theme component fill for range tracks and selected rows.
+fn component_fill(theme: &cosmic::Theme) -> Color {
+    Color::from(theme.cosmic().background(false).component.base)
+}
+
+fn accent_fill(theme: &cosmic::Theme) -> Color {
+    Color::from(theme.cosmic().accent_color())
+}
+
+/// Stage behind missing map tiles. Follows the appearance instead of the web's
+/// pale fill, so a dark desktop gets a dark map.
+fn stage_fill(theme: &cosmic::Theme) -> Color {
+    if theme.cosmic().is_dark {
+        component_fill(theme)
+    } else {
+        RADAR_STAGE
+    }
 }
 
 fn header(app: &AppModel) -> Element<'_, Message> {
@@ -351,7 +403,7 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
                 app.unit_suffix()
             )))
             .push(widget::text::body(info.label).width(Length::Fill).class(
-                cosmic::style::Text::Color(Color::from_rgb(0.45, 0.48, 0.52)),
+                cosmic::style::Text::Color(muted_text_color(&cosmic::theme::active())),
             )),
     );
 
@@ -441,9 +493,11 @@ fn alerts_tab(app: &AppModel) -> Element<'_, Message> {
 fn radar_tab(app: &AppModel) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
     let (width, height) = app.map_size();
+    let stage_background = stage_fill(&cosmic::theme::active());
     let map: Element<'_, Message> = if app.radar_mode == RadarMode::Flat && app.flat_stage_ready() {
         let stage = TileStage {
             plan: app.stage_plan(),
+            background: stage_background,
         };
         widget::canvas(stage)
             .width(Length::Fixed(width as f32))
@@ -457,6 +511,7 @@ fn radar_tab(app: &AppModel) -> Element<'_, Message> {
             settled_width: settled_w as f32,
             settled_height: settled_h as f32,
             low_res: app.gesture_low_res(),
+            background: stage_background,
         };
         widget::canvas(stage)
             .width(Length::Fixed(width as f32))
@@ -655,6 +710,7 @@ fn radar_tab(app: &AppModel) -> Element<'_, Message> {
 }
 
 fn hourly_tab(app: &AppModel) -> Element<'_, Message> {
+    let spacing = cosmic::theme::spacing();
     let Some(forecast) = &app.forecast else {
         let label = if app.weather_loading {
             fl!("loading")
@@ -680,60 +736,59 @@ fn hourly_tab(app: &AppModel) -> Element<'_, Message> {
         f64::from(CHART_HEIGHT),
         f64::from(CHART_PAD),
     );
-    let chart_width = HOUR_COLUMN * hours.len().max(1) as f32;
-    let chart_points: Vec<Point> = points
-        .iter()
-        .map(|point| Point::new(point.x as f32, point.y as f32))
-        .collect();
+    let theme = cosmic::theme::active();
+    let accent = accent_fill(&theme);
+    let strip_width = HOUR_COLUMN * hours.len().max(1) as f32;
 
-    let mut icons = widget::Row::new();
-    let mut labels = widget::Row::new();
+    let mut strip = widget::Row::new().width(Length::Fixed(strip_width));
     for (index, hour) in hours.iter().enumerate() {
         let info = describe(hour.weather_code);
         let temp = temps[index] as i32;
         let pop = hour
             .precip_probability
             .map(|value| format!("{value}%"))
-            .unwrap_or_else(|| " ".into());
-        let low_pop = hour.precip_probability.is_some_and(|value| value <= 5);
-        let mut pop_label = widget::text::caption(pop)
+            .unwrap_or_else(|| "—".into());
+        // Theme widgets instead of a canvas layer: a cached radar frame used to
+        // show through here and the strip ignored the palette.
+        let marker_y = points
+            .get(index)
+            .map_or(CHART_HEIGHT / 2.0, |point| point.y as f32);
+        let marker_top = (marker_y - MARKER_HEIGHT / 2.0).clamp(0.0, CHART_HEIGHT - MARKER_HEIGHT);
+        let marker = widget::container(widget::space::horizontal())
             .width(Length::Fixed(HOUR_COLUMN))
-            .align_x(Alignment::Center);
-        if low_pop {
-            pop_label = pop_label.class(cosmic::style::Text::Color(Color::from_rgb(
-                0.55, 0.58, 0.62,
-            )));
-        }
-        icons = icons.push(
+            .height(Length::Fixed(MARKER_HEIGHT))
+            .style(move |_theme| cosmic::widget::container::Style {
+                background: Some(accent.into()),
+                border: cosmic::iced::Border {
+                    radius: (MARKER_HEIGHT / 2.0).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        let chart_cell = widget::Column::new()
+            .width(Length::Fixed(HOUR_COLUMN))
+            .height(Length::Fixed(CHART_HEIGHT))
+            .push(widget::space::vertical().height(Length::Fixed(marker_top)))
+            .push(marker)
+            .push(widget::space::vertical());
+
+        strip = strip.push(
             widget::Column::new()
-                .spacing(2)
+                .spacing(spacing.space_xxxs)
                 .align_x(Alignment::Center)
                 .width(Length::Fixed(HOUR_COLUMN))
-                .push(weather_icon(display_icon(info.icon, hour.is_day), 28.0))
-                .push(widget::text::body(format!("{temp}°")))
-                .push(pop_label),
-        );
-        labels = labels.push(
-            widget::container(widget::text::caption(hour_label(&hour.time, index == 0)))
-                .width(Length::Fixed(HOUR_COLUMN))
-                .center_x(Length::Fill),
+                .push(weather_icon(display_icon(info.icon, hour.is_day), 26.0))
+                .push(widget::text::heading(format!("{temp}°")))
+                .push(widget::text::caption(pop))
+                .push(chart_cell)
+                .push(widget::text::caption(hour_label(&hour.time, index == 0))),
         );
     }
 
-    let chart = widget::canvas(HourlyChart {
-        points: chart_points,
-    })
-    .width(Length::Fixed(chart_width))
-    .height(Length::Fixed(CHART_HEIGHT));
-
-    let strip = widget::Column::new()
-        .push(icons)
-        .push(chart)
-        .push(labels)
-        .width(Length::Fixed(chart_width));
-
     widget::scrollable(strip)
-        .direction(ScrollDir::Horizontal(Scrollbar::default()))
+        .direction(ScrollDir::Horizontal(
+            Scrollbar::new().width(8).scroller_width(8).padding(4),
+        ))
         .width(Length::Fill)
         .into()
 }
@@ -768,59 +823,48 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
     let scale_max = highs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
     let selected = app.selected_forecast_day;
-    let mut col = widget::Column::new().spacing(spacing.space_xxs);
+    let mut col = widget::Column::new().spacing(spacing.space_xxxs);
     for (index, day) in forecast.daily.iter().enumerate() {
         let info = describe(day.weather_code);
-        let low = lows[index] as i32;
-        let high = highs[index] as i32;
+        let low = lows[index];
+        let high = highs[index];
         let bar = range_placement(lows[index], highs[index], scale_min, scale_max);
         let is_selected = selected == Some(index);
         let row = widget::Row::new()
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center)
             .push(widget::text::body(day_label(&day.date, &today)).width(Length::Fixed(52.0)))
-            .push(weather_icon(info.icon, 28.0))
-            .push(widget::text::caption(info.label).width(Length::Fill).class(
-                cosmic::style::Text::Color(Color::from_rgb(0.45, 0.48, 0.52)),
-            ))
+            .push(weather_icon(info.icon, 26.0))
+            .push(widget::text::caption(info.label).width(Length::Fill))
             .push(
                 widget::text::caption(format!("{}%", day.precip_probability))
-                    .width(Length::Fixed(42.0)),
+                    .width(Length::Fixed(40.0)),
             )
-            .push(widget::text::caption(format!("{low}°")).width(Length::Fixed(36.0)))
-            .push(
-                widget::canvas(RangeBar {
-                    left: bar.left as f32,
-                    width: bar.width as f32,
-                })
-                .width(Length::FillPortion(2))
-                .height(Length::Fixed(12.0)),
-            )
-            .push(widget::text::body(format!("{high}°")).width(Length::Fixed(36.0)));
+            .push(widget::text::caption(format!("{low}°")).width(Length::Fixed(34.0)))
+            .push(range_bar(bar.left, bar.width))
+            .push(widget::text::body(format!("{high}°")).width(Length::Fixed(34.0)));
         let mut row_wrap = widget::container(row)
             .padding([spacing.space_xxs, spacing.space_xs])
             .width(Length::Fill);
         if is_selected {
             row_wrap = row_wrap.style(|theme| {
                 let cosmic = theme.cosmic();
-                let mut accent = Color::from(cosmic.accent_color());
-                accent.a = 0.16;
                 cosmic::widget::container::Style {
-                    background: Some(accent.into()),
+                    background: Some(component_fill(theme).into()),
                     border: cosmic::iced::Border {
                         width: 1.0,
                         radius: cosmic.corner_radii.radius_s.into(),
                         color: cosmic.accent_color().into(),
                     },
-                    ..popup_fill(theme)
+                    ..body_fill(theme)
                 }
             });
         }
-        let button = widget::button::custom(row_wrap)
-            .width(Length::Fill)
-            .class(cosmic::theme::Button::Text)
-            .on_press(Message::SelectForecastDay(index));
-        col = col.push(button);
+        col = col.push(
+            widget::mouse_area(row_wrap)
+                .interaction(mouse::Interaction::Pointer)
+                .on_press(Message::SelectForecastDay(index)),
+        );
         if is_selected {
             col = col.push(
                 widget::container(day_details_panel(
@@ -1149,6 +1193,7 @@ fn weather_icon_svg(name: &str) -> String {
 /// Draws cached tiles at the live camera (Flat mode).
 struct TileStage {
     plan: StagePlan,
+    background: Color,
 }
 
 impl canvas::Program<Message, cosmic::Theme> for TileStage {
@@ -1163,7 +1208,7 @@ impl canvas::Program<Message, cosmic::Theme> for TileStage {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), RADAR_STAGE);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
         for tile in self.plan.basemap.iter().chain(self.plan.radar.iter()) {
             draw_tile(&mut frame, tile);
         }
@@ -1226,6 +1271,7 @@ struct RadarStage {
     settled_height: f32,
     /// The frame was composed below the display pixel ratio for a gesture.
     low_res: bool,
+    background: Color,
 }
 
 impl canvas::Program<Message, cosmic::Theme> for RadarStage {
@@ -1240,7 +1286,7 @@ impl canvas::Program<Message, cosmic::Theme> for RadarStage {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), RADAR_STAGE);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
         let scale = self.transform.scale as f32;
         let tx = self.transform.tx as f32;
         let ty = self.transform.ty as f32;
@@ -1265,85 +1311,52 @@ impl canvas::Program<Message, cosmic::Theme> for RadarStage {
     }
 }
 
-struct HourlyChart {
-    points: Vec<Point>,
-}
-
-impl canvas::Program<Message, cosmic::Theme> for HourlyChart {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        theme: &cosmic::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        if self.points.len() < 2 {
-            return vec![frame.into_geometry()];
-        }
-        let color: Color = theme.cosmic().accent_color().into();
-        let path = Path::new(|builder| {
-            builder.move_to(self.points[0]);
-            for point in self.points.iter().skip(1) {
-                builder.line_to(*point);
-            }
-        });
-        frame.stroke(&path, Stroke::default().with_width(2.0).with_color(color));
-        for point in &self.points {
-            frame.fill(&Path::circle(*point, 2.5), color);
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-struct RangeBar {
-    left: f32,
-    width: f32,
-}
-
-impl canvas::Program<Message, cosmic::Theme> for RangeBar {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &cosmic::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let track = Path::rounded_rectangle(
-            Point::new(0.0, (bounds.height - 6.0) / 2.0),
-            cosmic::iced::Size::new(bounds.width, 6.0),
-            3.0.into(),
-        );
-        frame.fill(&track, RANGE_TRACK);
-        let left = bounds.width * (self.left / 100.0);
-        let width = (bounds.width * (self.width / 100.0)).max(2.0);
-        let top = (bounds.height - 6.0) / 2.0;
-        let bar = Path::rounded_rectangle(
-            Point::new(left, top),
-            cosmic::iced::Size::new(width, 6.0),
-            3.0.into(),
-        );
-        let gradient = canvas::gradient::Linear::new(
-            Point::new(left, top + 3.0),
-            Point::new(left + width, top + 3.0),
+/// High/low range on a theme track. `left` and `width` are percentages from
+/// [`range_placement`].
+fn range_bar(left: f64, width: f64) -> Element<'static, Message> {
+    let row = widget::Row::new()
+        .align_y(Alignment::Center)
+        .height(Length::Fixed(RANGE_BAR_HEIGHT))
+        .push(range_gap(left))
+        .push(
+            widget::container(widget::space::horizontal())
+                .width(range_span(width.max(3.0)))
+                .height(Length::Fixed(RANGE_BAR_THICKNESS))
+                .style(|theme| cosmic::widget::container::Style {
+                    background: Some(accent_fill(theme).into()),
+                    border: cosmic::iced::Border {
+                        radius: (RANGE_BAR_THICKNESS / 2.0).into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
         )
-        .add_stop(0.0, RANGE_COOL)
-        .add_stop(1.0, RANGE_WARM);
-        frame.fill(
-            &bar,
-            Fill {
-                style: Style::Gradient(gradient.into()),
-                ..Fill::default()
+        .push(range_gap((100.0 - left - width).max(0.0)));
+    widget::container(row)
+        .width(Length::FillPortion(3))
+        .style(|theme| cosmic::widget::container::Style {
+            background: Some(component_fill(theme).into()),
+            border: cosmic::iced::Border {
+                radius: (RANGE_BAR_HEIGHT / 2.0).into(),
+                ..Default::default()
             },
-        );
-        vec![frame.into_geometry()]
+            ..Default::default()
+        })
+        .into()
+}
+
+fn range_gap(percent: f64) -> Element<'static, Message> {
+    widget::space::horizontal()
+        .width(range_span(percent))
+        .into()
+}
+
+fn range_span(percent: f64) -> Length {
+    let portion = percent.round().clamp(0.0, 100.0) as u16;
+    if portion == 0 {
+        Length::Fixed(0.0)
+    } else {
+        Length::FillPortion(portion)
     }
 }
 

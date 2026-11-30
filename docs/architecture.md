@@ -141,6 +141,12 @@ Map tile caches decode PNG once (`Arc` plus an iced handle in the applet; LRU ca
 
 Applet Radar tab is about 416×220 when compact (larger when expanded), zoom 5–11, with a pan/zoom hint chip until the first gesture (drag to pan, Ctrl + scroll to zoom, right-drag orbit). Default offsets are 50…0 at 800 ms while the Radar tab is open, playback off until Play. Lookback and speed sit on an on-map timeline with the scrubber and Play in both compact and expanded views; applet restart resets them. A session-only 2D / 3D control switches the same tiles into a CPU-rasterized relief heightfield in `coldfront-core` (shared sample and band rules with the web). Shift-drag or right-drag orbits; recenter restores the locked camera. Zoom, mode, and expand controls overlay the map at top-right; the timeline overlays the bottom. `compose_radar_map` (400×260) and `compose_viewport` remain for contract tests and Relief layer builds. Frame lists and layer names: [Radar](reference.md#radar).
 
+The applet map follows the COSMIC appearance. Dark appearance requests MapTiler
+`basic-v2-dark` tiles, the stage behind missing tiles uses the theme surface
+instead of the web's pale `#d5e3ec`, and Relief's ground clear is dark too. After
+the Radar tab has been opened, an appearance change refetches the map so light
+tiles are not kept. The web basemap stays `basic-v2`.
+
 ```mermaid
 flowchart TD
   Start[Need basemap]

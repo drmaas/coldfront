@@ -6,6 +6,8 @@ import {
   dayListLabel,
   daytimeDisplayCondition,
   daytimeSummary,
+  daytimeWindDirectionDegrees,
+  formatHourWindStrip,
   displayIconForCondition,
   displayTemperature,
   formatAsOf,
@@ -202,10 +204,14 @@ function ForecastBody({
   const todayDay = forecast.daily[0];
   const condition = currentDisplayCondition(forecast);
   const currentIcon = displayIconForCondition(condition, current.isDay);
-  const windDirection =
-    current.windDirectionDeg ??
-    forecast.hourly.find((hour) => hour.time <= current.time)?.windDirectionDeg ??
-    null;
+  let windDirection = current.windDirectionDeg;
+  if (windDirection === null) {
+    for (const hour of forecast.hourly) {
+      if (hour.time <= current.time && hour.windDirectionDeg !== null) {
+        windDirection = hour.windDirectionDeg;
+      }
+    }
+  }
   const placeLine = formatPlaceLine(place);
 
   return (
@@ -270,7 +276,7 @@ function ForecastBody({
                       {hour.windDirectionDeg !== null ? (
                         <WindVane directionFromDegrees={hour.windDirectionDeg} />
                       ) : null}
-                      {formatWindReadout(hour.windKmh, hour.windDirectionDeg, fahrenheit)}
+                      {formatHourWindStrip(hour.windKmh, hour.windDirectionDeg, fahrenheit)}
                     </span>
                   </div>
                 );
@@ -299,6 +305,8 @@ function ForecastBody({
             const bar = rangePlacement(low, high, scaleMin, scaleMax);
             const selected = selectedDay === index;
             const listLabel = dayListLabel(day.date, today);
+            const dayWindDir = daytimeWindDirectionDegrees(forecast, day.date);
+            const dayWindKmh = day.windMaxKmh ?? 0;
             return (
               <li key={day.date}>
                 <button
@@ -313,6 +321,12 @@ function ForecastBody({
                   <span className="pop">
                     <PrecipDrop />
                     {day.precipProbability}%
+                  </span>
+                  <span className="day-wind">
+                    {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
+                    {day.windMaxKmh !== null
+                      ? formatWindReadout(dayWindKmh, dayWindDir, fahrenheit)
+                      : "–"}
                   </span>
                   <span className="day-temp">{low}°</span>
                   <span className="range">

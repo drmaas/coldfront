@@ -1,5 +1,7 @@
 /** Domain logic shared in spirit with `coldfront-core`. Fixtures keep them aligned. */
 
+import { cloudCoverFromWeatherCode } from "./conditions";
+
 export interface Place {
   zip: string;
   city: string;
@@ -390,7 +392,7 @@ export function parseOpenMeteo(body: unknown): Forecast {
         precipProbability: hourPops[index],
         isDay: hourIsDay[index] !== 0,
         cloudCoverPercent:
-          hourClouds[index] ?? cloudCoverPercentFromCode(weatherCode),
+          hourClouds[index] ?? cloudCoverFromWeatherCode(weatherCode),
         windKmh: hourWinds[index] ?? 0,
         windDirectionDeg: hourDirections[index],
         precipitationMm: hourPrecips[index],
@@ -882,18 +884,6 @@ function optionalNumber(value: Record<string, unknown>, key: string): number | n
   const item = value[key];
   if (typeof item !== "number" || !Number.isFinite(item)) return null;
   return item;
-}
-
-function cloudCoverPercentFromCode(code: number): number {
-  if (code === 0) return 5;
-  if (code === 1) return 20;
-  if (code === 2) return 45;
-  if (code === 3) return 95;
-  if (code === 45 || code === 48) return 100;
-  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 85;
-  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 90;
-  if (code >= 95 && code <= 99) return 80;
-  return 60;
 }
 
 export * from "./conditions";

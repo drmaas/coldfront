@@ -47,7 +47,7 @@ export function compassDirection16(degrees: number): string {
 }
 
 export function windVaneRotationDegrees(windFromDegrees: number): number {
-  return normalizeDegrees(windFromDegrees + 180);
+  return normalizeDegrees(windFromDegrees);
 }
 
 export function meanWindDirectionDegrees(values: number[]): number | null {
@@ -93,15 +93,22 @@ export function currentDisplayCondition(forecast: Forecast): WeatherInfo {
 }
 
 export function daytimeDisplayCondition(forecast: Forecast, date: string): WeatherInfo {
-  return periodDisplayCondition(daytimeHours(forecast, date));
+  return periodDisplayCondition(daytimeHours(forecast, date), true);
+}
+
+export function daytimeWindDirectionDegrees(forecast: Forecast, date: string): number | null {
+  const values = daytimeHours(forecast, date)
+    .map((hour) => hour.windDirectionDeg)
+    .filter((value): value is number => value !== null && value !== undefined);
+  return meanWindDirectionDegrees(values);
 }
 
 export function daytimeSummary(forecast: Forecast, date: string, fahrenheit: boolean): string {
-  return periodSummary(daytimeHours(forecast, date), true, fahrenheit, date, forecast);
+  return periodSummary(daytimeHours(forecast, date), true, fahrenheit);
 }
 
 export function nighttimeSummary(forecast: Forecast, date: string, fahrenheit: boolean): string {
-  return periodSummary(nighttimeHours(forecast, date), false, fahrenheit, date, forecast);
+  return periodSummary(nighttimeHours(forecast, date), false, fahrenheit);
 }
 
 export function displayIconForCondition(info: WeatherInfo, isDay: boolean): string {
@@ -111,13 +118,21 @@ export function displayIconForCondition(info: WeatherInfo, isDay: boolean): stri
 export function hourDisplayCondition(hour: Hour): WeatherInfo {
   if (shouldShowPrecip(hour)) return describe(hour.weatherCode);
   if (isFogHour(hour)) return { label: "Fog", icon: "fog" };
-  return cloudCoverCategory(hour.cloudCoverPercent);
+  return hourDisplayConditionForPeriod(hour, hour.isDay);
 }
 
-export function cloudCoverCategory(cloudCoverPercent: number): WeatherInfo {
+export function cloudCoverCategory(cloudCoverPercent: number, isDay: boolean): WeatherInfo {
   const cover = Math.min(100, Math.max(0, cloudCoverPercent));
-  if (cover <= 10) return { label: "Sunny", icon: "clear" };
-  if (cover <= 25) return { label: "Mostly sunny", icon: "mainly-clear" };
+  if (cover <= 10) {
+    return isDay
+      ? { label: "Sunny", icon: "clear" }
+      : { label: "Clear", icon: "clear" };
+  }
+  if (cover <= 25) {
+    return isDay
+      ? { label: "Mostly sunny", icon: "mainly-clear" }
+      : { label: "Mostly clear", icon: "mainly-clear" };
+  }
   if (cover <= 50) return { label: "Partly cloudy", icon: "partly-cloudy" };
   if (cover <= 70) return { label: "Mostly cloudy", icon: "partly-cloudy" };
   if (cover <= 88) return { label: "Cloudy", icon: "overcast" };
@@ -147,15 +162,32 @@ export function formatWindReadout(
   return `${speed} ${unit} ${compassDirection16(windFromDegrees)}`;
 }
 
-function periodDisplayCondition(hours: Hour[]): WeatherInfo {
+/** Compact one-line wind for narrow hourly columns. */
+export function formatHourWindStrip(
+  windKmh: number,
+  windFromDegrees: number | null | undefined,
+  fahrenheit: boolean,
+): string {
+  const speed = fahrenheit ? displayWindMph(windKmh) : roundHalfAwayFromZero(windKmh);
+  if (windFromDegrees === null || windFromDegrees === undefined) return String(speed);
+  return `${speed} ${compassDirection16(windFromDegrees)}`;
+}
+
+function hourDisplayConditionForPeriod(hour: Hour, daytime: boolean): WeatherInfo {
+  if (shouldShowPrecip(hour)) return describe(hour.weatherCode);
+  if (isFogHour(hour)) return { label: "Fog", icon: "fog" };
+  return cloudCoverCategory(hour.cloudCoverPercent, daytime);
+}
+
+function periodDisplayCondition(hours: Hour[], daytime: boolean): WeatherInfo {
   if (hours.length === 0) return { label: "Unknown", icon: "unknown" };
   const votes = new Map<string, { info: WeatherInfo; weight: number }>();
   for (const hour of hours) {
-    const info = hourDisplayCondition(hour);
+    const info = hourDisplayConditionForPeriod(hour, daytime);
     const weight = voteWeight(hour, info);
-    const existing = votes.get(info.icon);
+    const existing = votes.get(info.label);
     if (existing) existing.weight += weight;
-    else votes.set(info.icon, { info, weight });
+    else votes.set(info.label, { info, weight });
   }
   let best: { info: WeatherInfo; weight: number } | undefined;
   for (const vote of votes.values()) {
@@ -164,24 +196,17 @@ function periodDisplayCondition(hours: Hour[]): WeatherInfo {
   return best?.info ?? { label: "Unknown", icon: "unknown" };
 }
 
-function periodSummary(
-  hours: Hour[],
-  daytime: boolean,
-  fahrenheit: boolean,
-  date: string,
-  forecast: Forecast,
-): string {
+function periodSummary(hours: Hour[], daytime: boolean, fahrenheit: boolean): string {
   if (hours.length === 0) return "";
-  const info = periodDisplayCondition(hours);
+  const info = periodDisplayCondition(hours, daytime);
   const parts = [summarySkyPhrase(info, daytime)];
-  const day = forecast.daily.find((row) => row.date === date);
-  if (daytime && day) {
-    const high = displayTemperature(day.tempMaxC, fahrenheit);
-    parts.push(`High ${high}${fahrenheit ? "F" : "C"}`);
-  } else if (day) {
-    const low = displayTemperature(day.tempMinC, fahrenheit);
-    parts.push(`Low around ${low}${fahrenheit ? "F" : "C"}`);
+
+  const temp = periodTemperatureDisplay(hours, daytime, fahrenheit);
+  if (temp !== null) {
+    if (daytime) parts.push(`High ${temp}${fahrenheit ? "F" : "C"}`);
+    else parts.push(`Low around ${temp}${fahrenheit ? "F" : "C"}`);
   }
+
   const windDirs = hours
     .map((hour) => hour.windDirectionDeg)
     .filter((value): value is number => value !== null && value !== undefined);
@@ -206,15 +231,43 @@ function periodSummary(
 }
 
 function summarySkyPhrase(info: WeatherInfo, daytime: boolean): string {
-  if ((info.label === "Clear" || info.label === "Mainly clear") && !daytime) {
-    return `${info.label} skies`;
+  if (daytime) {
+    switch (info.label) {
+      case "Clear":
+        return "Sunny";
+      case "Mostly clear":
+        return "Mostly sunny";
+      case "Partly cloudy":
+        return "Partly cloudy";
+      case "Mostly cloudy":
+        return "Mostly cloudy";
+      case "Fog":
+        return "Foggy";
+      default:
+        return info.label;
+    }
   }
-  if (info.label === "Partly cloudy") {
-    return daytime ? info.label : "Partly cloudy skies";
+  switch (info.label) {
+    case "Clear":
+    case "Mostly clear":
+      return info.label;
+    case "Partly cloudy":
+      return "Partly cloudy skies";
+    case "Mostly cloudy":
+    case "Cloudy":
+    case "Overcast":
+      return `${info.label} skies`;
+    case "Fog":
+      return "Foggy";
+    default:
+      return info.label;
   }
-  if (info.label === "Overcast" || info.label === "Fog") return info.label === "Fog" ? "Foggy" : "Overcast";
-  if (info.label.includes(" ")) return info.label;
-  return daytime ? info.label : `${info.label} skies`;
+}
+
+function periodTemperatureDisplay(hours: Hour[], daytime: boolean, fahrenheit: boolean): number | null {
+  if (hours.length === 0) return null;
+  const values = hours.map((hour) => displayTemperature(hour.temperatureC, fahrenheit));
+  return daytime ? Math.max(...values) : Math.min(...values);
 }
 
 function windSpeedRange(speedsKmh: number[], fahrenheit: boolean): [number, number] | null {
@@ -228,7 +281,7 @@ function windSpeedRange(speedsKmh: number[], fahrenheit: boolean): [number, numb
 function voteWeight(hour: Hour, info: WeatherInfo): number {
   if (isPrecipIcon(info.icon)) {
     const pop = hour.precipProbability ?? 0;
-    const amount = hour.precipitationMm ?? 0;
+    const amount = Math.min(hour.precipitationMm ?? 0, 0.5);
     return 1 + pop / 100 + amount;
   }
   return 1 + hour.cloudCoverPercent / 100;

@@ -16,9 +16,10 @@ use cosmic::widget::svg;
 use coldfront_core::{
     Day, Forecast, Place, SnapshotTransform, chart_points, current_display_condition,
     day_header_label, day_list_label, daytime_display_condition, daytime_summary,
-    display_icon_for_condition, display_temperature, format_as_of, format_clock_time,
-    format_geocode_label, format_precip_amount_mm, format_wind_readout, hour_display_condition,
-    hour_label, next_hours, nighttime_summary, range_placement, wind_vane_rotation_degrees,
+    daytime_wind_direction_degrees, display_icon_for_condition, display_temperature, format_as_of,
+    format_clock_time, format_geocode_label, format_hour_wind_strip, format_precip_amount_mm,
+    format_wind_readout, hour_display_condition, hour_label, next_hours, nighttime_summary,
+    range_placement, wind_vane_rotation_degrees,
 };
 
 use crate::app::{AppModel, Message, PopupTab, RadarMode};
@@ -763,7 +764,7 @@ fn hourly_tab(app: &AppModel) -> Element<'_, Message> {
             .precip_probability
             .map(|value| format!("{value}%"))
             .unwrap_or_else(|| "—".into());
-        let wind = format_wind_readout(
+        let wind = format_hour_wind_strip(
             hour.wind_kmh,
             hour.wind_direction_deg,
             app.config.fahrenheit,
@@ -852,10 +853,26 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
     let mut col = widget::Column::new().spacing(spacing.space_xxxs);
     for (index, day) in forecast.daily.iter().enumerate() {
         let info = daytime_display_condition(forecast, &day.date);
+        let wind_dir = daytime_wind_direction_degrees(forecast, &day.date);
         let low = lows[index];
         let high = highs[index];
         let bar = range_placement(lows[index], highs[index], scale_min, scale_max);
         let is_selected = selected == Some(index);
+        let wind_cell: Element<'_, Message> = if let Some(wind_kmh) = day.wind_max_kmh {
+            let text = format_wind_readout(wind_kmh, wind_dir, app.config.fahrenheit);
+            if let Some(direction) = wind_dir {
+                widget::Row::new()
+                    .spacing(spacing.space_xxxs)
+                    .align_y(Alignment::Center)
+                    .push(wind_vane_icon(direction, 10.0))
+                    .push(widget::text::caption(text))
+                    .into()
+            } else {
+                widget::text::caption(text).into()
+            }
+        } else {
+            widget::text::caption("—").into()
+        };
         let row = widget::Row::new()
             .spacing(spacing.space_xs)
             .align_y(Alignment::Center)
@@ -866,6 +883,7 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
                 widget::text::caption(format!("{}%", day.precip_probability))
                     .width(Length::Fixed(40.0)),
             )
+            .push(widget::container(wind_cell).width(Length::Fixed(88.0)))
             .push(widget::text::caption(format!("{low}°")).width(Length::Fixed(34.0)))
             .push(range_bar(bar.left, bar.width))
             .push(widget::text::body(format!("{high}°")).width(Length::Fixed(34.0)));
@@ -1134,7 +1152,7 @@ fn hour_wind_row(wind_direction: Option<f64>, text: String) -> Element<'static, 
 fn wind_vane_icon(direction_from: f64, size: f32) -> Element<'static, Message> {
     let rotation = wind_vane_rotation_degrees(direction_from);
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" style="transform: rotate({rotation}deg); transform-origin: 50% 50%;"><path d="M8 2 L8 13 M8 13 L5.5 10 M8 13 L10.5 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g transform="rotate({rotation} 8 8)"><path d="M8 2 L8 13 M8 13 L5.5 10 M8 13 L10.5 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g></svg>"##
     );
     widget::svg(svg::Handle::from_memory(Cow::Owned(svg.into_bytes())))
         .width(Length::Fixed(size))

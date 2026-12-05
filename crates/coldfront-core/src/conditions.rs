@@ -44,10 +44,11 @@ pub fn compass_direction_16(degrees: f64) -> &'static str {
     COMPASS_16[index]
 }
 
-/// CSS/SVG rotation for a wind vane arrow pointing **downwind**. Default arrow points up (north).
+/// CSS/SVG rotation for a wind vane arrow pointing **downwind**.
+/// The shared arrow glyph points south (180°); rotate to the wind-from bearing.
 #[must_use]
 pub fn wind_vane_rotation_degrees(wind_from_degrees: f64) -> f64 {
-    normalize_degrees(wind_from_degrees + 180.0)
+    normalize_degrees(wind_from_degrees)
 }
 
 /// Circular mean wind direction in degrees (meteorological **from**), or `None` when no samples.
@@ -113,31 +114,29 @@ pub fn current_display_condition(forecast: &Forecast) -> WeatherInfo {
 /// Daytime condition (06:00–17:59 local) for a `YYYY-MM-DD` daily row.
 #[must_use]
 pub fn daytime_display_condition(forecast: &Forecast, date: &str) -> WeatherInfo {
-    period_display_condition(&daytime_hours(forecast, date))
+    period_display_condition(&daytime_hours(forecast, date), true)
+}
+
+/// Mean daytime (06:00–17:00) wind direction for a daily row.
+#[must_use]
+pub fn daytime_wind_direction_degrees(forecast: &Forecast, date: &str) -> Option<f64> {
+    let values: Vec<f64> = daytime_hours(forecast, date)
+        .iter()
+        .filter_map(|hour| hour.wind_direction_deg)
+        .collect();
+    mean_wind_direction_degrees(&values)
 }
 
 /// Weather.com-style daytime summary sentence.
 #[must_use]
 pub fn daytime_summary(forecast: &Forecast, date: &str, fahrenheit: bool) -> String {
-    period_summary(
-        &daytime_hours(forecast, date),
-        true,
-        fahrenheit,
-        date,
-        forecast,
-    )
+    period_summary(&daytime_hours(forecast, date), true, fahrenheit)
 }
 
 /// Weather.com-style nighttime summary sentence.
 #[must_use]
 pub fn nighttime_summary(forecast: &Forecast, date: &str, fahrenheit: bool) -> String {
-    period_summary(
-        &nighttime_hours(forecast, date),
-        false,
-        fahrenheit,
-        date,
-        forecast,
-    )
+    period_summary(&nighttime_hours(forecast, date), false, fahrenheit)
 }
 
 #[must_use]
@@ -156,10 +155,23 @@ pub fn hour_display_condition(hour: &Hour) -> WeatherInfo {
             icon: "fog",
         };
     }
-    cloud_cover_category(hour.cloud_cover_percent)
+    hour_display_condition_for_period(hour, hour.is_day)
 }
 
-fn period_display_condition(hours: &[&Hour]) -> WeatherInfo {
+fn hour_display_condition_for_period(hour: &Hour, daytime: bool) -> WeatherInfo {
+    if should_show_precip(hour) {
+        return describe(hour.weather_code);
+    }
+    if is_fog_hour(hour) {
+        return WeatherInfo {
+            label: "Fog",
+            icon: "fog",
+        };
+    }
+    cloud_cover_category(hour.cloud_cover_percent, daytime)
+}
+
+fn period_display_condition(hours: &[&Hour], daytime: bool) -> WeatherInfo {
     if hours.is_empty() {
         return WeatherInfo {
             label: "Unknown",
@@ -168,9 +180,9 @@ fn period_display_condition(hours: &[&Hour]) -> WeatherInfo {
     }
     let mut votes: Vec<ConditionVote> = Vec::new();
     for hour in hours {
-        let info = hour_display_condition(hour);
+        let info = hour_display_condition_for_period(hour, daytime);
         let weight = vote_weight(hour, &info);
-        if let Some(existing) = votes.iter_mut().find(|vote| vote.info.icon == info.icon) {
+        if let Some(existing) = votes.iter_mut().find(|vote| vote.info.label == info.label) {
             existing.weight += weight;
         } else {
             votes.push(ConditionVote { info, weight });
@@ -190,31 +202,23 @@ fn period_display_condition(hours: &[&Hour]) -> WeatherInfo {
         })
 }
 
-fn period_summary(
-    hours: &[&Hour],
-    daytime: bool,
-    fahrenheit: bool,
-    date: &str,
-    forecast: &Forecast,
-) -> String {
+fn period_summary(hours: &[&Hour], daytime: bool, fahrenheit: bool) -> String {
     if hours.is_empty() {
         return String::new();
     }
-    let info = period_display_condition(hours);
+    let info = period_display_condition(hours, daytime);
     let sky = summary_sky_phrase(&info, daytime);
     let mut parts = vec![sky];
 
-    if daytime {
-        if let Some(day) = forecast.daily.iter().find(|day| day.date == date) {
-            let high = crate::units::display_temperature(day.temp_max_c, fahrenheit);
-            parts.push(format!("High {high}{}", if fahrenheit { "F" } else { "C" }));
+    if let Some(temp) = period_temperature_display(hours, daytime, fahrenheit) {
+        if daytime {
+            parts.push(format!("High {temp}{}", if fahrenheit { "F" } else { "C" }));
+        } else {
+            parts.push(format!(
+                "Low around {temp}{}",
+                if fahrenheit { "F" } else { "C" }
+            ));
         }
-    } else if let Some(day) = forecast.daily.iter().find(|day| day.date == date) {
-        let low = crate::units::display_temperature(day.temp_min_c, fahrenheit);
-        parts.push(format!(
-            "Low around {low}{}",
-            if fahrenheit { "F" } else { "C" }
-        ));
     }
 
     let wind_dirs: Vec<f64> = hours
@@ -249,20 +253,37 @@ fn period_summary(
 }
 
 fn summary_sky_phrase(info: &WeatherInfo, daytime: bool) -> String {
+    if daytime {
+        return match info.label {
+            "Clear" => "Sunny".to_string(),
+            "Mostly clear" => "Mostly sunny".to_string(),
+            "Partly cloudy" => "Partly cloudy".to_string(),
+            "Mostly cloudy" => "Mostly cloudy".to_string(),
+            "Fog" => "Foggy".to_string(),
+            label => label.to_string(),
+        };
+    }
     match info.label {
-        "Clear" | "Mainly clear" if !daytime => format!("{} skies", info.label),
-        "Partly cloudy" => {
-            if daytime {
-                "Partly cloudy".to_string()
-            } else {
-                "Partly cloudy skies".to_string()
-            }
-        }
-        "Overcast" => "Overcast".to_string(),
+        "Clear" | "Mostly clear" => info.label.to_string(),
+        "Partly cloudy" => "Partly cloudy skies".to_string(),
+        "Mostly cloudy" | "Cloudy" | "Overcast" => format!("{} skies", info.label),
         "Fog" => "Foggy".to_string(),
-        label if label.contains(' ') => label.to_string(),
-        label if daytime => label.to_string(),
-        label => format!("{label} skies"),
+        label => label.to_string(),
+    }
+}
+
+fn period_temperature_display(hours: &[&Hour], daytime: bool, fahrenheit: bool) -> Option<i32> {
+    if hours.is_empty() {
+        return None;
+    }
+    let values: Vec<i32> = hours
+        .iter()
+        .map(|hour| crate::units::display_temperature(hour.temperature_c, fahrenheit))
+        .collect();
+    if daytime {
+        values.into_iter().max()
+    } else {
+        values.into_iter().min()
     }
 }
 
@@ -287,7 +308,7 @@ fn wind_speed_range(speeds_kmh: &[f64], fahrenheit: bool) -> Option<(i32, i32)> 
 fn vote_weight(hour: &Hour, info: &WeatherInfo) -> f64 {
     if is_precip_icon(info.icon) {
         let pop = f64::from(hour.precip_probability.unwrap_or(0));
-        let amount = hour.precipitation_mm.unwrap_or(0.0);
+        let amount = hour.precipitation_mm.unwrap_or(0.0).min(0.5);
         return 1.0 + pop / 100.0 + amount;
     }
     1.0 + hour.cloud_cover_percent / 100.0
@@ -354,38 +375,55 @@ fn is_precip_code(code: i32) -> bool {
 }
 
 #[must_use]
-pub fn cloud_cover_category(cloud_cover_percent: f64) -> WeatherInfo {
+pub fn cloud_cover_category(cloud_cover_percent: f64, is_day: bool) -> WeatherInfo {
     let cover = cloud_cover_percent.clamp(0.0, 100.0);
     if cover <= 10.0 {
-        WeatherInfo {
-            label: "Sunny",
-            icon: "clear",
-        }
-    } else if cover <= 25.0 {
-        WeatherInfo {
-            label: "Mostly sunny",
-            icon: "mainly-clear",
-        }
-    } else if cover <= 50.0 {
-        WeatherInfo {
+        return if is_day {
+            WeatherInfo {
+                label: "Sunny",
+                icon: "clear",
+            }
+        } else {
+            WeatherInfo {
+                label: "Clear",
+                icon: "clear",
+            }
+        };
+    }
+    if cover <= 25.0 {
+        return if is_day {
+            WeatherInfo {
+                label: "Mostly sunny",
+                icon: "mainly-clear",
+            }
+        } else {
+            WeatherInfo {
+                label: "Mostly clear",
+                icon: "mainly-clear",
+            }
+        };
+    }
+    if cover <= 50.0 {
+        return WeatherInfo {
             label: "Partly cloudy",
             icon: "partly-cloudy",
-        }
-    } else if cover <= 70.0 {
-        WeatherInfo {
+        };
+    }
+    if cover <= 70.0 {
+        return WeatherInfo {
             label: "Mostly cloudy",
             icon: "partly-cloudy",
-        }
-    } else if cover <= 88.0 {
-        WeatherInfo {
+        };
+    }
+    if cover <= 88.0 {
+        return WeatherInfo {
             label: "Cloudy",
             icon: "overcast",
-        }
-    } else {
-        WeatherInfo {
-            label: "Overcast",
-            icon: "overcast",
-        }
+        };
+    }
+    WeatherInfo {
+        label: "Overcast",
+        icon: "overcast",
     }
 }
 
@@ -520,6 +558,24 @@ fn clock_hour(time: &str) -> Option<u32> {
     time.get(11..13)?.parse().ok()
 }
 
+/// Compact wind caption for narrow hourly columns (`11 E`).
+#[must_use]
+pub fn format_hour_wind_strip(
+    wind_kmh: f64,
+    wind_from_degrees: Option<f64>,
+    fahrenheit: bool,
+) -> String {
+    let speed = if fahrenheit {
+        display_wind_mph(wind_kmh)
+    } else {
+        round_half_away_from_zero(wind_kmh)
+    };
+    let Some(direction) = wind_from_degrees else {
+        return speed.to_string();
+    };
+    format!("{speed} {}", compass_direction_16(direction))
+}
+
 /// Human-readable wind speed and compass direction with optional vane rotation.
 #[must_use]
 pub fn format_wind_readout(
@@ -595,7 +651,7 @@ mod tests {
     fn compass_and_vane_match_weather_com_convention() {
         assert_eq!(compass_direction_16(90.0), "E");
         assert_eq!(compass_direction_16(337.0), "NNW");
-        assert!((wind_vane_rotation_degrees(90.0) - 270.0).abs() < 0.001);
+        assert!((wind_vane_rotation_degrees(90.0) - 90.0).abs() < 0.001);
     }
 
     #[test]
@@ -613,6 +669,38 @@ mod tests {
         hour.visibility_m = Some(800.0);
         assert_eq!(hour_display_condition(&hour).label, "Fog");
         hour.visibility_m = Some(10_000.0);
-        assert_eq!(hour_display_condition(&hour).label, "Overcast");
+        assert_eq!(
+            hour_display_condition_for_period(&hour, false).label,
+            "Overcast"
+        );
+    }
+
+    #[test]
+    fn night_clear_uses_clear_not_sunny() {
+        let hour = hour_at("2026-12-05T22:00", 0, 5.0, 0, 0.0, 5.0, 0.0);
+        assert_eq!(
+            hour_display_condition_for_period(&hour, false).label,
+            "Clear"
+        );
+    }
+
+    #[test]
+    fn vote_keys_by_label_not_icon() {
+        let cloudy = hour_at("2026-06-01T12:00", 3, 82.0, 0, 0.0, 5.0, 0.0);
+        let overcast = hour_at("2026-06-01T13:00", 3, 92.0, 0, 0.0, 5.0, 0.0);
+        let winner = period_display_condition(&[&cloudy, &overcast], true);
+        assert_eq!(winner.label, "Overcast");
+    }
+
+    #[test]
+    fn night_summary_low_uses_overnight_hours() {
+        let mut hours = [
+            hour_at("2026-06-01T20:00", 1, 25.0, 0, 0.0, 5.0, 270.0),
+            hour_at("2026-06-02T02:00", 1, 1.0, 0, 0.0, 5.0, 270.0),
+        ];
+        hours[0].temperature_c = 12.0;
+        hours[1].temperature_c = 1.0;
+        let summary = period_summary(&hours.iter().collect::<Vec<_>>(), false, true);
+        assert!(summary.contains("Low around 34F"));
     }
 }

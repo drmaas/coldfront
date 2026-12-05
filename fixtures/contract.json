@@ -316,10 +316,16 @@
   "conditions": {
     "compass_e_deg": 90,
     "compass_e": "E",
-    "vane_from_e": 270,
+    "vane_from_e": 90,
     "header_today": "Today, November 17",
     "list_tue": "Tue 17",
-    "low_pop_snow_label": "Partly cloudy"
+    "low_pop_snow_label": "Partly cloudy",
+    "clear_night_label": "Clear",
+    "vote_overcast_label": "Overcast",
+    "daily0_derived_label": "Overcast",
+    "night_summary_low_f": "26F",
+    "night_summary_low_fragment": "Low around",
+    "day0_summary_high_f": "55F"
   },
   "zips": {
     "valid": [

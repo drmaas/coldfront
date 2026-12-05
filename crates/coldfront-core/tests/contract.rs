@@ -6,18 +6,19 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use coldfront_core::forecast::Hour;
+use coldfront_core::forecast::{Current, Forecast, Hour};
 use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, RadarLookback, RadarSpeed, RouteTarget, applet_radar_frames_at,
     applet_radar_frames_for, applet_radar_interval_ms, band_height, chart_points,
     cloud_cover_category, compass_direction_16, current_display_condition, day_header_label,
-    day_label, day_list_label, describe, display_icon, display_temperature, display_wind_mph,
-    fit_ortho_half_extents, forecast_url, format_as_of, format_clock_time, format_radar_clock,
-    hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile,
-    location_path, next_hours, parse_alerts, parse_geocode_search, parse_open_meteo,
-    parse_route_path, parse_zippopotam, place_from_geocode_hit, range_placement,
-    round_half_away_from_zero, tile_fallbacks, tile_window, web_radar_frames_at,
-    web_radar_frames_for, web_radar_interval_ms, wind_vane_rotation_degrees,
+    day_label, day_list_label, daytime_display_condition, daytime_summary, describe, display_icon,
+    display_temperature, display_wind_mph, fit_ortho_half_extents, forecast_url, format_as_of,
+    format_clock_time, format_radar_clock, hour_display_condition, hour_label, iem_tile_url,
+    is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours, nighttime_summary,
+    parse_alerts, parse_geocode_search, parse_open_meteo, parse_route_path, parse_zippopotam,
+    place_from_geocode_hit, range_placement, round_half_away_from_zero, tile_fallbacks,
+    tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
+    wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -357,7 +358,71 @@ fn conditions_helpers_match_the_contract() {
         hour_display_condition(&hour).label,
         conditions["low_pop_snow_label"].as_str().unwrap()
     );
-    assert_eq!(cloud_cover_category(40.0).label, "Partly cloudy");
+    assert_eq!(cloud_cover_category(40.0, true).label, "Partly cloudy");
+    assert_eq!(
+        cloud_cover_category(5.0, false).label,
+        conditions["clear_night_label"].as_str().unwrap()
+    );
+
+    let forecast = parse_open_meteo(&fixture("open-meteo-55115.json")).unwrap();
+    let date = forecast.daily[0].date.clone();
+    assert_eq!(
+        daytime_display_condition(&forecast, &date).label,
+        conditions["daily0_derived_label"].as_str().unwrap()
+    );
+    let night_summary = nighttime_summary(&forecast, &date, true);
+    assert!(
+        night_summary.contains(conditions["night_summary_low_f"].as_str().unwrap()),
+        "{night_summary}"
+    );
+    assert!(
+        night_summary.contains(conditions["night_summary_low_fragment"].as_str().unwrap()),
+        "{night_summary}"
+    );
+
+    let cloudy = Hour {
+        time: "2026-06-01T12:00".into(),
+        temperature_c: 10.0,
+        weather_code: 3,
+        precip_probability: Some(0),
+        is_day: true,
+        cloud_cover_percent: 82.0,
+        wind_kmh: 5.0,
+        wind_direction_deg: Some(0.0),
+        precipitation_mm: Some(0.0),
+        visibility_m: Some(10_000.0),
+    };
+    let overcast = Hour {
+        cloud_cover_percent: 92.0,
+        time: "2026-06-01T13:00".into(),
+        ..cloudy.clone()
+    };
+    let vote_forecast = Forecast {
+        latitude: 0.0,
+        longitude: 0.0,
+        timezone: "UTC".into(),
+        current: Current {
+            time: "2026-06-01T12:00".into(),
+            temperature_c: 10.0,
+            apparent_c: 10.0,
+            humidity: 50,
+            wind_kmh: 5.0,
+            wind_direction_deg: None,
+            weather_code: 3,
+            is_day: true,
+        },
+        hourly: vec![cloudy, overcast],
+        daily: vec![],
+    };
+    assert_eq!(
+        daytime_display_condition(&vote_forecast, "2026-06-01").label,
+        conditions["vote_overcast_label"].as_str().unwrap()
+    );
+    let day_summary = daytime_summary(&forecast, &date, true);
+    assert!(
+        day_summary.contains(conditions["day0_summary_high_f"].as_str().unwrap()),
+        "{day_summary}"
+    );
 }
 
 #[test]

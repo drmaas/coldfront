@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { currentDisplayCondition } from "./conditions";
 import {
   appletRadarFrames,
   appletRadarFramesFor,
@@ -223,7 +224,7 @@ describe("shared fixtures", () => {
     expect(forecast.current.weatherCode).toBe(contract.current.weather_code);
     expect(forecast.hourly).toHaveLength(contract.hourly_count);
     expect(forecast.daily).toHaveLength(contract.daily_count);
-    expect(describeCode(forecast.current.weatherCode)).toEqual({
+    expect(currentDisplayCondition(forecast)).toEqual({
       label: contract.current.label,
       icon: contract.current.icon,
     });

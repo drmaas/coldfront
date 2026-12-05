@@ -14,9 +14,12 @@ use cosmic::widget;
 use cosmic::widget::svg;
 
 use coldfront_core::{
-    Day, Place, SnapshotTransform, chart_points, day_label, describe, display_icon,
-    display_temperature, display_wind_mph, format_as_of, format_clock_time, format_geocode_label,
-    format_precip_amount_mm, hour_label, next_hours, range_placement,
+    Day, Forecast, Place, SnapshotTransform, chart_points, current_display_condition,
+    day_header_label, day_list_label, daytime_display_condition, daytime_summary,
+    daytime_wind_direction_degrees, display_icon_for_condition, display_temperature, format_as_of,
+    format_clock_time, format_geocode_label, format_hour_wind_strip, format_precip_amount_mm,
+    format_wind_readout, hour_display_condition, hour_label, next_hours, nighttime_summary,
+    range_placement, wind_vane_rotation_degrees,
 };
 
 use crate::app::{AppModel, Message, PopupTab, RadarMode};
@@ -30,8 +33,14 @@ const CHART_PAD: f32 = 6.0;
 const MARKER_HEIGHT: f32 = 3.0;
 const RANGE_BAR_HEIGHT: f32 = 10.0;
 const RANGE_BAR_THICKNESS: f32 = 6.0;
-/// Room for condition labels like "Partly cloudy" and "Freezing drizzle".
-const FORECAST_CONDITION_WIDTH: f32 = 72.0;
+/// Max width for the 10-day condition caption (ellipsis when longer).
+const FORECAST_CONDITION_WIDTH: f32 = 48.0;
+const FORECAST_ROW_DAY_COL: f32 = 58.0;
+const FORECAST_ROW_ICON_COL: f32 = 26.0;
+const FORECAST_ROW_POP_COL: f32 = 40.0;
+const FORECAST_ROW_WIND_COL: f32 = 56.0;
+const FORECAST_ROW_TEMP_COL: f32 = 34.0;
+const HOUR_WIND_ROW_HEIGHT: f32 = 14.0;
 /// The horizontal scrollbar paints over the strip's last row, so keep an empty
 /// band under the hour labels for it to sit on.
 const HOUR_SCROLLBAR_BAND: f32 = 12.0;
@@ -387,7 +396,7 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
     }
 
     let forecast = app.forecast.as_ref().unwrap();
-    let info = describe(forecast.current.weather_code);
+    let info = current_display_condition(forecast);
     let temp = display_temperature(forecast.current.temperature_c, app.config.fahrenheit);
     let high_low = forecast.daily.first().map(|day| {
         let high = display_temperature(day.temp_max_c, app.config.fahrenheit);
@@ -400,7 +409,7 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
             .spacing(spacing.space_s)
             .align_y(Alignment::Center)
             .push(weather_icon(
-                display_icon(info.icon, forecast.current.is_day),
+                display_icon_for_condition(info, forecast.current.is_day),
                 56.0,
             ))
             .push(widget::text::title1(format!(
@@ -422,14 +431,14 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
     col = col.push(widget::divider::horizontal::default());
 
     let feels = display_temperature(forecast.current.apparent_c, app.config.fahrenheit);
-    let wind = if app.config.fahrenheit {
-        format!("{} mph", display_wind_mph(forecast.current.wind_kmh))
-    } else {
-        format!(
-            "{} km/h",
-            display_temperature(forecast.current.wind_kmh, false)
-        )
-    };
+    let wind_direction = forecast.current.wind_direction_deg.or_else(|| {
+        forecast
+            .hourly
+            .iter()
+            .filter(|hour| hour.time.as_str() <= forecast.current.time.as_str())
+            .rfind(|hour| hour.wind_direction_deg.is_some())
+            .and_then(|hour| hour.wind_direction_deg)
+    });
     let precip = forecast
         .daily
         .first()
@@ -442,7 +451,16 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
         fl!("humidity"),
         format!("{}%", forecast.current.humidity),
     ));
-    col = col.push(stat_row(fl!("wind"), wind, fl!("precip"), precip));
+    col = col.push(
+        widget::Row::new()
+            .push(wind_stat_cell(
+                fl!("wind"),
+                forecast.current.wind_kmh,
+                wind_direction,
+                app.config.fahrenheit,
+            ))
+            .push(stat_cell(fl!("precip"), precip)),
+    );
 
     if !app.config.zip.is_empty() {
         col = col.push(widget::text::caption(fl!(
@@ -747,12 +765,17 @@ fn hourly_tab(app: &AppModel) -> Element<'_, Message> {
 
     let mut strip = widget::Row::new().width(Length::Fixed(strip_width));
     for (index, hour) in hours.iter().enumerate() {
-        let info = describe(hour.weather_code);
+        let info = hour_display_condition(hour);
         let temp = temps[index] as i32;
         let pop = hour
             .precip_probability
             .map(|value| format!("{value}%"))
             .unwrap_or_else(|| "—".into());
+        let wind = format_hour_wind_strip(
+            hour.wind_kmh,
+            hour.wind_direction_deg,
+            app.config.fahrenheit,
+        );
         // Theme widgets instead of a canvas layer: a cached radar frame used to
         // show through here and the strip ignored the palette.
         let marker_y = points
@@ -782,9 +805,13 @@ fn hourly_tab(app: &AppModel) -> Element<'_, Message> {
                 .spacing(spacing.space_xxxs)
                 .align_x(Alignment::Center)
                 .width(Length::Fixed(HOUR_COLUMN))
-                .push(weather_icon(display_icon(info.icon, hour.is_day), 26.0))
+                .push(weather_icon(
+                    display_icon_for_condition(info, hour.is_day),
+                    26.0,
+                ))
                 .push(widget::text::heading(format!("{temp}°")))
                 .push(widget::text::caption(pop))
+                .push(hour_wind_row(hour.wind_direction_deg, wind))
                 .push(chart_cell)
                 .push(widget::text::caption(hour_label(&hour.time, index == 0))),
         );
@@ -832,24 +859,54 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
     let selected = app.selected_forecast_day;
     let mut col = widget::Column::new().spacing(spacing.space_xxxs);
     for (index, day) in forecast.daily.iter().enumerate() {
-        let info = describe(day.weather_code);
+        let info = daytime_display_condition(forecast, &day.date);
+        let wind_dir = daytime_wind_direction_degrees(forecast, &day.date);
         let low = lows[index];
         let high = highs[index];
         let bar = range_placement(lows[index], highs[index], scale_min, scale_max);
         let is_selected = selected == Some(index);
+        let wind_cell: Element<'_, Message> = if let Some(wind_kmh) = day.wind_max_kmh {
+            let text = format_hour_wind_strip(wind_kmh, wind_dir, app.config.fahrenheit);
+            let mut wind_row = widget::Row::new()
+                .spacing(spacing.space_xxxs)
+                .align_y(Alignment::Center);
+            if let Some(direction) = wind_dir {
+                wind_row = wind_row.push(wind_vane_icon(direction, 10.0));
+            }
+            wind_row = wind_row.push(widget::text::caption(text));
+            wind_row.into()
+        } else {
+            widget::text::caption("—").into()
+        };
         let row = widget::Row::new()
-            .spacing(spacing.space_xs)
+            .spacing(spacing.space_xxxs)
             .align_y(Alignment::Center)
-            .push(widget::text::body(day_label(&day.date, &today)).width(Length::Fixed(52.0)))
-            .push(weather_icon(info.icon, 26.0))
-            .push(widget::text::caption(info.label).width(Length::Fixed(FORECAST_CONDITION_WIDTH)))
+            .push(
+                widget::text::body(day_list_label(&day.date, &today))
+                    .width(Length::Fixed(FORECAST_ROW_DAY_COL)),
+            )
+            .push(weather_icon(
+                display_icon_for_condition(info, true),
+                FORECAST_ROW_ICON_COL,
+            ))
+            .push(
+                widget::container(widget::text::caption(info.label))
+                    .width(Length::Fixed(FORECAST_CONDITION_WIDTH))
+                    .clip(true),
+            )
             .push(
                 widget::text::caption(format!("{}%", day.precip_probability))
-                    .width(Length::Fixed(40.0)),
+                    .width(Length::Fixed(FORECAST_ROW_POP_COL)),
             )
-            .push(widget::text::caption(format!("{low}°")).width(Length::Fixed(34.0)))
+            .push(widget::container(wind_cell).width(Length::Fixed(FORECAST_ROW_WIND_COL)))
+            .push(
+                widget::text::caption(format!("{low}°"))
+                    .width(Length::Fixed(FORECAST_ROW_TEMP_COL)),
+            )
             .push(range_bar(bar.left, bar.width))
-            .push(widget::text::body(format!("{high}°")).width(Length::Fixed(34.0)));
+            .push(
+                widget::text::body(format!("{high}°")).width(Length::Fixed(FORECAST_ROW_TEMP_COL)),
+            );
         // A button, not a mouse_area: theme hover plus keyboard activation.
         col = col.push(
             widget::button::custom(row)
@@ -861,8 +918,9 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
         if is_selected {
             col = col.push(
                 widget::container(day_details_panel(
+                    forecast,
                     day,
-                    &day_label(&day.date, &today),
+                    &day_header_label(&day.date, &today),
                     app.config.fahrenheit,
                 ))
                 .padding([spacing.space_xs, spacing.space_s])
@@ -925,13 +983,26 @@ fn forecast_row_style(
     style
 }
 
-fn day_details_panel(day: &Day, title: &str, fahrenheit: bool) -> Element<'static, Message> {
+fn day_details_panel(
+    forecast: &Forecast,
+    day: &Day,
+    title: &str,
+    fahrenheit: bool,
+) -> Element<'static, Message> {
     let spacing = cosmic::theme::spacing();
-    let info = describe(day.weather_code);
+    let info = daytime_display_condition(forecast, &day.date);
     let mut col = widget::Column::new()
         .spacing(spacing.space_xxs)
         .push(widget::text::heading(title.to_string()));
     col = col.push(detail_pair(fl!("conditions"), info.label.to_string()));
+    col = col.push(detail_pair(
+        fl!("day-summary"),
+        daytime_summary(forecast, &day.date, fahrenheit),
+    ));
+    col = col.push(detail_pair(
+        fl!("night-summary"),
+        nighttime_summary(forecast, &day.date, fahrenheit),
+    ));
     col = col.push(detail_pair(
         fl!("precip-chance"),
         format!("{}%", day.precip_probability),
@@ -946,12 +1017,13 @@ fn day_details_panel(day: &Day, title: &str, fahrenheit: bool) -> Element<'stati
         ));
     }
     if let Some(wind) = day.wind_max_kmh {
-        let wind_text = if fahrenheit {
-            format!("{} mph", display_wind_mph(wind))
-        } else {
-            format!("{} km/h", display_temperature(wind, false))
-        };
-        col = col.push(detail_pair(fl!("max-wind"), wind_text));
+        let direction = daytime_wind_direction_degrees(forecast, &day.date);
+        col = col.push(detail_wind_pair(
+            fl!("max-wind"),
+            wind,
+            direction,
+            fahrenheit,
+        ));
     }
     if let Some(sunrise) = day.sunrise.as_deref().and_then(format_clock_time) {
         col = col.push(detail_pair(fl!("sunrise"), sunrise));
@@ -1059,6 +1131,86 @@ fn stat_row(
     widget::Row::new()
         .push(stat_cell(left_label, left_value))
         .push(stat_cell(right_label, right_value))
+        .into()
+}
+
+fn wind_stat_cell(
+    label: String,
+    wind_kmh: f64,
+    wind_direction: Option<f64>,
+    fahrenheit: bool,
+) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let text = format_wind_readout(wind_kmh, wind_direction, fahrenheit);
+    let value: Element<'static, Message> = if let Some(direction) = wind_direction {
+        widget::Row::new()
+            .spacing(spacing.space_xxxs)
+            .align_y(Alignment::Center)
+            .push(wind_vane_icon(direction, 12.0))
+            .push(widget::text::body(text))
+            .into()
+    } else {
+        widget::text::body(text).into()
+    };
+    widget::Column::new()
+        .spacing(spacing.space_xxxs)
+        .width(Length::FillPortion(1))
+        .push(widget::text::caption(label))
+        .push(value)
+        .into()
+}
+
+fn hour_wind_row(wind_direction: Option<f64>, text: String) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut row = widget::Row::new()
+        .spacing(spacing.space_xxxs)
+        .align_y(Alignment::Center);
+    if let Some(direction) = wind_direction {
+        row = row.push(wind_vane_icon(direction, 10.0));
+    }
+    row = row.push(widget::text::caption(text));
+    widget::container(row)
+        .height(Length::Fixed(HOUR_WIND_ROW_HEIGHT))
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+}
+
+fn wind_vane_icon(direction_from: f64, size: f32) -> Element<'static, Message> {
+    let rotation = wind_vane_rotation_degrees(direction_from);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g transform="rotate({rotation} 8 8)"><path d="M8 2 L8 13 M8 13 L5.5 10 M8 13 L10.5 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g></svg>"##
+    );
+    widget::svg(svg::Handle::from_memory(Cow::Owned(svg.into_bytes())))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .symbolic(true)
+        .into()
+}
+
+fn detail_wind_pair(
+    label: String,
+    wind_kmh: f64,
+    wind_direction: Option<f64>,
+    fahrenheit: bool,
+) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let text = format_wind_readout(wind_kmh, wind_direction, fahrenheit);
+    let value: Element<'static, Message> = if let Some(direction) = wind_direction {
+        widget::Row::new()
+            .spacing(spacing.space_xxxs)
+            .align_y(Alignment::Center)
+            .push(wind_vane_icon(direction, 12.0))
+            .push(widget::text::body(text))
+            .into()
+    } else {
+        widget::text::body(text).into()
+    };
+    widget::Row::new()
+        .spacing(spacing.space_s)
+        .align_y(Alignment::Center)
+        .push(widget::text::caption(label).width(Length::Fixed(110.0)))
+        .push(widget::container(value).width(Length::Fill))
         .into()
 }
 
@@ -1398,6 +1550,30 @@ fn range_span(percent: f64) -> Length {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app;
+
+    const FORECAST_ROW_COLUMN_GAPS: f32 = 7.0;
+    const FORECAST_TAB_SCROLLBAR_RESERVE: f32 = 16.0;
+
+    fn forecast_row_fixed_columns_width() -> f32 {
+        FORECAST_ROW_DAY_COL
+            + FORECAST_ROW_ICON_COL
+            + FORECAST_CONDITION_WIDTH
+            + FORECAST_ROW_POP_COL
+            + FORECAST_ROW_WIND_COL
+            + FORECAST_ROW_TEMP_COL
+            + FORECAST_ROW_TEMP_COL
+    }
+
+    fn forecast_row_fixed_budget(space_xxxs: f32, button_pad_x: f32) -> f32 {
+        forecast_row_fixed_columns_width()
+            + FORECAST_ROW_COLUMN_GAPS * space_xxxs
+            + button_pad_x * 2.0
+    }
+
+    fn forecast_tab_scroll_content_width(popup_width: f32, popup_pad_x: f32) -> f32 {
+        popup_width - popup_pad_x * 2.0 - FORECAST_TAB_SCROLLBAR_RESERVE
+    }
 
     fn place(city: &str, state: &str, state_abbreviation: &str) -> Place {
         Place {
@@ -1428,6 +1604,18 @@ mod tests {
         assert_eq!(
             place_title(&place("Eureka", "California", "")),
             "Eureka, California"
+        );
+    }
+
+    #[test]
+    fn forecast_row_fixed_budget_fits_forecast_tab() {
+        let spacing = cosmic::theme::spacing();
+        let content = forecast_tab_scroll_content_width(app::POPUP_WIDTH, spacing.space_l as f32);
+        let budget = forecast_row_fixed_budget(spacing.space_xxxs as f32, spacing.space_xs as f32);
+        const MIN_RANGE_BAR: f32 = 12.0;
+        assert!(
+            budget + MIN_RANGE_BAR <= content,
+            "fixed row budget {budget}px leaves less than {MIN_RANGE_BAR}px for the range bar in {content}px content"
         );
     }
 }

@@ -1,5 +1,7 @@
 /** Domain logic shared in spirit with `coldfront-core`. Fixtures keep them aligned. */
 
+import { cloudCoverFromWeatherCode } from "./conditions";
+
 export interface Place {
   zip: string;
   city: string;
@@ -15,6 +17,7 @@ export interface Current {
   apparentC: number;
   humidity: number;
   windKmh: number;
+  windDirectionDeg: number | null;
   weatherCode: number;
   /** Open-Meteo day/night flag for the place timezone. */
   isDay: boolean;
@@ -26,6 +29,11 @@ export interface Hour {
   weatherCode: number;
   precipProbability: number | null;
   isDay: boolean;
+  cloudCoverPercent: number;
+  windKmh: number;
+  windDirectionDeg: number | null;
+  precipitationMm: number | null;
+  visibilityM: number | null;
 }
 
 export interface Day {
@@ -330,6 +338,11 @@ export function parseOpenMeteo(body: unknown): Forecast {
   const hourCodes = numberArray(hourly, "weather_code");
   const hourPops = optionalPrecipArray(hourly, "precipitation_probability", hourTimes.length);
   const hourIsDay = numberArray(hourly, "is_day");
+  const hourClouds = optionalNumberArray(hourly, "cloud_cover", hourTimes.length);
+  const hourWinds = optionalNumberArray(hourly, "wind_speed_10m", hourTimes.length);
+  const hourDirections = optionalNumberArray(hourly, "wind_direction_10m", hourTimes.length);
+  const hourPrecips = optionalNumberArray(hourly, "precipitation", hourTimes.length);
+  const hourVisibility = optionalNumberArray(hourly, "visibility", hourTimes.length);
   if (
     hourTimes.length !== hourTemps.length ||
     hourTimes.length !== hourCodes.length ||
@@ -366,16 +379,26 @@ export function parseOpenMeteo(body: unknown): Forecast {
       apparentC: requiredNumber(current, "apparent_temperature"),
       humidity: roundHalfAwayFromZero(requiredNumber(current, "relative_humidity_2m")),
       windKmh: requiredNumber(current, "wind_speed_10m"),
+      windDirectionDeg: optionalNumber(current, "wind_direction_10m"),
       weatherCode: roundHalfAwayFromZero(requiredNumber(current, "weather_code")),
       isDay: requiredNumber(current, "is_day") !== 0,
     },
-    hourly: hourTimes.map((time, index) => ({
-      time,
-      temperatureC: hourTemps[index],
-      weatherCode: roundHalfAwayFromZero(hourCodes[index]),
-      precipProbability: hourPops[index],
-      isDay: hourIsDay[index] !== 0,
-    })),
+    hourly: hourTimes.map((time, index) => {
+      const weatherCode = roundHalfAwayFromZero(hourCodes[index]);
+      return {
+        time,
+        temperatureC: hourTemps[index],
+        weatherCode,
+        precipProbability: hourPops[index],
+        isDay: hourIsDay[index] !== 0,
+        cloudCoverPercent:
+          hourClouds[index] ?? cloudCoverFromWeatherCode(weatherCode),
+        windKmh: hourWinds[index] ?? 0,
+        windDirectionDeg: hourDirections[index],
+        precipitationMm: hourPrecips[index],
+        visibilityM: hourVisibility[index],
+      };
+    }),
     daily: dayTimes.map((date, index) => ({
       date,
       weatherCode: roundHalfAwayFromZero(dayCodes[index]),
@@ -856,3 +879,11 @@ function text(value: Record<string, unknown>, key: string): string {
   const item = value[key];
   return typeof item === "string" ? item : "";
 }
+
+function optionalNumber(value: Record<string, unknown>, key: string): number | null {
+  const item = value[key];
+  if (typeof item !== "number" || !Number.isFinite(item)) return null;
+  return item;
+}
+
+export * from "./conditions";

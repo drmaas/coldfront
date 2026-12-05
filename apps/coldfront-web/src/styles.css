@@ -294,9 +294,12 @@ a { color: inherit; text-decoration: none; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   font-size: 13px;
   color: var(--muted-strong);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .pop, .day-temp { color: var(--muted); font-variant-numeric: tabular-nums; }
 .pop { display: inline-flex; align-items: center; gap: 3px; font-size: 13px; }
@@ -478,9 +481,10 @@ a { color: inherit; text-decoration: none; }
   }
   .temp { font-size: 72px; }
   .day-row {
-    grid-template-columns: 58px 28px minmax(0, 1fr) 44px minmax(64px, auto) 32px minmax(48px, 1fr) 32px;
+    grid-template-columns: 58px 28px 40px minmax(0, 1fr) 28px minmax(36px, 1fr) 28px;
     gap: 6px;
     padding: 10px 8px;
   }
   .day-desc { display: none; }
+  .day-wind .wind-vane { flex-shrink: 0; }
 }

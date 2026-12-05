@@ -322,6 +322,7 @@
     "low_pop_snow_label": "Partly cloudy",
     "clear_night_label": "Clear",
     "vote_overcast_label": "Overcast",
+    "vote_tie_winner_label": "Partly cloudy",
     "daily0_derived_label": "Overcast",
     "night_summary_low_f": "26F",
     "night_summary_low_fragment": "Low around",

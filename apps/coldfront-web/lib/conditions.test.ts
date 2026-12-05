@@ -31,6 +31,7 @@ describe("conditions helpers", () => {
       low_pop_snow_label: string;
       clear_night_label: string;
       vote_overcast_label: string;
+      vote_tie_winner_label: string;
       daily0_derived_label: string;
       night_summary_low_f: string;
       night_summary_low_fragment: string;
@@ -78,5 +79,22 @@ describe("conditions helpers", () => {
       daily: [],
     };
     expect(daytimeDisplayCondition(voteForecast, "2026-06-01").label).toBe(spec.vote_overcast_label);
+
+    const rain = {
+      ...hour,
+      time: "2026-06-01T11:00",
+      weatherCode: 61,
+      precipProbability: 35,
+      cloudCoverPercent: 80,
+    };
+    const partly = {
+      ...hour,
+      time: "2026-06-01T12:00",
+      weatherCode: 3,
+      precipProbability: 0,
+      cloudCoverPercent: 35,
+    };
+    const tieForecast = { ...forecast, hourly: [rain, partly], daily: [] };
+    expect(daytimeDisplayCondition(tieForecast, "2026-06-01").label).toBe(spec.vote_tie_winner_label);
   });
 });

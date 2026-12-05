@@ -418,6 +418,33 @@ fn conditions_helpers_match_the_contract() {
         daytime_display_condition(&vote_forecast, "2026-06-01").label,
         conditions["vote_overcast_label"].as_str().unwrap()
     );
+    let rain = Hour {
+        time: "2026-06-01T11:00".into(),
+        temperature_c: 10.0,
+        weather_code: 61,
+        precip_probability: Some(35),
+        is_day: true,
+        cloud_cover_percent: 80.0,
+        wind_kmh: 5.0,
+        wind_direction_deg: Some(0.0),
+        precipitation_mm: Some(0.0),
+        visibility_m: Some(10_000.0),
+    };
+    let partly = Hour {
+        cloud_cover_percent: 35.0,
+        weather_code: 3,
+        time: "2026-06-01T12:00".into(),
+        precip_probability: Some(0),
+        ..rain.clone()
+    };
+    let tie_forecast = Forecast {
+        hourly: vec![rain, partly],
+        ..vote_forecast.clone()
+    };
+    assert_eq!(
+        daytime_display_condition(&tie_forecast, "2026-06-01").label,
+        conditions["vote_tie_winner_label"].as_str().unwrap()
+    );
     let day_summary = daytime_summary(&forecast, &date, true);
     assert!(
         day_summary.contains(conditions["day0_summary_high_f"].as_str().unwrap()),

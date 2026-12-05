@@ -325,7 +325,7 @@ function ForecastBody({
                   <span className="day-wind">
                     {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
                     {day.windMaxKmh !== null
-                      ? formatWindReadout(dayWindKmh, dayWindDir, fahrenheit)
+                      ? formatHourWindStrip(dayWindKmh, dayWindDir, fahrenheit)
                       : "–"}
                   </span>
                   <span className="day-temp">{low}°</span>
@@ -389,12 +389,7 @@ function DayDetails({
   if (day.precipSumMm !== null && day.precipSumMm > 0) {
     rows.push({ label: "Precip amount", value: formatPrecipAmountMm(day.precipSumMm, fahrenheit) });
   }
-  if (day.windMaxKmh !== null) {
-    rows.push({
-      label: "Max wind",
-      value: formatWindReadout(day.windMaxKmh, null, fahrenheit),
-    });
-  }
+  const detailWindDir = daytimeWindDirectionDegrees(forecast, day.date);
   if (day.sunrise) {
     const formatted = formatClockTime(day.sunrise);
     if (formatted) rows.push({ label: "Sunrise", value: formatted });
@@ -416,6 +411,15 @@ function DayDetails({
             <dd>{row.value}</dd>
           </div>
         ))}
+        {day.windMaxKmh !== null ? (
+          <div>
+            <dt>Max wind</dt>
+            <dd className="wind-line">
+              {detailWindDir !== null ? <WindVane directionFromDegrees={detailWindDir} /> : null}
+              {formatWindReadout(day.windMaxKmh, detailWindDir, fahrenheit)}
+            </dd>
+          </div>
+        ) : null}
       </dl>
     </section>
   );

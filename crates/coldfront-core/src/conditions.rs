@@ -190,10 +190,12 @@ fn period_display_condition(hours: &[&Hour], daytime: bool) -> WeatherInfo {
     }
     votes
         .into_iter()
-        .max_by(|left, right| {
-            left.weight
-                .partial_cmp(&right.weight)
-                .unwrap_or(std::cmp::Ordering::Equal)
+        .reduce(|left, right| {
+            if right.weight >= left.weight {
+                right
+            } else {
+                left
+            }
         })
         .map(|vote| vote.info)
         .unwrap_or(WeatherInfo {
@@ -690,6 +692,14 @@ mod tests {
         let overcast = hour_at("2026-06-01T13:00", 3, 92.0, 0, 0.0, 5.0, 0.0);
         let winner = period_display_condition(&[&cloudy, &overcast], true);
         assert_eq!(winner.label, "Overcast");
+    }
+
+    #[test]
+    fn vote_tie_prefers_later_label() {
+        let rain = hour_at("2026-06-01T11:00", 61, 80.0, 35, 0.0, 5.0, 0.0);
+        let partly = hour_at("2026-06-01T12:00", 3, 35.0, 0, 0.0, 5.0, 0.0);
+        let winner = period_display_condition(&[&rain, &partly], true);
+        assert_eq!(winner.label, "Partly cloudy");
     }
 
     #[test]

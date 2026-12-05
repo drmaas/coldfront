@@ -191,7 +191,7 @@ function periodDisplayCondition(hours: Hour[], daytime: boolean): WeatherInfo {
   }
   let best: { info: WeatherInfo; weight: number } | undefined;
   for (const vote of votes.values()) {
-    if (!best || vote.weight > best.weight) best = vote;
+    if (!best || vote.weight >= best.weight) best = vote;
   }
   return best?.info ?? { label: "Unknown", icon: "unknown" };
 }

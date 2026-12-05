@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::conditions::cloud_cover_from_weather_code;
 use crate::error::Error;
 use jiff::civil::{Date, Weekday};
 use serde_json::Value;
@@ -22,6 +23,7 @@ pub struct Current {
     pub apparent_c: f64,
     pub humidity: i32,
     pub wind_kmh: f64,
+    pub wind_direction_deg: Option<f64>,
     pub weather_code: i32,
     /// Open-Meteo day/night flag for the place timezone (`1` day, `0` night).
     pub is_day: bool,
@@ -34,6 +36,11 @@ pub struct Hour {
     pub weather_code: i32,
     pub precip_probability: Option<i32>,
     pub is_day: bool,
+    pub cloud_cover_percent: f64,
+    pub wind_kmh: f64,
+    pub wind_direction_deg: Option<f64>,
+    pub precipitation_mm: Option<f64>,
+    pub visibility_m: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +76,11 @@ pub fn parse_open_meteo(bytes: &[u8]) -> Result<Forecast, Error> {
     let hour_codes = number_array(hourly, "weather_code")?;
     let hour_pops = optional_precip_array(hourly, "precipitation_probability", hour_times.len())?;
     let hour_is_day = number_array(hourly, "is_day")?;
+    let hour_clouds = optional_number_array(hourly, "cloud_cover", hour_times.len());
+    let hour_winds = optional_number_array(hourly, "wind_speed_10m", hour_times.len());
+    let hour_directions = optional_number_array(hourly, "wind_direction_10m", hour_times.len());
+    let hour_precips = optional_number_array(hourly, "precipitation", hour_times.len());
+    let hour_visibility = optional_number_array(hourly, "visibility", hour_times.len());
     if hour_times.len() != hour_temps.len()
         || hour_times.len() != hour_codes.len()
         || hour_times.len() != hour_pops.len()
@@ -97,19 +109,25 @@ pub fn parse_open_meteo(bytes: &[u8]) -> Result<Forecast, Error> {
 
     let hourly_rows = hour_times
         .into_iter()
-        .zip(hour_temps)
-        .zip(hour_codes)
-        .zip(hour_pops)
-        .zip(hour_is_day)
-        .map(
-            |((((time, temperature_c), weather_code), precip_probability), is_day)| Hour {
+        .enumerate()
+        .map(|(index, time)| {
+            let temperature_c = hour_temps[index];
+            let weather_code = round_code(hour_codes[index]);
+            let cloud_cover_percent =
+                hour_clouds[index].unwrap_or_else(|| cloud_cover_from_weather_code(weather_code));
+            Hour {
                 time,
                 temperature_c,
-                weather_code: round_code(weather_code),
-                precip_probability,
-                is_day: is_day != 0.0,
-            },
-        )
+                weather_code,
+                precip_probability: hour_pops[index],
+                is_day: hour_is_day[index] != 0.0,
+                cloud_cover_percent,
+                wind_kmh: hour_winds[index].unwrap_or(0.0),
+                wind_direction_deg: hour_directions[index],
+                precipitation_mm: hour_precips[index],
+                visibility_m: hour_visibility[index],
+            }
+        })
         .collect();
     let daily_rows = day_times
         .into_iter()
@@ -141,6 +159,7 @@ pub fn parse_open_meteo(bytes: &[u8]) -> Result<Forecast, Error> {
             apparent_c: number(current, "apparent_temperature")?,
             humidity: round_code(number(current, "relative_humidity_2m")?),
             wind_kmh: number(current, "wind_speed_10m")?,
+            wind_direction_deg: optional_number(current, "wind_direction_10m"),
             weather_code: round_code(number(current, "weather_code")?),
             is_day: number(current, "is_day")? != 0.0,
         },
@@ -243,6 +262,13 @@ fn string_field(value: &Value, key: &str) -> Result<String, Error> {
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
         .ok_or_else(|| Error::Parse(format!("missing {key}")))
+}
+
+fn optional_number(value: &Value, key: &str) -> Option<f64> {
+    value
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|item| item.is_finite())
 }
 
 fn number(value: &Value, key: &str) -> Result<f64, Error> {

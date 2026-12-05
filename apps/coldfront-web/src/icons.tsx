@@ -2,6 +2,27 @@ interface IconProps {
   name: string;
 }
 
+export function WindVane({ directionFromDegrees }: { directionFromDegrees: number }) {
+  const rotation = ((directionFromDegrees + 180) % 360 + 360) % 360;
+  return (
+    <svg
+      className="wind-vane"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      style={{ transform: `rotate(${rotation}deg)` }}
+    >
+      <path
+        d="M8 2 L8 13 M8 13 L5.5 10 M8 13 L10.5 10"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+    </svg>
+  );
+}
+
 export function PrecipDrop() {
   return (
     <svg className="precip-drop" viewBox="0 0 12 16" aria-hidden="true">

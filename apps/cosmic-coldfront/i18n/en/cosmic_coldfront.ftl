@@ -66,4 +66,6 @@ sunset = Sunset
 max-wind = Max wind
 precip-amount = Precip amount
 conditions = Conditions
+day-summary = Day
+night-summary = Night
 precip-chance = Precip chance

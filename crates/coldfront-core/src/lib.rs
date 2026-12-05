@@ -8,6 +8,7 @@
 pub mod alerts;
 pub mod chart;
 pub mod client;
+pub mod conditions;
 pub mod error;
 pub mod forecast;
 pub mod geocode;
@@ -22,6 +23,13 @@ pub mod zipcode;
 pub use alerts::{Alert, parse_alerts};
 pub use chart::{ChartPoint, RangePlacement, chart_points, range_placement};
 pub use client::{HttpClient, forecast_url};
+pub use conditions::{
+    PRECIP_MM_THRESHOLD, PRECIP_PROB_THRESHOLD, cloud_cover_category,
+    cloud_cover_from_weather_code, compass_direction_16, current_display_condition,
+    day_header_label, day_list_label, daytime_display_condition, daytime_summary,
+    display_icon_for_condition, format_wind_readout, hour_display_condition,
+    mean_wind_direction_degrees, nighttime_summary, wind_vane_rotation_degrees,
+};
 pub use error::Error;
 pub use forecast::{
     Day, Forecast, Hour, day_label, format_as_of, format_clock_time, format_precip_amount_mm,

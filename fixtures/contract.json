@@ -14,8 +14,8 @@
     "humidity": 62,
     "wind_kmh": 16.9,
     "weather_code": 1,
-    "label": "Mainly clear",
-    "icon": "mainly-clear",
+    "label": "Sunny",
+    "icon": "clear",
     "is_day": true
   },
   "display_icons": {
@@ -304,14 +304,22 @@
   "open_meteo": {
     "base": "https://api.open-meteo.com/v1/forecast",
     "params": {
-      "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day",
-      "hourly": "temperature_2m,weather_code,precipitation_probability,is_day",
+      "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day",
+      "hourly": "temperature_2m,weather_code,precipitation_probability,cloud_cover,wind_speed_10m,wind_direction_10m,precipitation,visibility,is_day",
       "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,relative_humidity_2m_mean,sunrise,sunset",
       "temperature_unit": "celsius",
       "wind_speed_unit": "kmh",
       "timezone": "auto",
       "forecast_days": "10"
     }
+  },
+  "conditions": {
+    "compass_e_deg": 90,
+    "compass_e": "E",
+    "vane_from_e": 270,
+    "header_today": "Today, November 17",
+    "list_tue": "Tue 17",
+    "low_pop_snow_label": "Partly cloudy"
   },
   "zips": {
     "valid": [

@@ -6,15 +6,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use coldfront_core::forecast::Hour;
 use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, RadarLookback, RadarSpeed, RouteTarget, applet_radar_frames_at,
-    applet_radar_frames_for, applet_radar_interval_ms, band_height, chart_points, day_label,
-    describe, display_icon, display_temperature, display_wind_mph, fit_ortho_half_extents,
-    forecast_url, format_as_of, format_clock_time, format_radar_clock, hour_label, iem_tile_url,
-    is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours, parse_alerts,
-    parse_geocode_search, parse_open_meteo, parse_route_path, parse_zippopotam,
-    place_from_geocode_hit, range_placement, round_half_away_from_zero, tile_fallbacks,
-    tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
+    applet_radar_frames_for, applet_radar_interval_ms, band_height, chart_points,
+    cloud_cover_category, compass_direction_16, current_display_condition, day_header_label,
+    day_label, day_list_label, describe, display_icon, display_temperature, display_wind_mph,
+    fit_ortho_half_extents, forecast_url, format_as_of, format_clock_time, format_radar_clock,
+    hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile,
+    location_path, next_hours, parse_alerts, parse_geocode_search, parse_open_meteo,
+    parse_route_path, parse_zippopotam, place_from_geocode_hit, range_placement,
+    round_half_away_from_zero, tile_fallbacks, tile_window, web_radar_frames_at,
+    web_radar_frames_for, web_radar_interval_ms, wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -151,7 +154,7 @@ fn place_forecast_and_labels_match_the_contract() {
         contract["daily_count"].as_u64().unwrap() as usize
     );
 
-    let info = describe(forecast.current.weather_code);
+    let info = current_display_condition(&forecast);
     assert_eq!(info.label, current["label"].as_str().unwrap());
     assert_eq!(info.icon, current["icon"].as_str().unwrap());
     assert_eq!(
@@ -315,6 +318,46 @@ fn place_forecast_and_labels_match_the_contract() {
     );
     close(equal_bar.left, equal["left"].as_f64().unwrap());
     close(equal_bar.width, equal["width"].as_f64().unwrap());
+}
+
+#[test]
+fn conditions_helpers_match_the_contract() {
+    let conditions = &contract()["conditions"];
+    let degrees = conditions["compass_e_deg"].as_f64().unwrap();
+    assert_eq!(
+        compass_direction_16(degrees),
+        conditions["compass_e"].as_str().unwrap()
+    );
+    close(
+        wind_vane_rotation_degrees(degrees),
+        conditions["vane_from_e"].as_f64().unwrap(),
+    );
+    let today = "2026-11-17";
+    assert_eq!(
+        day_header_label(today, today),
+        conditions["header_today"].as_str().unwrap()
+    );
+    assert_eq!(
+        day_list_label(today, "2026-11-18"),
+        conditions["list_tue"].as_str().unwrap()
+    );
+    let hour = Hour {
+        time: "2026-12-05T12:00".into(),
+        temperature_c: 5.0,
+        weather_code: 71,
+        precip_probability: Some(9),
+        is_day: true,
+        cloud_cover_percent: 40.0,
+        wind_kmh: 8.0,
+        wind_direction_deg: Some(90.0),
+        precipitation_mm: Some(0.0),
+        visibility_m: Some(10_000.0),
+    };
+    assert_eq!(
+        hour_display_condition(&hour).label,
+        conditions["low_pop_snow_label"].as_str().unwrap()
+    );
+    assert_eq!(cloud_cover_category(40.0).label, "Partly cloudy");
 }
 
 #[test]

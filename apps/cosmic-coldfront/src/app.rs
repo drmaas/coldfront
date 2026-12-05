@@ -19,9 +19,10 @@ use coldfront_core::{
     Alert, EchoField, Forecast, GeocodeHit, GestureCamera, HttpClient, Place, RadarFrame,
     RadarLookback, RadarSpeed, Raster, ReliefCamera, SnapshotTransform,
     applet_radar_frames_lookback, applet_radar_interval_ms, build_echo_field, clamp_relief_pitch,
-    default_relief_camera, describe, display_icon, display_temperature, echo_grid,
-    format_radar_clock, geocode_query_allowed, is_us_zip, is_zip_lookup, place_from_geocode_hit,
-    render_relief, sample_echoes, snapshot_transform, symbolic_icon, zoom_toward,
+    current_display_condition, default_relief_camera, display_icon_for_condition,
+    display_temperature, echo_grid, format_radar_clock, geocode_query_allowed, is_us_zip,
+    is_zip_lookup, place_from_geocode_hit, render_relief, sample_echoes, snapshot_transform,
+    symbolic_icon, zoom_toward,
 };
 
 const GEOCODE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -2445,8 +2446,8 @@ impl AppModel {
         self.forecast
             .as_ref()
             .map(|forecast| {
-                let info = describe(forecast.current.weather_code);
-                symbolic_icon(display_icon(info.icon, forecast.current.is_day))
+                let info = current_display_condition(forecast);
+                symbolic_icon(display_icon_for_condition(info, forecast.current.is_day))
             })
             .unwrap_or("weather-clear-symbolic")
     }

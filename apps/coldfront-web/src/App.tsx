@@ -1,21 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   chartPoints,
-  dayLabel,
-  describe,
-  displayIcon,
+  currentDisplayCondition,
+  dayHeaderLabel,
+  dayListLabel,
+  daytimeDisplayCondition,
+  daytimeSummary,
+  displayIconForCondition,
   displayTemperature,
-  displayWindMph,
   formatAsOf,
   formatClockTime,
   formatPrecipAmountMm,
+  formatWindReadout,
+  hourDisplayCondition,
   hourLabel,
+  nighttimeSummary,
   nextHours,
   parseAlerts,
   parseOpenMeteo,
   parseZippopotam,
   rangePlacement,
-  roundHalfAwayFromZero,
   type Alert,
   type Day,
   type Forecast,
@@ -23,7 +27,7 @@ import {
 } from "../lib/domain";
 import { parseRoutePath, placeFromCoordinates, type RouteTarget } from "../lib/location";
 import { FORECAST_DAY_DETAILS_ID, dayRowButtonA11y } from "./forecastDayA11y";
-import { ColdFront, PrecipDrop, WeatherIcon, Wordmark } from "./icons";
+import { ColdFront, PrecipDrop, WeatherIcon, WindVane, Wordmark } from "./icons";
 import { LocationSearch } from "./LocationSearch";
 import { RadarMap } from "./RadarMap";
 import { readStoredPlace, writeStoredPlace } from "./locationStorage";
@@ -196,11 +200,12 @@ function ForecastBody({
   const scaleMax = Math.max(...highs);
   const current = forecast.current;
   const todayDay = forecast.daily[0];
-  const wind = fahrenheit
-    ? `${displayWindMph(current.windKmh)} mph`
-    : `${roundHalfAwayFromZero(current.windKmh)} km/h`;
-  const condition = describe(current.weatherCode);
-  const currentIcon = displayIcon(condition.icon, current.isDay);
+  const condition = currentDisplayCondition(forecast);
+  const currentIcon = displayIconForCondition(condition, current.isDay);
+  const windDirection =
+    current.windDirectionDeg ??
+    forecast.hourly.find((hour) => hour.time <= current.time)?.windDirectionDeg ??
+    null;
   const placeLine = formatPlaceLine(place);
 
   return (
@@ -221,7 +226,11 @@ function ForecastBody({
             High {todayDay ? displayTemperature(todayDay.tempMaxC, fahrenheit) : "–"}° · Low{" "}
             {todayDay ? displayTemperature(todayDay.tempMinC, fahrenheit) : "–"}°
           </li>
-          <li>Wind {wind}</li>
+          <li className="wind-line">
+            Wind{" "}
+            {windDirection !== null ? <WindVane directionFromDegrees={windDirection} /> : null}
+            {formatWindReadout(current.windKmh, windDirection, fahrenheit)}
+          </li>
           <li>Humidity {current.humidity}%</li>
         </ul>
         <p className="as-of">As of {formatAsOf(current.time)}</p>
@@ -243,11 +252,11 @@ function ForecastBody({
           <div className="hour-strip" style={{ width: chartWidth }}>
             <div className="hour-row">
               {hours.map((hour, index) => {
-                const info = describe(hour.weatherCode);
+                const info = hourDisplayCondition(hour);
                 const pop = hour.precipProbability;
                 return (
                   <div className="hour" key={hour.time}>
-                    <WeatherIcon name={displayIcon(info.icon, hour.isDay)} />
+                    <WeatherIcon name={displayIconForCondition(info, hour.isDay)} />
                     <span className="hour-temp">{temps[index]}°</span>
                     {pop !== null ? (
                       <span className={`hour-pop${pop <= 5 ? " hour-pop-low" : ""}`}>
@@ -257,6 +266,12 @@ function ForecastBody({
                     ) : (
                       <span className="hour-pop hour-pop-empty" aria-hidden="true" />
                     )}
+                    <span className="hour-wind">
+                      {hour.windDirectionDeg !== null ? (
+                        <WindVane directionFromDegrees={hour.windDirectionDeg} />
+                      ) : null}
+                      {formatWindReadout(hour.windKmh, hour.windDirectionDeg, fahrenheit)}
+                    </span>
                   </div>
                 );
               })}
@@ -278,11 +293,12 @@ function ForecastBody({
         <h2>10-day forecast</h2>
         <ol className="days" aria-label="10-day forecast">
           {forecast.daily.map((day, index) => {
-            const info = describe(day.weatherCode);
+            const info = daytimeDisplayCondition(forecast, day.date);
             const low = displayTemperature(day.tempMinC, fahrenheit);
             const high = displayTemperature(day.tempMaxC, fahrenheit);
             const bar = rangePlacement(low, high, scaleMin, scaleMax);
             const selected = selectedDay === index;
+            const listLabel = dayListLabel(day.date, today);
             return (
               <li key={day.date}>
                 <button
@@ -291,8 +307,8 @@ function ForecastBody({
                   onClick={() => setSelectedDay((current) => (current === index ? null : index))}
                   {...dayRowButtonA11y(selected)}
                 >
-                  <span className="day-name">{dayLabel(day.date, today)}</span>
-                  <WeatherIcon name={info.icon} />
+                  <span className="day-name">{listLabel}</span>
+                  <WeatherIcon name={displayIconForCondition(info, true)} />
                   <span className="day-desc">{info.label}</span>
                   <span className="pop">
                     <PrecipDrop />
@@ -306,8 +322,9 @@ function ForecastBody({
                 </button>
                 {selected ? (
                   <DayDetails
+                    forecast={forecast}
                     day={day}
-                    dayTitle={dayLabel(day.date, today)}
+                    dayTitle={dayHeaderLabel(day.date, today)}
                     fahrenheit={fahrenheit}
                   />
                 ) : null}
@@ -335,10 +352,24 @@ function formatPlaceLine(place: Place): string {
   return `${place.latitude.toFixed(4)}, ${place.longitude.toFixed(4)}`;
 }
 
-function DayDetails({ day, dayTitle, fahrenheit }: { day: Day; dayTitle: string; fahrenheit: boolean }) {
-  const info = describe(day.weatherCode);
+function DayDetails({
+  forecast,
+  day,
+  dayTitle,
+  fahrenheit,
+}: {
+  forecast: Forecast;
+  day: Day;
+  dayTitle: string;
+  fahrenheit: boolean;
+}) {
+  const info = daytimeDisplayCondition(forecast, day.date);
+  const daySummary = daytimeSummary(forecast, day.date, fahrenheit);
+  const nightSummary = nighttimeSummary(forecast, day.date, fahrenheit);
   const rows: Array<{ label: string; value: string }> = [
     { label: "Conditions", value: info.label },
+    { label: "Day", value: daySummary },
+    { label: "Night", value: nightSummary },
     { label: "Precip chance", value: `${day.precipProbability}%` },
   ];
   if (day.precipSumMm !== null && day.precipSumMm > 0) {
@@ -347,9 +378,7 @@ function DayDetails({ day, dayTitle, fahrenheit }: { day: Day; dayTitle: string;
   if (day.windMaxKmh !== null) {
     rows.push({
       label: "Max wind",
-      value: fahrenheit
-        ? `${displayWindMph(day.windMaxKmh)} mph`
-        : `${roundHalfAwayFromZero(day.windMaxKmh)} km/h`,
+      value: formatWindReadout(day.windMaxKmh, null, fahrenheit),
     });
   }
   if (day.sunrise) {

@@ -33,8 +33,13 @@ const CHART_PAD: f32 = 6.0;
 const MARKER_HEIGHT: f32 = 3.0;
 const RANGE_BAR_HEIGHT: f32 = 10.0;
 const RANGE_BAR_THICKNESS: f32 = 6.0;
-/// Room for condition labels like "Partly cloudy" and "Freezing drizzle".
+/// Max width for the 10-day condition caption (ellipsis when longer).
 const FORECAST_CONDITION_WIDTH: f32 = 48.0;
+const FORECAST_ROW_DAY_COL: f32 = 58.0;
+const FORECAST_ROW_ICON_COL: f32 = 26.0;
+const FORECAST_ROW_POP_COL: f32 = 40.0;
+const FORECAST_ROW_WIND_COL: f32 = 56.0;
+const FORECAST_ROW_TEMP_COL: f32 = 34.0;
 const HOUR_WIND_ROW_HEIGHT: f32 = 14.0;
 /// The horizontal scrollbar paints over the strip's last row, so keep an empty
 /// band under the hour labels for it to sit on.
@@ -874,19 +879,34 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
             widget::text::caption("—").into()
         };
         let row = widget::Row::new()
-            .spacing(spacing.space_xs)
+            .spacing(spacing.space_xxxs)
             .align_y(Alignment::Center)
-            .push(widget::text::body(day_list_label(&day.date, &today)).width(Length::Fixed(58.0)))
-            .push(weather_icon(display_icon_for_condition(info, true), 26.0))
-            .push(widget::text::caption(info.label).width(Length::Fixed(FORECAST_CONDITION_WIDTH)))
+            .push(
+                widget::text::body(day_list_label(&day.date, &today))
+                    .width(Length::Fixed(FORECAST_ROW_DAY_COL)),
+            )
+            .push(weather_icon(
+                display_icon_for_condition(info, true),
+                FORECAST_ROW_ICON_COL,
+            ))
+            .push(
+                widget::container(widget::text::caption(info.label))
+                    .width(Length::Fixed(FORECAST_CONDITION_WIDTH))
+                    .clip(true),
+            )
             .push(
                 widget::text::caption(format!("{}%", day.precip_probability))
-                    .width(Length::Fixed(40.0)),
+                    .width(Length::Fixed(FORECAST_ROW_POP_COL)),
             )
-            .push(widget::container(wind_cell).width(Length::Fixed(56.0)))
-            .push(widget::text::caption(format!("{low}°")).width(Length::Fixed(34.0)))
+            .push(widget::container(wind_cell).width(Length::Fixed(FORECAST_ROW_WIND_COL)))
+            .push(
+                widget::text::caption(format!("{low}°"))
+                    .width(Length::Fixed(FORECAST_ROW_TEMP_COL)),
+            )
             .push(range_bar(bar.left, bar.width))
-            .push(widget::text::body(format!("{high}°")).width(Length::Fixed(34.0)));
+            .push(
+                widget::text::body(format!("{high}°")).width(Length::Fixed(FORECAST_ROW_TEMP_COL)),
+            );
         // A button, not a mouse_area: theme hover plus keyboard activation.
         col = col.push(
             widget::button::custom(row)
@@ -1530,6 +1550,30 @@ fn range_span(percent: f64) -> Length {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app;
+
+    const FORECAST_ROW_COLUMN_GAPS: f32 = 7.0;
+    const FORECAST_TAB_SCROLLBAR_RESERVE: f32 = 16.0;
+
+    fn forecast_row_fixed_columns_width() -> f32 {
+        FORECAST_ROW_DAY_COL
+            + FORECAST_ROW_ICON_COL
+            + FORECAST_CONDITION_WIDTH
+            + FORECAST_ROW_POP_COL
+            + FORECAST_ROW_WIND_COL
+            + FORECAST_ROW_TEMP_COL
+            + FORECAST_ROW_TEMP_COL
+    }
+
+    fn forecast_row_fixed_budget(space_xxxs: f32, button_pad_x: f32) -> f32 {
+        forecast_row_fixed_columns_width()
+            + FORECAST_ROW_COLUMN_GAPS * space_xxxs
+            + button_pad_x * 2.0
+    }
+
+    fn forecast_tab_scroll_content_width(popup_width: f32, popup_pad_x: f32) -> f32 {
+        popup_width - popup_pad_x * 2.0 - FORECAST_TAB_SCROLLBAR_RESERVE
+    }
 
     fn place(city: &str, state: &str, state_abbreviation: &str) -> Place {
         Place {
@@ -1560,6 +1604,18 @@ mod tests {
         assert_eq!(
             place_title(&place("Eureka", "California", "")),
             "Eureka, California"
+        );
+    }
+
+    #[test]
+    fn forecast_row_fixed_budget_fits_forecast_tab() {
+        let spacing = cosmic::theme::spacing();
+        let content = forecast_tab_scroll_content_width(app::POPUP_WIDTH, spacing.space_l as f32);
+        let budget = forecast_row_fixed_budget(spacing.space_xxxs as f32, spacing.space_xs as f32);
+        const MIN_RANGE_BAR: f32 = 12.0;
+        assert!(
+            budget + MIN_RANGE_BAR <= content,
+            "fixed row budget {budget}px leaves less than {MIN_RANGE_BAR}px for the range bar in {content}px content"
         );
     }
 }

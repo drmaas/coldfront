@@ -45,7 +45,7 @@ use crate::view;
 
 pub const APP_ID: &str = "io.github.drmaas.CosmicColdfront";
 
-const POPUP_WIDTH: f32 = 480.0;
+pub(crate) const POPUP_WIDTH: f32 = 480.0;
 const POPUP_HEIGHT: f32 = 440.0;
 const RADAR_EXPAND_FALLBACK_WIDTH: f32 = 960.0;
 const RADAR_EXPAND_FALLBACK_HEIGHT: f32 = 820.0;

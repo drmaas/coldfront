@@ -322,7 +322,13 @@ function ForecastBody({
                     <PrecipDrop />
                     {day.precipProbability}%
                   </span>
-                  <span className="day-wind">
+                  <span className="day-wind day-wind-full">
+                    {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
+                    {day.windMaxKmh !== null
+                      ? formatWindReadout(dayWindKmh, dayWindDir, fahrenheit)
+                      : "–"}
+                  </span>
+                  <span className="day-wind day-wind-compact" aria-hidden="true">
                     {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
                     {day.windMaxKmh !== null
                       ? formatHourWindStrip(dayWindKmh, dayWindDir, fahrenheit)

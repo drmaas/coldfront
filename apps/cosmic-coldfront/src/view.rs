@@ -4,10 +4,12 @@
 
 use std::borrow::Cow;
 
+use cosmic::iced::core::text::EllipsizeHeightLimit;
 use cosmic::iced::mouse;
 use cosmic::iced::widget::canvas::{self, Geometry, Path, Stroke};
 use cosmic::iced::widget::image::FilterMethod;
 use cosmic::iced::widget::scrollable::{Direction as ScrollDir, Scrollbar};
+use cosmic::iced::widget::text::Ellipsize;
 use cosmic::iced::{Alignment, Color, Length, Point, Rectangle, Renderer, Size, Vector};
 use cosmic::prelude::*;
 use cosmic::widget;
@@ -34,7 +36,8 @@ const MARKER_HEIGHT: f32 = 3.0;
 const RANGE_BAR_HEIGHT: f32 = 10.0;
 const RANGE_BAR_THICKNESS: f32 = 6.0;
 /// Max width for the 10-day condition caption (ellipsis when longer).
-const FORECAST_CONDITION_WIDTH: f32 = 48.0;
+const FORECAST_CONDITION_WIDTH: f32 = 16.0;
+const FORECAST_CONDITION_LINE_HEIGHT: f32 = 17.0;
 const FORECAST_ROW_DAY_COL: f32 = 58.0;
 const FORECAST_ROW_ICON_COL: f32 = 26.0;
 const FORECAST_ROW_POP_COL: f32 = 40.0;
@@ -890,9 +893,10 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
                 FORECAST_ROW_ICON_COL,
             ))
             .push(
-                widget::container(widget::text::caption(info.label))
+                widget::text::caption(info.label)
                     .width(Length::Fixed(FORECAST_CONDITION_WIDTH))
-                    .clip(true),
+                    .height(Length::Fixed(FORECAST_CONDITION_LINE_HEIGHT))
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
             )
             .push(
                 widget::text::caption(format!("{}%", day.precip_probability))
@@ -1609,13 +1613,19 @@ mod tests {
 
     #[test]
     fn forecast_row_fixed_budget_fits_forecast_tab() {
-        let spacing = cosmic::theme::spacing();
-        let content = forecast_tab_scroll_content_width(app::POPUP_WIDTH, spacing.space_l as f32);
-        let budget = forecast_row_fixed_budget(spacing.space_xxxs as f32, spacing.space_xs as f32);
+        use cosmic::cosmic_theme::{Density, Spacing};
+
         const MIN_RANGE_BAR: f32 = 12.0;
-        assert!(
-            budget + MIN_RANGE_BAR <= content,
-            "fixed row budget {budget}px leaves less than {MIN_RANGE_BAR}px for the range bar in {content}px content"
-        );
+        for density in [Density::Compact, Density::Standard, Density::Spacious] {
+            let spacing: Spacing = density.into();
+            let content =
+                forecast_tab_scroll_content_width(app::POPUP_WIDTH, spacing.space_l as f32);
+            let budget =
+                forecast_row_fixed_budget(spacing.space_xxxs as f32, spacing.space_xs as f32);
+            assert!(
+                budget + MIN_RANGE_BAR <= content,
+                "{density:?}: fixed row budget {budget}px leaves less than {MIN_RANGE_BAR}px for the range bar in {content}px content"
+            );
+        }
     }
 }

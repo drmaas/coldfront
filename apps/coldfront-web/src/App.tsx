@@ -18,15 +18,13 @@ import {
   hourLabel,
   nighttimeSummary,
   nextHours,
-  parseAlerts,
-  parseOpenMeteo,
-  parseZippopotam,
   rangePlacement,
-  type Alert,
   type Day,
   type Forecast,
   type Place,
 } from "../lib/domain";
+import { loadForecastByZip, loadForecastForPlace, type ForecastBundle } from "../lib/forecastLoad";
+import { AirSection, airFactsText } from "./AirSection";
 import { parseRoutePath, placeFromCoordinates, type RouteTarget } from "../lib/location";
 import {
   FORECAST_DAY_DETAILS_ID,
@@ -67,8 +65,9 @@ export function App() {
         />
       )}
       <footer className="site-footer">
-        Forecast data by Open-Meteo. Radar tiles by Iowa Environmental Mesonet, NOAA NEXRAD. Alerts by the National
-        Weather Service. MapTiler basemap when a key is configured.
+        Forecast data by Open-Meteo. Air-quality model by Open-Meteo and CAMS. Official US readings are on AirNow.
+        Radar tiles by Iowa Environmental Mesonet, NOAA NEXRAD. Alerts by the National Weather Service. MapTiler
+        basemap when a key is configured.
       </footer>
     </>
   );
@@ -116,7 +115,7 @@ function ForecastPage({
 }) {
   const initialDraft = route.kind === "zip" ? route.zip : "";
   const [draft, setDraft] = useState(initialDraft);
-  const [data, setData] = useState<ForecastData | null>(null);
+  const [data, setData] = useState<ForecastBundle | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -174,19 +173,12 @@ function ForecastPage({
   );
 }
 
-interface ForecastData {
-  place: Place;
-  forecast: Forecast;
-  alerts: Alert[];
-  basemap: "maptiler" | "none";
-}
-
 function ForecastBody({
   data,
   units,
   dark,
 }: {
-  data: ForecastData;
+  data: ForecastBundle;
   units: Units;
   dark: boolean;
 }) {
@@ -217,6 +209,7 @@ function ForecastBody({
     }
   }
   const placeLine = formatPlaceLine(place);
+  const airFacts = airFactsText(data.air);
 
   return (
     <div className="forecast-grid">
@@ -242,6 +235,7 @@ function ForecastBody({
             {formatWindReadout(current.windKmh, windDirection, fahrenheit)}
           </li>
           <li>Humidity {current.humidity}%</li>
+          {airFacts ? <li className="air-facts">{airFacts}</li> : null}
         </ul>
         <p className="as-of">As of {formatAsOf(current.time)}</p>
         {data.alerts.length === 0 ? (
@@ -356,6 +350,11 @@ function ForecastBody({
             );
           })}
         </ol>
+        <AirSection
+          quality={data.air}
+          unavailable={data.airUnavailable}
+          anchorTime={forecast.current.time}
+        />
       </section>
       <RadarMap
         latitude={place.latitude}
@@ -438,44 +437,13 @@ function DayDetails({
 async function resolveForecastRoute(
   route: Exclude<RouteTarget, { kind: "home" }>,
   signal: AbortSignal,
-): Promise<ForecastData> {
+): Promise<ForecastBundle> {
   if (route.kind === "zip") {
     return loadForecastByZip(route.zip, signal);
   }
   const stored = readStoredPlace(route.latitude, route.longitude);
   const place = placeFromCoordinates(route.latitude, route.longitude, stored);
   return loadForecastForPlace(place, signal);
-}
-
-async function loadForecastByZip(zip: string, signal: AbortSignal): Promise<ForecastData> {
-  const [placeResponse, configResponse] = await Promise.all([
-    fetch(`/api/zip/${zip}`, { signal }),
-    fetch("/api/config", { signal }),
-  ]);
-  if (placeResponse.status === 404) throw new Error("No place found for that ZIP code.");
-  if (!placeResponse.ok) throw new Error("Could not look up that ZIP code.");
-  const place = parseZippopotam(await placeResponse.json());
-  return loadForecastForPlace(place, signal, await configResponse.json());
-}
-
-async function loadForecastForPlace(
-  place: Place,
-  signal: AbortSignal,
-  configBody?: unknown,
-): Promise<ForecastData> {
-  const configResponse =
-    configBody === undefined ? await fetch("/api/config", { signal }) : ({ ok: true, json: async () => configBody });
-  if (!configResponse.ok) throw new Error("Could not load configuration.");
-  const config = (await configResponse.json()) as { basemap?: string };
-  const query = `latitude=${place.latitude}&longitude=${place.longitude}`;
-  const [forecastResponse, alertsResponse] = await Promise.all([
-    fetch(`/api/forecast?${query}`, { signal }),
-    fetch(`/api/alerts?${query}`, { signal }),
-  ]);
-  if (!forecastResponse.ok) throw new Error("The forecast service did not respond.");
-  const forecast = parseOpenMeteo(await forecastResponse.json());
-  const alerts = alertsResponse.ok ? parseAlerts(await alertsResponse.json()) : [];
-  return { place, forecast, alerts, basemap: config.basemap === "maptiler" ? "maptiler" : "none" };
 }
 
 function usePath(): string {

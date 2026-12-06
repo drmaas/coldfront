@@ -71,6 +71,7 @@ pub enum PopupTab {
     Hourly,
     Forecast,
     Alerts,
+    Air,
     Settings,
 }
 
@@ -98,6 +99,8 @@ pub struct AppModel {
     pub(crate) place: Option<Place>,
     pub(crate) forecast: Option<Forecast>,
     pub(crate) alerts: Vec<Alert>,
+    pub(crate) air: Option<coldfront_core::AirQuality>,
+    pub(crate) air_unavailable: bool,
     pub(crate) weather_loading: bool,
     pub(crate) refresh_failed: bool,
     pub(crate) map_error: Option<String>,
@@ -275,6 +278,14 @@ pub enum Message {
         generation: u64,
         message: String,
     },
+    AirReady {
+        generation: u64,
+        air: coldfront_core::AirQuality,
+    },
+    AirFailed {
+        generation: u64,
+    },
+    OpenAirNow,
     MapReady {
         generation: u64,
         cache_epoch: u64,
@@ -354,6 +365,8 @@ impl cosmic::Application for AppModel {
             place: None,
             forecast: None,
             alerts: Vec::new(),
+            air: None,
+            air_unavailable: false,
             weather_loading: false,
             refresh_failed: false,
             map_error: None,
@@ -427,8 +440,6 @@ impl cosmic::Application for AppModel {
         if self.popup != Some(id) {
             return widget::text("").into();
         }
-        // `popup_container` uses `theme.transparent` for its panel palette on each draw.
-        let _ = popup_presentation(cosmic::theme::active().transparent);
         view::popup(self)
     }
 
@@ -577,6 +588,11 @@ impl cosmic::Application for AppModel {
                 if self.config.has_weather_location() {
                     return self.start_weather_load(false);
                 }
+            }
+            Message::OpenAirNow => {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(coldfront_core::AIRNOW_HOME)
+                    .spawn();
             }
             Message::ZipDraft(value) => {
                 self.zip_draft = value;
@@ -960,6 +976,23 @@ impl cosmic::Application for AppModel {
                     self.map_error = Some(message);
                 }
             }
+            Message::AirReady { generation, air } => {
+                let _ = apply_air_ready(
+                    generation,
+                    self.generation,
+                    &mut self.air,
+                    &mut self.air_unavailable,
+                    air,
+                );
+            }
+            Message::AirFailed { generation } => {
+                let _ = apply_air_failed(
+                    generation,
+                    self.generation,
+                    &mut self.air,
+                    &mut self.air_unavailable,
+                );
+            }
             Message::MapReady {
                 generation,
                 cache_epoch,
@@ -1159,7 +1192,7 @@ impl AppModel {
         let leaving_expanded_radar =
             self.radar_expanded && self.active_tab == PopupTab::Radar && tab != PopupTab::Radar;
         self.active_tab = tab;
-        self.tab_model = if matches!(tab, PopupTab::Settings | PopupTab::Alerts) {
+        self.tab_model = if matches!(tab, PopupTab::Settings | PopupTab::Alerts | PopupTab::Air) {
             build_tab_model_none()
         } else {
             build_tab_model(tab)
@@ -1264,6 +1297,8 @@ impl AppModel {
             self.place = None;
             self.forecast = None;
             self.alerts.clear();
+            self.air = None;
+            self.air_unavailable = false;
         }
         if !self.config.has_weather_location() {
             self.weather_loading = false;
@@ -1278,7 +1313,8 @@ impl AppModel {
         let state_abbreviation = self.config.state_abbreviation.clone();
         let latitude = self.config.latitude;
         let longitude = self.config.longitude;
-        cosmic::task::future(async move {
+        let zip_for_air = zip.clone();
+        let weather = cosmic::task::future(async move {
             let client = match HttpClient::new() {
                 Ok(client) => client,
                 Err(error) => {
@@ -1304,7 +1340,28 @@ impl AppModel {
                     message: error.to_string(),
                 },
             }
-        })
+        });
+        let air = cosmic::task::future(async move {
+            let client = match HttpClient::new() {
+                Ok(client) => client,
+                Err(_) => return Message::AirFailed { generation },
+            };
+            let (latitude, longitude) = if is_us_zip(&zip_for_air) {
+                match client.lookup_zip(&zip_for_air).await {
+                    Ok(place) => (place.latitude, place.longitude),
+                    Err(_) => return Message::AirFailed { generation },
+                }
+            } else if coldfront_core::has_resolved_coordinates(latitude, longitude) {
+                (latitude, longitude)
+            } else {
+                return Message::AirFailed { generation };
+            };
+            match client.air_quality(latitude, longitude).await {
+                Ok(air) => Message::AirReady { generation, air },
+                Err(_) => Message::AirFailed { generation },
+            }
+        });
+        Task::batch([weather, air])
     }
 
     fn run_geocode_search(&mut self, generation: u64) -> Task<cosmic::Action<Message>> {
@@ -2818,6 +2875,34 @@ pub(crate) fn prefetch_absorb_allowed(task_generation: u64, current_generation: 
     task_generation == current_generation
 }
 
+pub(crate) fn apply_air_ready(
+    task_generation: u64,
+    current_generation: u64,
+    air: &mut Option<coldfront_core::AirQuality>,
+    air_unavailable: &mut bool,
+    payload: coldfront_core::AirQuality,
+) -> bool {
+    if task_generation != current_generation {
+        return false;
+    }
+    *air = Some(payload);
+    *air_unavailable = false;
+    true
+}
+
+pub(crate) fn apply_air_failed(
+    task_generation: u64,
+    current_generation: u64,
+    air: &mut Option<coldfront_core::AirQuality>,
+    air_unavailable: &mut bool,
+) -> bool {
+    if task_generation != current_generation {
+        return false;
+    }
+    *air_unavailable = true;
+    air.is_some()
+}
+
 pub(crate) fn cache_absorb_allowed(task_epoch: u64, current_epoch: u64) -> bool {
     task_epoch == current_epoch
 }
@@ -2938,24 +3023,10 @@ pub(crate) fn revalidate_ready_offsets(
     }
 }
 
-/// Background palette choice for the applet popup, aligned with stock COSMIC applets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PopupPresentation {
-    /// When true, use the theme's transparent (frosted) background palette.
-    transparent_palette: bool,
-}
-
 /// Live Wayland surface overrides for the popup. Leaves blur unset so libcosmic enables
 /// compositor blur when COSMIC applet transparency is on (same as network/audio applets).
 fn popup_live_settings() -> LiveSettings {
     LiveSettings::default()
-}
-
-/// Maps libcosmic's live `Theme::transparent` flag to the palette `popup_container` uses.
-fn popup_presentation(theme_transparent: bool) -> PopupPresentation {
-    PopupPresentation {
-        transparent_palette: theme_transparent,
-    }
 }
 
 #[cfg(test)]
@@ -2964,28 +3035,19 @@ mod tests {
 
     use coldfront_core::{RadarSpeed, applet_radar_interval_ms};
 
+    use coldfront_core::{AirDay, AirQuality, AirReading};
+
     use super::{
-        GESTURE_FRAME, MAP_SETTLE, PLAYBACK_PENDING_MAX_WAITS, PlaybackStep, PopupPresentation,
-        allow_radar_zoom_fallbacks, cache_absorb_allowed, format_panel_temperature,
-        merge_lookback_offsets, next_playback_step, playback_advance_during_gesture,
-        popup_live_settings, popup_presentation, prefetch_absorb_allowed, relief_orbit_paint_due,
-        revalidate_ready_offsets, should_adopt_shown_offset, stalled_pending_offset,
+        GESTURE_FRAME, MAP_SETTLE, PLAYBACK_PENDING_MAX_WAITS, PlaybackStep,
+        allow_radar_zoom_fallbacks, apply_air_failed, apply_air_ready, cache_absorb_allowed,
+        format_panel_temperature, merge_lookback_offsets, next_playback_step,
+        playback_advance_during_gesture, popup_live_settings, prefetch_absorb_allowed,
+        relief_orbit_paint_due, revalidate_ready_offsets, should_adopt_shown_offset,
+        stalled_pending_offset,
     };
 
     #[test]
-    fn popup_presentation_follows_theme_transparency() {
-        assert_eq!(
-            popup_presentation(true),
-            PopupPresentation {
-                transparent_palette: true,
-            }
-        );
-        assert_eq!(
-            popup_presentation(false),
-            PopupPresentation {
-                transparent_palette: false,
-            }
-        );
+    fn popup_live_settings_leaves_blur_unset() {
         assert_eq!(popup_live_settings().blur, None);
     }
 
@@ -3165,5 +3227,58 @@ mod tests {
         assert!(!pending.contains(&120));
         assert!(pending.contains(&110));
         assert!(pending.contains(&100));
+    }
+
+    fn sample_air() -> AirQuality {
+        AirQuality {
+            current: Some(AirReading {
+                time: "2026-12-05T21:00".into(),
+                us_aqi: Some(38.0),
+                components: [Some(38.0), None, None, None, None, None],
+            }),
+            hourly: Vec::new(),
+            daily: vec![AirDay {
+                date: "2026-12-05".into(),
+                max_aqi: Some(41),
+            }],
+        }
+    }
+
+    #[test]
+    fn air_ready_ignores_stale_generation() {
+        let mut air = None;
+        let mut unavailable = false;
+        assert!(!apply_air_ready(
+            1,
+            2,
+            &mut air,
+            &mut unavailable,
+            sample_air()
+        ));
+        assert!(air.is_none());
+    }
+
+    #[test]
+    fn air_failed_keeps_existing_reading() {
+        let mut air = Some(sample_air());
+        let mut unavailable = false;
+        assert!(apply_air_failed(2, 2, &mut air, &mut unavailable));
+        assert!(unavailable);
+        assert!(air.is_some());
+    }
+
+    #[test]
+    fn air_ready_replaces_cleared_place_reading() {
+        let mut air = None;
+        let mut unavailable = true;
+        assert!(apply_air_ready(
+            2,
+            2,
+            &mut air,
+            &mut unavailable,
+            sample_air()
+        ));
+        assert!(!unavailable);
+        assert_eq!(air.as_ref().unwrap().daily[0].max_aqi, Some(41));
     }
 }

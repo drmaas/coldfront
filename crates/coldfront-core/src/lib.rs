@@ -5,6 +5,7 @@
 //! The COSMIC applet calls this crate directly. The web app keeps a parallel
 //! TypeScript implementation and both run the JSON fixtures in `fixtures/`.
 
+pub mod air;
 pub mod alerts;
 pub mod chart;
 pub mod client;
@@ -20,6 +21,12 @@ pub mod units;
 pub mod weather;
 pub mod zipcode;
 
+pub use air::{
+    AIR_QUALITY_BASE, AIRNOW_HOME, AirDay, AirQuality, AirReading, AqiCategory, POLLUTANTS,
+    Pollutant, air_daily_peaks, air_hourly_next24, air_quality_url, aqi_category, aqi_oneliner,
+    aqi_swatch_rgb, dominant_pollutant, format_air_caption, format_air_facts_line,
+    parse_air_quality, round_air_coordinates, round_aqi,
+};
 pub use alerts::{Alert, parse_alerts};
 pub use chart::{ChartPoint, RangePlacement, chart_points, range_placement};
 pub use client::{HttpClient, forecast_url};

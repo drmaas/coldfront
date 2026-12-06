@@ -21,8 +21,17 @@ import {
   isUsZip,
   latLonToTile,
   nextHours,
+  airDailyPeaks,
+  airHourlyNext24,
+  airQualityUrl,
+  aqiCategory,
+  aqiOneliner,
+  dominantPollutant,
+  parseAirQuality,
+  roundAirCoordinates,
   parseAlerts,
   parseOpenMeteo,
+  roundAqi,
   parseGeocodeSearch,
   parseZippopotam,
   placeFromGeocodeHit,
@@ -168,6 +177,37 @@ const contract = fixture("contract.json") as {
     eureka_ca_latitude: number;
     eureka_ca_longitude: number;
   };
+  air_quality: {
+    base: string;
+    params: Record<string, string>;
+    rounded_latitude: number;
+    rounded_longitude: number;
+    coordinate_rounding: Array<{
+      latitude: number;
+      longitude: number;
+      rounded_latitude: number;
+      rounded_longitude: number;
+    }>;
+  };
+  air: {
+    category_edges: Array<{ input?: number; rounded?: number; category?: string; absent?: boolean }>;
+    dominant: { us_aqi: number; winner: string };
+    daily_sample: { hourly: Array<{ time: string; us_aqi: number | null }>; peaks: Array<{ date: string; max_aqi: number }> };
+    hourly_next24: {
+      anchor: string;
+      hourly: Array<{ time: string; us_aqi: number }>;
+      first_time: string;
+      count: number;
+    };
+    oneliners: Record<string, string>;
+    parse: {
+      current_aqi: number;
+      current_category: string;
+      dominant: string;
+      hourly_count: number;
+      daily: Array<{ date: string; max_aqi: number }>;
+    };
+  };
   open_meteo: { base: string; params: Record<string, string> };
   zips: { valid: string[]; invalid: string[] };
   relief: {
@@ -288,6 +328,80 @@ describe("shared fixtures", () => {
     );
     expect(equal.left).toBeCloseTo(contract.chart.equal_range.left, 3);
     expect(equal.width).toBeCloseTo(contract.chart.equal_range.width, 3);
+  });
+
+  it("matches shared air-quality rules", () => {
+    const air = contract.air;
+    const spec = contract.air_quality;
+
+    const url = new URL(airQualityUrl(45.071, -92.9391));
+    expect(`${url.origin}${url.pathname}`).toBe(spec.base);
+    expect(url.searchParams.get("latitude")).toBe(String(spec.rounded_latitude));
+    expect(url.searchParams.get("longitude")).toBe(String(spec.rounded_longitude));
+    for (const [key, value] of Object.entries(spec.params)) {
+      expect(url.searchParams.get(key)).toBe(value);
+    }
+
+    for (const row of spec.coordinate_rounding) {
+      const rounded = roundAirCoordinates(row.latitude, row.longitude);
+      expect(rounded.latitude).toBe(row.rounded_latitude);
+      expect(rounded.longitude).toBe(row.rounded_longitude);
+    }
+
+    for (const row of air.category_edges) {
+      if (row.absent) {
+        expect(roundAqi(row.input)).toBeNull();
+        expect(roundAqi(null)).toBeNull();
+        continue;
+      }
+      const rounded = row.rounded ?? roundAqi(row.input)!;
+      expect(aqiCategory(rounded)).toBe(row.category);
+    }
+
+    const dominantReading = {
+      time: "2026-01-01T00:00",
+      usAqi: air.dominant.us_aqi,
+      components: [40, 40, 20, null, null, null],
+    };
+    expect(dominantPollutant(dominantReading)?.label).toBe(air.dominant.winner);
+
+    const peaks = airDailyPeaks(
+      air.daily_sample.hourly.map((row) => ({
+        time: row.time,
+        usAqi: row.us_aqi,
+        components: [null, null, null, null, null, null],
+      })),
+    );
+    expect(peaks).toEqual(
+      air.daily_sample.peaks.map((row) => ({ date: row.date, maxAqi: row.max_aqi })),
+    );
+
+    expect(aqiOneliner("Good")).toBe(air.oneliners.Good);
+
+    const next24 = air.hourly_next24;
+    const next = airHourlyNext24(
+      {
+        current: null,
+        hourly: next24.hourly.map((row) => ({
+          time: row.time,
+          usAqi: row.us_aqi,
+          components: [null, null, null, null, null, null],
+        })),
+        daily: [],
+      },
+      next24.anchor,
+    );
+    expect(next).toHaveLength(next24.count);
+    expect(next[0]?.time).toBe(next24.first_time);
+
+    const parsed = parseAirQuality(fixture("open-meteo-air-55115.json"));
+    expect(roundAqi(parsed.current?.usAqi ?? null)).toBe(air.parse.current_aqi);
+    expect(aqiCategory(air.parse.current_aqi)).toBe(air.parse.current_category);
+    expect(dominantPollutant(parsed.current!)?.label).toBe(air.parse.dominant);
+    expect(parsed.hourly).toHaveLength(air.parse.hourly_count);
+    expect(parsed.daily).toEqual(
+      air.parse.daily.map((row) => ({ date: row.date, maxAqi: row.max_aqi })),
+    );
   });
 
   it("sends the same Open-Meteo forecast query as Rust", () => {

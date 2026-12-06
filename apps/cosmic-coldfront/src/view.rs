@@ -205,22 +205,17 @@ fn chip_style(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
     style
 }
 
-/// Solid popup fill. `popup_container` follows `theme.transparent`, which is
-/// the frosted applet color and lets the panel show through.
+/// Popup chrome fill; follows `theme.transparent` like libcosmic's `popup_container`.
 fn popup_fill(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
     let cosmic = theme.cosmic();
-    let surface = cosmic.background(false);
-    let mut fill = Color::from(surface.base);
-    fill.a = 1.0;
-    let mut edge = Color::from(surface.divider);
-    edge.a = 1.0;
+    let surface = cosmic.background(theme.transparent);
     cosmic::widget::container::Style {
         text_color: Some(surface.on.into()),
-        background: Some(fill.into()),
+        background: Some(Color::from(surface.base).into()),
         border: cosmic::iced::Border {
             radius: cosmic.corner_radii.radius_m.into(),
             width: 1.0,
-            color: edge,
+            color: surface.divider.into(),
         },
         shadow: cosmic::iced::Shadow::default(),
         icon_color: Some(surface.on.into()),
@@ -244,15 +239,22 @@ fn place_title(place: &Place) -> String {
     format!("{}, {}", place.city, state)
 }
 
-/// Opaque popup surface with square corners, for the tab body behind tabs.
+/// Opaque tab body so a cached radar layer cannot show through forecast content.
 fn body_fill(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
-    let mut style = popup_fill(theme);
-    style.border = cosmic::iced::Border {
-        width: 0.0,
-        radius: theme.cosmic().corner_radii.radius_0.into(),
-        color: style.border.color,
-    };
-    style
+    let cosmic = theme.cosmic();
+    let surface = cosmic.background(false);
+    cosmic::widget::container::Style {
+        text_color: Some(surface.on.into()),
+        background: Some(Color::from(surface.base).into()),
+        border: cosmic::iced::Border {
+            radius: cosmic.corner_radii.radius_0.into(),
+            width: 0.0,
+            color: surface.divider.into(),
+        },
+        shadow: cosmic::iced::Shadow::default(),
+        icon_color: Some(surface.on.into()),
+        snap: true,
+    }
 }
 
 /// Secondary text mixed into the surface so it mutes in both palettes.

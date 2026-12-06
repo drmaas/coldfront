@@ -7,11 +7,12 @@ use cosmic::iced::keyboard::{self, Modifiers};
 use cosmic::iced::mouse::Button as MouseButton;
 use cosmic::iced::mouse::ScrollDelta;
 use cosmic::iced::platform_specific::shell::wayland::commands::popup::{
-    destroy_popup, get_popup, set_size as set_popup_size,
+    destroy_popup, set_size as set_popup_size,
 };
 use cosmic::iced::window::{self, Id};
 use cosmic::iced::{Event, Limits, Point, Size, Subscription, Task, event};
 use cosmic::prelude::*;
+use cosmic::surface::action::{self, LiveSettings};
 use cosmic::widget;
 use cosmic::widget::segmented_button;
 
@@ -329,12 +330,9 @@ impl cosmic::Application for AppModel {
     }
 
     fn init(
-        mut core: cosmic::Core,
+        core: cosmic::Core,
         _flags: Self::Flags,
     ) -> (Self, Task<cosmic::Action<Self::Message>>) {
-        // Frosted applet colors are translucent. An empty blur set keeps the
-        // opaque palette so the popup does not show the panel through it.
-        core.set_auto_blur(Default::default());
         let config = config::load();
         let active_tab = PopupTab::Current;
         let app = Self {
@@ -429,6 +427,8 @@ impl cosmic::Application for AppModel {
         if self.popup != Some(id) {
             return widget::text("").into();
         }
+        // `popup_container` uses `theme.transparent` for its panel palette on each draw.
+        let _ = popup_presentation(cosmic::theme::active().transparent);
         view::popup(self)
     }
 
@@ -1134,18 +1134,24 @@ impl AppModel {
         let Some(parent) = self.core.main_window_id() else {
             return Task::none();
         };
-        let id = Id::unique();
-        self.popup = Some(id);
-        let mut settings = self
-            .core
-            .applet
-            .get_popup_settings(parent, id, None, None, None);
-        settings.positioner.size_limits = self.popup_limits();
-        let open = get_popup(settings);
+        let open_popup = cosmic::surface::surface_task(action::app_popup(
+            |_| popup_live_settings(),
+            move |app: &mut Self| {
+                let id = Id::unique();
+                app.popup = Some(id);
+                let mut settings = app
+                    .core
+                    .applet
+                    .get_popup_settings(parent, id, None, None, None);
+                settings.positioner.size_limits = app.popup_limits();
+                settings
+            },
+            None,
+        ));
         if self.forecast.is_none() && self.config.has_weather_location() && !self.weather_loading {
-            Task::batch([open, self.start_weather_load(false)])
+            Task::batch([open_popup, self.start_weather_load(false)])
         } else {
-            open
+            open_popup
         }
     }
 
@@ -2932,6 +2938,26 @@ pub(crate) fn revalidate_ready_offsets(
     }
 }
 
+/// Background palette choice for the applet popup, aligned with stock COSMIC applets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PopupPresentation {
+    /// When true, use the theme's transparent (frosted) background palette.
+    transparent_palette: bool,
+}
+
+/// Live Wayland surface overrides for the popup. Leaves blur unset so libcosmic enables
+/// compositor blur when COSMIC applet transparency is on (same as network/audio applets).
+fn popup_live_settings() -> LiveSettings {
+    LiveSettings::default()
+}
+
+/// Maps libcosmic's live `Theme::transparent` flag to the palette `popup_container` uses.
+fn popup_presentation(theme_transparent: bool) -> PopupPresentation {
+    PopupPresentation {
+        transparent_palette: theme_transparent,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -2939,12 +2965,29 @@ mod tests {
     use coldfront_core::{RadarSpeed, applet_radar_interval_ms};
 
     use super::{
-        GESTURE_FRAME, MAP_SETTLE, PLAYBACK_PENDING_MAX_WAITS, PlaybackStep,
+        GESTURE_FRAME, MAP_SETTLE, PLAYBACK_PENDING_MAX_WAITS, PlaybackStep, PopupPresentation,
         allow_radar_zoom_fallbacks, cache_absorb_allowed, format_panel_temperature,
         merge_lookback_offsets, next_playback_step, playback_advance_during_gesture,
-        prefetch_absorb_allowed, relief_orbit_paint_due, revalidate_ready_offsets,
-        should_adopt_shown_offset, stalled_pending_offset,
+        popup_live_settings, popup_presentation, prefetch_absorb_allowed, relief_orbit_paint_due,
+        revalidate_ready_offsets, should_adopt_shown_offset, stalled_pending_offset,
     };
+
+    #[test]
+    fn popup_presentation_follows_theme_transparency() {
+        assert_eq!(
+            popup_presentation(true),
+            PopupPresentation {
+                transparent_palette: true,
+            }
+        );
+        assert_eq!(
+            popup_presentation(false),
+            PopupPresentation {
+                transparent_palette: false,
+            }
+        );
+        assert_eq!(popup_live_settings().blur, None);
+    }
 
     #[test]
     fn panel_temperature_includes_unit() {

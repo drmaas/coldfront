@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  AIR_CATEGORY_LEGEND,
   aqiCategory,
   parseAirQuality,
   type AirQuality,
@@ -28,6 +29,14 @@ function quality(current: AirReading): AirQuality {
   };
 }
 
+function hourlyBlock(html: string): string {
+  const start = html.indexOf('<div class="air-hour-scroll">');
+  const end = html.indexOf('<p class="air-hour-legend">');
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  return html.slice(start, end);
+}
+
 describe("AirSection", () => {
   it("shows the unavailable line when air fails", () => {
     const html = renderToStaticMarkup(
@@ -50,8 +59,8 @@ describe("AirSection", () => {
     expect(html).toContain(String(aqi));
   });
 
-  it("keeps long USG labels in hourly chip text without omitting the category word", () => {
-    const reading: AirReading = {
+  it("puts the full category on hourly chip titles, not inside chip text", () => {
+    const current: AirReading = {
       time: "2026-01-01T12:00",
       usAqi: 118,
       components: [118, 98, null, null, null, null],
@@ -59,15 +68,32 @@ describe("AirSection", () => {
     const html = renderToStaticMarkup(
       <AirSection
         quality={{
-          current: reading,
-          hourly: [{ ...reading, time: "2026-01-01T13:00" }],
+          current,
+          hourly: [
+            current,
+            { ...current, time: "2026-01-01T13:00", usAqi: 120 },
+          ],
           daily: [{ date: "2026-01-01", maxAqi: 118 }],
         }}
         unavailable={false}
         anchorTime="2026-01-01T12:00"
       />,
     );
-    expect(html).toContain("Unhealthy for Sensitive Groups");
+    const block = hourlyBlock(html);
+    expect(block).toContain('title="Unhealthy for Sensitive Groups"');
+    expect(block).toContain('class="air-hour-value"');
+    expect(block).toContain("air-hour-swatch");
+    expect(block).not.toContain("Unhealthy for Sensitive Groups</");
+    expect(html).toContain(`Categories: ${AIR_CATEGORY_LEGEND}`);
+  });
+
+  it("styles hourly chips for horizontal scroll without mid-word breaks", () => {
+    const css = readFileSync(resolve(import.meta.dirname, "styles.css"), "utf8");
+    const block = css.match(/\.air-hour-scroll[\s\S]*?\.air-hour-legend[\s\S]*?}/)?.[0] ?? "";
+    expect(block).toContain("flex: 0 0 auto");
+    expect(block).toContain("white-space: nowrap");
+    expect(block).not.toMatch(/word-break|overflow-wrap/);
+    expect(block).not.toContain("max-width: 9rem");
   });
 
   it("parses the captured Open-Meteo air fixture", () => {

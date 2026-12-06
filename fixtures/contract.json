@@ -310,7 +310,12 @@
       "forecast_days": "5"
     },
     "rounded_latitude": 45.07,
-    "rounded_longitude": -92.94
+    "rounded_longitude": -92.94,
+    "coordinate_rounding": [
+      { "latitude": 45.071, "longitude": -92.9391, "rounded_latitude": 45.07, "rounded_longitude": -92.94 },
+      { "latitude": 45.075, "longitude": -92.935, "rounded_latitude": 45.08, "rounded_longitude": -92.94 },
+      { "latitude": 0, "longitude": -0.005, "rounded_latitude": 0, "rounded_longitude": -0.01 }
+    ]
   },
   "air": {
     "category_edges": [
@@ -353,6 +358,16 @@
       "Unhealthy": "Everyone should cut back on long outdoor exertion.",
       "Very Unhealthy": "Avoid outdoor activity.",
       "Hazardous": "Stay indoors and keep windows closed."
+    },
+    "hourly_next24": {
+      "anchor": "2026-11-17T16:45",
+      "hourly": [
+        { "time": "2026-11-17T15:00", "us_aqi": 30 },
+        { "time": "2026-11-17T16:00", "us_aqi": 38 },
+        { "time": "2026-11-17T17:00", "us_aqi": 40 }
+      ],
+      "first_time": "2026-11-17T16:00",
+      "count": 2
     },
     "parse": {
       "current_aqi": 38,

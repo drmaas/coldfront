@@ -22,11 +22,13 @@ import {
   latLonToTile,
   nextHours,
   airDailyPeaks,
+  airHourlyNext24,
   airQualityUrl,
   aqiCategory,
   aqiOneliner,
   dominantPollutant,
   parseAirQuality,
+  roundAirCoordinates,
   parseAlerts,
   parseOpenMeteo,
   roundAqi,
@@ -175,11 +177,28 @@ const contract = fixture("contract.json") as {
     eureka_ca_latitude: number;
     eureka_ca_longitude: number;
   };
-  air_quality: { base: string; params: Record<string, string>; rounded_latitude: number; rounded_longitude: number };
+  air_quality: {
+    base: string;
+    params: Record<string, string>;
+    rounded_latitude: number;
+    rounded_longitude: number;
+    coordinate_rounding: Array<{
+      latitude: number;
+      longitude: number;
+      rounded_latitude: number;
+      rounded_longitude: number;
+    }>;
+  };
   air: {
     category_edges: Array<{ input?: number; rounded?: number; category?: string; absent?: boolean }>;
     dominant: { us_aqi: number; winner: string };
     daily_sample: { hourly: Array<{ time: string; us_aqi: number | null }>; peaks: Array<{ date: string; max_aqi: number }> };
+    hourly_next24: {
+      anchor: string;
+      hourly: Array<{ time: string; us_aqi: number }>;
+      first_time: string;
+      count: number;
+    };
     oneliners: Record<string, string>;
     parse: {
       current_aqi: number;
@@ -323,8 +342,15 @@ describe("shared fixtures", () => {
       expect(url.searchParams.get(key)).toBe(value);
     }
 
+    for (const row of spec.coordinate_rounding) {
+      const rounded = roundAirCoordinates(row.latitude, row.longitude);
+      expect(rounded.latitude).toBe(row.rounded_latitude);
+      expect(rounded.longitude).toBe(row.rounded_longitude);
+    }
+
     for (const row of air.category_edges) {
       if (row.absent) {
+        expect(roundAqi(row.input)).toBeNull();
         expect(roundAqi(null)).toBeNull();
         continue;
       }
@@ -351,6 +377,22 @@ describe("shared fixtures", () => {
     );
 
     expect(aqiOneliner("Good")).toBe(air.oneliners.Good);
+
+    const next24 = air.hourly_next24;
+    const next = airHourlyNext24(
+      {
+        current: null,
+        hourly: next24.hourly.map((row) => ({
+          time: row.time,
+          usAqi: row.us_aqi,
+          components: [null, null, null, null, null, null],
+        })),
+        daily: [],
+      },
+      next24.anchor,
+    );
+    expect(next).toHaveLength(next24.count);
+    expect(next[0]?.time).toBe(next24.first_time);
 
     const parsed = parseAirQuality(fixture("open-meteo-air-55115.json"));
     expect(roundAqi(parsed.current?.usAqi ?? null)).toBe(air.parse.current_aqi);

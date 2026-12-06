@@ -6,21 +6,21 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use coldfront_core::air::{AirReading, Pollutant};
+use coldfront_core::air::{AirQuality, AirReading, Pollutant};
 use coldfront_core::forecast::{Current, Forecast, Hour};
 use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, RadarLookback, RadarSpeed, RouteTarget, air_daily_peaks,
-    air_quality_url, applet_radar_frames_at, applet_radar_frames_for, applet_radar_interval_ms,
-    aqi_category, aqi_oneliner, band_height, chart_points, cloud_cover_category,
-    compass_direction_16, current_display_condition, day_header_label, day_label, day_list_label,
-    daytime_display_condition, daytime_summary, describe, display_icon, display_temperature,
-    display_wind_mph, dominant_pollutant, fit_ortho_half_extents, forecast_url, format_as_of,
-    format_clock_time, format_radar_clock, hour_display_condition, hour_label, iem_tile_url,
-    is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours, nighttime_summary,
-    parse_air_quality, parse_alerts, parse_geocode_search, parse_open_meteo, parse_route_path,
-    parse_zippopotam, place_from_geocode_hit, range_placement, round_aqi,
-    round_half_away_from_zero, tile_fallbacks, tile_window, web_radar_frames_at,
-    web_radar_frames_for, web_radar_interval_ms, wind_vane_rotation_degrees,
+    air_hourly_next24, air_quality_url, applet_radar_frames_at, applet_radar_frames_for,
+    applet_radar_interval_ms, aqi_category, aqi_oneliner, band_height, chart_points,
+    cloud_cover_category, compass_direction_16, current_display_condition, day_header_label,
+    day_label, day_list_label, daytime_display_condition, daytime_summary, describe, display_icon,
+    display_temperature, display_wind_mph, dominant_pollutant, fit_ortho_half_extents,
+    forecast_url, format_as_of, format_clock_time, format_radar_clock, hour_display_condition,
+    hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours,
+    nighttime_summary, parse_air_quality, parse_alerts, parse_geocode_search, parse_open_meteo,
+    parse_route_path, parse_zippopotam, place_from_geocode_hit, range_placement,
+    round_air_coordinates, round_aqi, round_half_away_from_zero, tile_fallbacks, tile_window,
+    web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms, wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -742,8 +742,17 @@ fn air_quality_rules_match_the_contract() {
         );
     }
 
+    for row in spec["coordinate_rounding"].as_array().unwrap() {
+        let lat = row["latitude"].as_f64().unwrap();
+        let lon = row["longitude"].as_f64().unwrap();
+        let (rounded_lat, rounded_lon) = round_air_coordinates(lat, lon);
+        assert_eq!(rounded_lat, row["rounded_latitude"].as_f64().unwrap());
+        assert_eq!(rounded_lon, row["rounded_longitude"].as_f64().unwrap());
+    }
+
     for row in air["category_edges"].as_array().unwrap() {
         if row["absent"].as_bool() == Some(true) {
+            assert_eq!(round_aqi(Some(row["input"].as_f64().unwrap())), None);
             assert_eq!(round_aqi(None), None);
             continue;
         }
@@ -760,6 +769,26 @@ fn air_quality_rules_match_the_contract() {
 
     assert!(air["non_finite_absent"].as_bool().unwrap());
     assert_eq!(round_aqi(Some(f64::NAN)), None);
+
+    let next24 = &air["hourly_next24"];
+    let sample_hourly: Vec<AirReading> = next24["hourly"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| AirReading {
+            time: row["time"].as_str().unwrap().into(),
+            us_aqi: row.get("us_aqi").and_then(|value| value.as_f64()),
+            components: [None; 6],
+        })
+        .collect();
+    let quality = AirQuality {
+        current: None,
+        hourly: sample_hourly,
+        daily: Vec::new(),
+    };
+    let next = air_hourly_next24(&quality, next24["anchor"].as_str().unwrap());
+    assert_eq!(next.len(), next24["count"].as_u64().unwrap() as usize);
+    assert_eq!(next[0].time, next24["first_time"].as_str().unwrap());
 
     let dominant = &air["dominant"];
     let reading = AirReading {

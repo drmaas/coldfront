@@ -1,6 +1,8 @@
 import {
   AIRNOW_HOME,
+  AIR_CATEGORY_LEGEND,
   POLLUTANT_ORDER,
+  airHourAnchorHour,
   airHourlyNext24,
   aqiCategory,
   aqiOneliner,
@@ -56,16 +58,23 @@ export function AirSection({
               const aqi = roundAqi(row.usAqi);
               if (aqi === null) return null;
               const category = aqiCategory(aqi);
+              const [r, g, b] = aqiSwatchRgb(category);
               return (
-                <div className="air-hour-chip" key={row.time}>
+                <div className="air-hour-chip" key={row.time} title={category}>
                   <span>{formatHourLabel(row.time, anchorTime)}</span>
-                  <strong>
-                    {aqi} {category}
-                  </strong>
+                  <span className="air-hour-aqi">
+                    <span className="air-hour-value">{aqi}</span>
+                    <span
+                      className="air-swatch air-hour-swatch"
+                      style={{ backgroundColor: `rgb(${r}, ${g}, ${b})` }}
+                      aria-hidden="true"
+                    />
+                  </span>
                 </div>
               );
             })}
           </div>
+          <p className="air-hour-legend">Categories: {AIR_CATEGORY_LEGEND}</p>
         </>
       ) : null}
       {quality.daily.length > 0 ? (
@@ -159,7 +168,7 @@ function PollutantGrid({
 }
 
 function formatHourLabel(time: string, anchorTime: string): string {
-  if (time === anchorTime) return "Now";
+  if (time === airHourAnchorHour(anchorTime)) return "Now";
   const hour = Number.parseInt(time.slice(11, 13), 10);
   const meridiem = hour >= 12 ? "p" : "a";
   const display = hour % 12 === 0 ? 12 : hour % 12;

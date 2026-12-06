@@ -19,7 +19,7 @@ const HOURLY_VARS: &str = "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_n
 /// Rounded latitude and longitude for upstream air-quality queries (~1 km).
 #[must_use]
 pub fn round_air_coordinates(latitude: f64, longitude: f64) -> (f64, f64) {
-    let round2 = |value: f64| (value * 100.0).round() / 100.0;
+    let round2 = |value: f64| f64::from(round_half_away_from_zero(value * 100.0)) / 100.0;
     (round2(latitude), round2(longitude))
 }
 
@@ -61,7 +61,7 @@ impl AqiCategory {
 #[must_use]
 pub fn round_aqi(value: Option<f64>) -> Option<i32> {
     let value = value?;
-    if !value.is_finite() {
+    if !value.is_finite() || value < 0.0 {
         return None;
     }
     Some(round_half_away_from_zero(value))
@@ -214,13 +214,24 @@ fn pollutant_index(pollutant: Pollutant) -> usize {
     }
 }
 
-/// Next 24 hourly rows at or after `anchor_time` (ISO local timestamp).
+/// Floor a forecast anchor to the top of its local hour for air hourly rows.
+#[must_use]
+pub fn air_hour_anchor_hour(anchor_time: &str) -> String {
+    if anchor_time.len() >= 13 {
+        format!("{}:00", &anchor_time[..13])
+    } else {
+        anchor_time.to_string()
+    }
+}
+
+/// Next 24 hourly rows at or after the anchor hour (ISO local timestamp).
 #[must_use]
 pub fn air_hourly_next24(quality: &AirQuality, anchor_time: &str) -> Vec<AirReading> {
+    let hour_start = air_hour_anchor_hour(anchor_time);
     quality
         .hourly
         .iter()
-        .filter(|row| row.time.as_str() >= anchor_time)
+        .filter(|row| row.time.as_str() >= hour_start.as_str())
         .take(24)
         .cloned()
         .collect()
@@ -379,8 +390,39 @@ mod tests {
     #[test]
     fn non_finite_aqi_stays_absent() {
         assert_eq!(round_aqi(None), None);
+        assert_eq!(round_aqi(Some(-1.0)), None);
         assert_eq!(round_aqi(Some(f64::NAN)), None);
         assert_eq!(round_aqi(Some(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn air_hourly_next24_floors_anchor_to_hour() {
+        let hourly = vec![
+            AirReading {
+                time: "2026-11-17T15:00".into(),
+                us_aqi: Some(30.0),
+                components: [None; 6],
+            },
+            AirReading {
+                time: "2026-11-17T16:00".into(),
+                us_aqi: Some(38.0),
+                components: [None; 6],
+            },
+            AirReading {
+                time: "2026-11-17T17:00".into(),
+                us_aqi: Some(40.0),
+                components: [None; 6],
+            },
+        ];
+        let quality = AirQuality {
+            current: None,
+            hourly,
+            daily: Vec::new(),
+        };
+        let next = air_hourly_next24(&quality, "2026-11-17T16:45");
+        assert_eq!(next.len(), 2);
+        assert_eq!(next[0].time, "2026-11-17T16:00");
+        assert_eq!(next[1].time, "2026-11-17T17:00");
     }
 
     #[test]

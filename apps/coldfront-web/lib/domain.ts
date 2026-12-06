@@ -118,7 +118,7 @@ export interface AirQuality {
 }
 
 export function roundAirCoordinates(latitude: number, longitude: number): { latitude: number; longitude: number } {
-  const round2 = (value: number) => Math.round(value * 100) / 100;
+  const round2 = (value: number) => roundHalfAwayFromZero(value * 100) / 100;
   return { latitude: round2(latitude), longitude: round2(longitude) };
 }
 
@@ -137,8 +137,18 @@ export function airQualityUrl(latitude: number, longitude: number): string {
 
 export function roundAqi(value: number | null | undefined): number | null {
   if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  if (value < 0) return null;
   return roundHalfAwayFromZero(value);
 }
+
+/** Floor a forecast anchor to the top of its local hour for air hourly rows. */
+export function airHourAnchorHour(anchorTime: string): string {
+  if (anchorTime.length >= 13) return `${anchorTime.slice(0, 13)}:00`;
+  return anchorTime;
+}
+
+export const AIR_CATEGORY_LEGEND =
+  "Good · Moderate · Unhealthy for Sensitive Groups · Unhealthy · Very Unhealthy · Hazardous";
 
 export function aqiCategory(rounded: number): AqiCategoryName {
   if (rounded <= 50) return "Good";
@@ -200,7 +210,8 @@ export function dominantPollutant(reading: AirReading): (typeof POLLUTANT_ORDER)
 }
 
 export function airHourlyNext24(quality: AirQuality, anchorTime: string): AirReading[] {
-  return quality.hourly.filter((row) => row.time >= anchorTime).slice(0, 24);
+  const hourStart = airHourAnchorHour(anchorTime);
+  return quality.hourly.filter((row) => row.time >= hourStart).slice(0, 24);
 }
 
 export function airDailyPeaks(hourly: AirReading[], limit = 5): AirDay[] {

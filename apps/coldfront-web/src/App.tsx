@@ -28,7 +28,11 @@ import {
   type Place,
 } from "../lib/domain";
 import { parseRoutePath, placeFromCoordinates, type RouteTarget } from "../lib/location";
-import { FORECAST_DAY_DETAILS_ID, dayRowButtonA11y } from "./forecastDayA11y";
+import {
+  FORECAST_DAY_DETAILS_ID,
+  dayRowButtonA11y,
+  dayWindSpanProps,
+} from "./forecastDayA11y";
 import { ColdFront, PrecipDrop, WeatherIcon, WindVane, Wordmark } from "./icons";
 import { LocationSearch } from "./LocationSearch";
 import { RadarMap } from "./RadarMap";
@@ -322,13 +326,13 @@ function ForecastBody({
                     <PrecipDrop />
                     {day.precipProbability}%
                   </span>
-                  <span className="day-wind day-wind-full">
+                  <span {...dayWindSpanProps("full")}>
                     {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
                     {day.windMaxKmh !== null
                       ? formatWindReadout(dayWindKmh, dayWindDir, fahrenheit)
                       : "–"}
                   </span>
-                  <span className="day-wind day-wind-compact" aria-hidden="true">
+                  <span {...dayWindSpanProps("compact")}>
                     {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
                     {day.windMaxKmh !== null
                       ? formatHourWindStrip(dayWindKmh, dayWindDir, fahrenheit)

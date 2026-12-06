@@ -21,3 +21,12 @@ export function dayRowButtonA11y(
   }
   return { "aria-pressed": false, "aria-expanded": false };
 }
+
+/** Wide vs narrow wind copy is toggled in CSS; neither span may be aria-hidden. */
+export function dayWindSpanProps(variant: "full" | "compact"): {
+  className: string;
+} {
+  return {
+    className: `day-wind day-wind-${variant}`,
+  };
+}

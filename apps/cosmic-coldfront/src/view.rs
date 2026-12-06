@@ -1557,7 +1557,6 @@ mod tests {
     use crate::app;
 
     const FORECAST_ROW_COLUMN_GAPS: f32 = 7.0;
-    const FORECAST_TAB_SCROLLBAR_RESERVE: f32 = 16.0;
 
     fn forecast_row_fixed_columns_width() -> f32 {
         FORECAST_ROW_DAY_COL
@@ -1575,8 +1574,13 @@ mod tests {
             + button_pad_x * 2.0
     }
 
-    fn forecast_tab_scroll_content_width(popup_width: f32, popup_pad_x: f32) -> f32 {
-        popup_width - popup_pad_x * 2.0 - FORECAST_TAB_SCROLLBAR_RESERVE
+    fn forecast_tab_scroll_content_width(
+        popup_width: f32,
+        popup_pad_x: f32,
+        space_xxs: f32,
+    ) -> f32 {
+        let scrollbar_reserve = 8.0 + space_xxs;
+        popup_width - popup_pad_x * 2.0 - scrollbar_reserve
     }
 
     fn place(city: &str, state: &str, state_abbreviation: &str) -> Place {
@@ -1618,8 +1622,11 @@ mod tests {
         const MIN_RANGE_BAR: f32 = 12.0;
         for density in [Density::Compact, Density::Standard, Density::Spacious] {
             let spacing: Spacing = density.into();
-            let content =
-                forecast_tab_scroll_content_width(app::POPUP_WIDTH, spacing.space_l as f32);
+            let content = forecast_tab_scroll_content_width(
+                app::POPUP_WIDTH,
+                spacing.space_l as f32,
+                spacing.space_xxs as f32,
+            );
             let budget =
                 forecast_row_fixed_budget(spacing.space_xxxs as f32, spacing.space_xs as f32);
             assert!(

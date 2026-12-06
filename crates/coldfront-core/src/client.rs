@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::air::{AirQuality, air_quality_url, parse_air_quality};
 use crate::alerts::Alert;
 use crate::error::Error;
 use crate::forecast::Forecast;
@@ -88,5 +89,12 @@ impl HttpClient {
         let url = format!("https://api.weather.gov/alerts/active?point={latitude},{longitude}");
         let bytes = self.get_bytes(&url).await?;
         crate::alerts::parse_alerts(&bytes)
+    }
+
+    pub async fn air_quality(&self, latitude: f64, longitude: f64) -> Result<AirQuality, Error> {
+        let bytes = self
+            .get_bytes(&air_quality_url(latitude, longitude))
+            .await?;
+        parse_air_quality(&bytes)
     }
 }

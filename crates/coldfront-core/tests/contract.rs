@@ -6,19 +6,21 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use coldfront_core::air::{AirReading, Pollutant};
 use coldfront_core::forecast::{Current, Forecast, Hour};
 use coldfront_core::{
-    LIVE_TILE_MARGIN, OrthoFit, RadarLookback, RadarSpeed, RouteTarget, applet_radar_frames_at,
-    applet_radar_frames_for, applet_radar_interval_ms, band_height, chart_points,
-    cloud_cover_category, compass_direction_16, current_display_condition, day_header_label,
-    day_label, day_list_label, daytime_display_condition, daytime_summary, describe, display_icon,
-    display_temperature, display_wind_mph, fit_ortho_half_extents, forecast_url, format_as_of,
+    LIVE_TILE_MARGIN, OrthoFit, RadarLookback, RadarSpeed, RouteTarget, air_daily_peaks,
+    air_quality_url, applet_radar_frames_at, applet_radar_frames_for, applet_radar_interval_ms,
+    aqi_category, aqi_oneliner, band_height, chart_points, cloud_cover_category,
+    compass_direction_16, current_display_condition, day_header_label, day_label, day_list_label,
+    daytime_display_condition, daytime_summary, describe, display_icon, display_temperature,
+    display_wind_mph, dominant_pollutant, fit_ortho_half_extents, forecast_url, format_as_of,
     format_clock_time, format_radar_clock, hour_display_condition, hour_label, iem_tile_url,
     is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours, nighttime_summary,
-    parse_alerts, parse_geocode_search, parse_open_meteo, parse_route_path, parse_zippopotam,
-    place_from_geocode_hit, range_placement, round_half_away_from_zero, tile_fallbacks,
-    tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
-    wind_vane_rotation_degrees,
+    parse_air_quality, parse_alerts, parse_geocode_search, parse_open_meteo, parse_route_path,
+    parse_zippopotam, place_from_geocode_hit, range_placement, round_aqi,
+    round_half_away_from_zero, tile_fallbacks, tile_window, web_radar_frames_at,
+    web_radar_frames_for, web_radar_interval_ms, wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -701,4 +703,141 @@ fn relief_bands_and_ortho_match_the_contract() {
     );
     close(f64::from(half_w), contain["out_half_w"].as_f64().unwrap());
     close(f64::from(half_h), contain["out_half_h"].as_f64().unwrap());
+}
+
+#[test]
+fn air_quality_rules_match_the_contract() {
+    let contract = contract();
+    let air = &contract["air"];
+    let spec = &contract["air_quality"];
+
+    let url = air_quality_url(45.071, -92.9391);
+    let (base, query) = url.split_once('?').expect("air query");
+    assert_eq!(base, spec["base"].as_str().unwrap());
+    let params: BTreeMap<String, String> = query
+        .split('&')
+        .filter_map(|pair| {
+            pair.split_once('=')
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+        })
+        .collect();
+    let expected: BTreeMap<String, String> = spec["params"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(
+        params.get("latitude").unwrap(),
+        &spec["rounded_latitude"].as_f64().unwrap().to_string()
+    );
+    assert_eq!(
+        params.get("longitude").unwrap(),
+        &spec["rounded_longitude"].as_f64().unwrap().to_string()
+    );
+    for (key, value) in &expected {
+        assert_eq!(
+            params.get(key.as_str()).map(String::as_str),
+            Some(value.as_str())
+        );
+    }
+
+    for row in air["category_edges"].as_array().unwrap() {
+        if row["absent"].as_bool() == Some(true) {
+            assert_eq!(round_aqi(None), None);
+            continue;
+        }
+        let rounded = if let Some(explicit) = row.get("rounded") {
+            explicit.as_i64().unwrap() as i32
+        } else {
+            round_aqi(Some(row["input"].as_f64().unwrap())).unwrap()
+        };
+        assert_eq!(
+            aqi_category(rounded).name(),
+            row["category"].as_str().unwrap()
+        );
+    }
+
+    assert!(air["non_finite_absent"].as_bool().unwrap());
+    assert_eq!(round_aqi(Some(f64::NAN)), None);
+
+    let dominant = &air["dominant"];
+    let reading = AirReading {
+        time: "2026-01-01T00:00".into(),
+        us_aqi: Some(dominant["us_aqi"].as_f64().unwrap()),
+        components: [Some(40.0), Some(40.0), Some(20.0), None, None, None],
+    };
+    assert_eq!(
+        dominant_pollutant(&reading).map(Pollutant::label),
+        Some(dominant["winner"].as_str().unwrap())
+    );
+
+    let sample_rows: Vec<AirReading> = air["daily_sample"]["hourly"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| AirReading {
+            time: row["time"].as_str().unwrap().into(),
+            us_aqi: row.get("us_aqi").and_then(|value| value.as_f64()),
+            components: [None; 6],
+        })
+        .collect();
+    let peaks = air_daily_peaks(&sample_rows, 5);
+    let expected_peaks = air["daily_sample"]["peaks"].as_array().unwrap();
+    assert_eq!(peaks.len(), expected_peaks.len());
+    for (peak, expected_row) in peaks.iter().zip(expected_peaks) {
+        assert_eq!(peak.date, expected_row["date"].as_str().unwrap());
+        assert_eq!(
+            peak.max_aqi,
+            Some(expected_row["max_aqi"].as_i64().unwrap() as i32)
+        );
+    }
+
+    for (category, line) in air["oneliners"].as_object().unwrap() {
+        let category = match category.as_str() {
+            "Good" => aqi_category(0),
+            "Moderate" => aqi_category(51),
+            "Unhealthy for Sensitive Groups" => aqi_category(101),
+            "Unhealthy" => aqi_category(151),
+            "Very Unhealthy" => aqi_category(201),
+            "Hazardous" => aqi_category(301),
+            _ => panic!("unknown category"),
+        };
+        assert_eq!(aqi_oneliner(category, false), line.as_str().unwrap());
+    }
+
+    let parsed_air = parse_air_quality(&fixture("open-meteo-air-55115.json")).expect("parse air");
+    let expect = &air["parse"];
+    assert_eq!(
+        round_aqi(parsed_air.current.as_ref().and_then(|c| c.us_aqi)),
+        Some(expect["current_aqi"].as_i64().unwrap() as i32)
+    );
+    let current = parsed_air.current.as_ref().unwrap();
+    assert_eq!(
+        aqi_category(round_aqi(current.us_aqi).unwrap()).name(),
+        expect["current_category"].as_str().unwrap()
+    );
+    assert_eq!(
+        dominant_pollutant(current).map(Pollutant::label),
+        Some(expect["dominant"].as_str().unwrap())
+    );
+    assert_eq!(
+        parsed_air.hourly.len(),
+        expect["hourly_count"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        parsed_air.daily.len(),
+        expect["daily"].as_array().unwrap().len()
+    );
+    for (day, expected_row) in parsed_air
+        .daily
+        .iter()
+        .zip(expect["daily"].as_array().unwrap())
+    {
+        assert_eq!(day.date, expected_row["date"].as_str().unwrap());
+        assert_eq!(
+            day.max_aqi,
+            Some(expected_row["max_aqi"].as_i64().unwrap() as i32)
+        );
+    }
 }

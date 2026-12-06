@@ -14,12 +14,13 @@ use cosmic::widget;
 use cosmic::widget::svg;
 
 use coldfront_core::{
-    Day, Forecast, Place, SnapshotTransform, chart_points, current_display_condition,
-    day_header_label, day_list_label, daytime_display_condition, daytime_summary,
-    daytime_wind_direction_degrees, display_icon_for_condition, display_temperature, format_as_of,
-    format_clock_time, format_geocode_label, format_hour_wind_strip, format_precip_amount_mm,
-    format_wind_readout, hour_display_condition, hour_label, next_hours, nighttime_summary,
-    range_placement, wind_vane_rotation_degrees,
+    Day, Forecast, POLLUTANTS, Place, SnapshotTransform, aqi_category, aqi_oneliner, chart_points,
+    current_display_condition, day_header_label, day_list_label, daytime_display_condition,
+    daytime_summary, daytime_wind_direction_degrees, display_icon_for_condition,
+    display_temperature, dominant_pollutant, format_air_caption, format_as_of, format_clock_time,
+    format_geocode_label, format_hour_wind_strip, format_precip_amount_mm, format_wind_readout,
+    hour_display_condition, hour_label, next_hours, nighttime_summary, range_placement, round_aqi,
+    wind_vane_rotation_degrees,
 };
 
 use crate::app::{AppModel, Message, PopupTab, RadarMode};
@@ -142,6 +143,7 @@ pub fn popup(app: &AppModel) -> Element<'_, Message> {
         PopupTab::Hourly => hourly_tab(app),
         PopupTab::Forecast => forecast_tab(app),
         PopupTab::Alerts => alerts_tab(app),
+        PopupTab::Air => air_tab(app),
         PopupTab::Settings => settings_tab(app),
     };
 
@@ -321,6 +323,15 @@ fn header(app: &AppModel) -> Element<'_, Message> {
     )
     .gap(spacing.space_xxxs);
 
+    let air_btn = widget::tooltip::tooltip(
+        widget::button::icon(widget::icon::from_name("applications-science-symbolic"))
+            .on_press(Message::SelectTab(PopupTab::Air))
+            .padding(spacing.space_xs),
+        widget::text::body(fl!("tooltip-air")),
+        widget::tooltip::Position::Bottom,
+    )
+    .gap(spacing.space_xxxs);
+
     let alerts_btn = widget::tooltip::tooltip(
         widget::button::icon(widget::icon::from_name(if app.alerts.is_empty() {
             "weather-clear-symbolic"
@@ -346,6 +357,7 @@ fn header(app: &AppModel) -> Element<'_, Message> {
     let actions = widget::Row::new()
         .spacing(spacing.space_xxs)
         .push(refresh_btn)
+        .push(air_btn)
         .push(alerts_btn)
         .push(settings_btn);
 
@@ -462,6 +474,13 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
             .push(stat_cell(fl!("precip"), precip)),
     );
 
+    if let Some(air) = &app.air
+        && let Some(current) = &air.current
+        && let Some(rounded) = round_aqi(current.us_aqi)
+    {
+        col = col.push(widget::text::caption(format_air_caption(rounded)));
+    }
+
     if !app.config.zip.is_empty() {
         col = col.push(widget::text::caption(fl!(
             "zip-label",
@@ -470,6 +489,80 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
     }
 
     col.into()
+}
+
+fn air_tab(app: &AppModel) -> Element<'_, Message> {
+    let spacing = cosmic::theme::spacing();
+    if app.air_unavailable || app.air.is_none() {
+        return widget::Column::new()
+            .spacing(spacing.space_xs)
+            .push(widget::text::title4(fl!("air-title")))
+            .push(widget::text::body(fl!("air-unavailable")))
+            .push(widget::text::caption(fl!("air-forecast-unchanged")))
+            .into();
+    }
+    let air = app.air.as_ref().unwrap();
+    let anchor = app
+        .forecast
+        .as_ref()
+        .map(|forecast| forecast.current.time.as_str())
+        .unwrap_or("");
+    let mut col = widget::Column::new().spacing(spacing.space_s);
+    if let Some(current) = &air.current
+        && let Some(rounded) = round_aqi(current.us_aqi)
+    {
+        let category = aqi_category(rounded);
+        col = col.push(widget::text::title3(format!(
+            "{rounded}   {}",
+            category.name()
+        )));
+        if let Some(pollutant) = dominant_pollutant(current) {
+            col = col.push(widget::text::caption(format!(
+                "{} · {}",
+                fl!("air-model"),
+                pollutant.label()
+            )));
+        } else {
+            col = col.push(widget::text::caption(fl!("air-model")));
+        }
+        col = col.push(widget::text::body(aqi_oneliner(category, false)));
+    }
+    if let Some(current) = &air.current {
+        col = col.push(pollutant_pairs(current));
+    }
+    for day in &air.daily {
+        if let Some(max) = day.max_aqi {
+            let label = if anchor.starts_with(&day.date) {
+                fl!("air-today")
+            } else {
+                day.date.clone()
+            };
+            col = col.push(widget::text::body(format!(
+                "{label}   {max} {}",
+                aqi_category(max).name()
+            )));
+        }
+    }
+    col = col.push(widget::divider::horizontal::default());
+    col = col.push(widget::text::caption(fl!("air-attribution")));
+    col = col.push(widget::button::link(fl!("airnow-map")).on_press(Message::OpenAirNow));
+    col.into()
+}
+
+fn pollutant_pairs(current: &coldfront_core::AirReading) -> Element<'_, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut row = widget::Row::new().spacing(spacing.space_m);
+    for (index, pollutant) in POLLUTANTS.iter().take(4).enumerate() {
+        let value = round_aqi(current.components[index])
+            .map(|aqi| format!("{aqi}"))
+            .unwrap_or_else(|| "—".into());
+        row = row.push(
+            widget::Column::new()
+                .push(widget::text::caption(pollutant.label()))
+                .push(widget::text::body(value)),
+        );
+    }
+    row.into()
 }
 
 fn alerts_tab(app: &AppModel) -> Element<'_, Message> {

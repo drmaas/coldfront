@@ -301,6 +301,73 @@
     "eureka_ca_latitude": 40.80207,
     "eureka_ca_longitude": -124.16367
   },
+  "air_quality": {
+    "base": "https://air-quality-api.open-meteo.com/v1/air-quality",
+    "params": {
+      "current": "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide,pm2_5,pm10,ozone,nitrogen_dioxide,carbon_monoxide,sulphur_dioxide",
+      "hourly": "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide",
+      "timezone": "auto",
+      "forecast_days": "5"
+    },
+    "rounded_latitude": 45.07,
+    "rounded_longitude": -92.94
+  },
+  "air": {
+    "category_edges": [
+      { "input": -1, "absent": true },
+      { "input": 0, "category": "Good" },
+      { "input": 50, "category": "Good" },
+      { "input": 50.5, "rounded": 51, "category": "Moderate" },
+      { "input": 100, "category": "Moderate" },
+      { "input": 100.5, "rounded": 101, "category": "Unhealthy for Sensitive Groups" },
+      { "input": 150, "category": "Unhealthy for Sensitive Groups" },
+      { "input": 150.5, "rounded": 151, "category": "Unhealthy" },
+      { "input": 200, "category": "Unhealthy" },
+      { "input": 200.5, "rounded": 201, "category": "Very Unhealthy" },
+      { "input": 300, "category": "Very Unhealthy" },
+      { "input": 300.5, "rounded": 301, "category": "Hazardous" },
+      { "input": 500, "category": "Hazardous" }
+    ],
+    "non_finite_absent": true,
+    "dominant": {
+      "us_aqi": 40,
+      "winner": "PM2.5"
+    },
+    "daily_sample": {
+      "hourly": [
+        { "time": "2026-06-01T10:00", "us_aqi": 30 },
+        { "time": "2026-06-01T18:00", "us_aqi": 45 },
+        { "time": "2026-06-01T22:00", "us_aqi": null },
+        { "time": "2026-06-02T10:00", "us_aqi": 55 },
+        { "time": "2026-06-02T18:00", "us_aqi": 62 }
+      ],
+      "peaks": [
+        { "date": "2026-06-01", "max_aqi": 45 },
+        { "date": "2026-06-02", "max_aqi": 62 }
+      ]
+    },
+    "oneliners": {
+      "Good": "Air is fine for a normal day outside.",
+      "Moderate": "Unusually sensitive people may want shorter hard exercise outside.",
+      "Unhealthy for Sensitive Groups": "Sensitive groups should shorten outdoor activity.",
+      "Unhealthy": "Everyone should cut back on long outdoor exertion.",
+      "Very Unhealthy": "Avoid outdoor activity.",
+      "Hazardous": "Stay indoors and keep windows closed."
+    },
+    "parse": {
+      "current_aqi": 38,
+      "current_category": "Good",
+      "dominant": "PM2.5",
+      "hourly_count": 120,
+      "daily": [
+        { "date": "2026-12-05", "max_aqi": 41 },
+        { "date": "2026-12-06", "max_aqi": 36 },
+        { "date": "2026-12-07", "max_aqi": 36 },
+        { "date": "2026-12-08", "max_aqi": 50 },
+        { "date": "2026-12-09", "max_aqi": 51 }
+      ]
+    }
+  },
   "open_meteo": {
     "base": "https://api.open-meteo.com/v1/forecast",
     "params": {

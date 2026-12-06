@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::error::Error;
+use crate::units::round_half_away_from_zero;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Official US AirNow site for readings and maps.
+pub const AIRNOW_HOME: &str = "https://www.airnow.gov/";
+
+/// Open-Meteo air-quality API path. Must match `AIR_QUALITY_BASE` in
+/// `apps/coldfront-web/lib/server/proxy.ts` and `fixtures/contract.json`.
+pub const AIR_QUALITY_BASE: &str = "https://air-quality-api.open-meteo.com/v1/air-quality";
+
+const CURRENT_VARS: &str = "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide,pm2_5,pm10,ozone,nitrogen_dioxide,carbon_monoxide,sulphur_dioxide";
+
+const HOURLY_VARS: &str = "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide";
+
+/// Rounded latitude and longitude for upstream air-quality queries (~1 km).
+#[must_use]
+pub fn round_air_coordinates(latitude: f64, longitude: f64) -> (f64, f64) {
+    let round2 = |value: f64| (value * 100.0).round() / 100.0;
+    (round2(latitude), round2(longitude))
+}
+
+/// Build the Open-Meteo air-quality request URL. Matches the Worker `/api/air-quality` route.
+#[must_use]
+pub fn air_quality_url(latitude: f64, longitude: f64) -> String {
+    let (latitude, longitude) = round_air_coordinates(latitude, longitude);
+    format!(
+        "{AIR_QUALITY_BASE}?latitude={latitude}&longitude={longitude}\
+         &current={CURRENT_VARS}&hourly={HOURLY_VARS}&timezone=auto&forecast_days=5"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AqiCategory {
+    Good,
+    Moderate,
+    UnhealthySensitive,
+    Unhealthy,
+    VeryUnhealthy,
+    Hazardous,
+}
+
+impl AqiCategory {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Good => "Good",
+            Self::Moderate => "Moderate",
+            Self::UnhealthySensitive => "Unhealthy for Sensitive Groups",
+            Self::Unhealthy => "Unhealthy",
+            Self::VeryUnhealthy => "Very Unhealthy",
+            Self::Hazardous => "Hazardous",
+        }
+    }
+}
+
+/// Round a finite US AQI sample for display and bucketing. Missing and non-finite stay absent.
+#[must_use]
+pub fn round_aqi(value: Option<f64>) -> Option<i32> {
+    let value = value?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(round_half_away_from_zero(value))
+}
+
+/// AirNow category from a rounded index (already an integer).
+#[must_use]
+pub fn aqi_category(rounded: i32) -> AqiCategory {
+    if rounded <= 50 {
+        AqiCategory::Good
+    } else if rounded <= 100 {
+        AqiCategory::Moderate
+    } else if rounded <= 150 {
+        AqiCategory::UnhealthySensitive
+    } else if rounded <= 200 {
+        AqiCategory::Unhealthy
+    } else if rounded <= 300 {
+        AqiCategory::VeryUnhealthy
+    } else {
+        AqiCategory::Hazardous
+    }
+}
+
+/// ColorVision Assist RGB for category swatches (`r`, `g`, `b` each 0–255).
+#[must_use]
+pub fn aqi_swatch_rgb(category: AqiCategory) -> (u8, u8, u8) {
+    match category {
+        AqiCategory::Good => (158, 255, 145),
+        AqiCategory::Moderate => (255, 201, 5),
+        AqiCategory::UnhealthySensitive => (255, 130, 5),
+        AqiCategory::Unhealthy => (240, 34, 0),
+        AqiCategory::VeryUnhealthy => (137, 9, 151),
+        AqiCategory::Hazardous => (100, 0, 21),
+    }
+}
+
+/// Web facts list: `Air {n} · {category}`.
+#[must_use]
+pub fn format_air_facts_line(rounded: i32) -> String {
+    format!("Air {rounded} · {}", aqi_category(rounded).name())
+}
+
+/// Applet Current caption: `Air {n} {category}`.
+#[must_use]
+pub fn format_air_caption(rounded: i32) -> String {
+    format!("Air {rounded} {}", aqi_category(rounded).name())
+}
+
+/// Short guidance line for the current category.
+#[must_use]
+pub fn aqi_oneliner(category: AqiCategory, sensitive: bool) -> &'static str {
+    let _ = sensitive;
+    match category {
+        AqiCategory::Good => "Air is fine for a normal day outside.",
+        AqiCategory::Moderate => {
+            "Unusually sensitive people may want shorter hard exercise outside."
+        }
+        AqiCategory::UnhealthySensitive => "Sensitive groups should shorten outdoor activity.",
+        AqiCategory::Unhealthy => "Everyone should cut back on long outdoor exertion.",
+        AqiCategory::VeryUnhealthy => "Avoid outdoor activity.",
+        AqiCategory::Hazardous => "Stay indoors and keep windows closed.",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pollutant {
+    Pm25,
+    Ozone,
+    Pm10,
+    No2,
+    Co,
+    So2,
+}
+
+impl Pollutant {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pm25 => "PM2.5",
+            Self::Ozone => "Ozone",
+            Self::Pm10 => "PM10",
+            Self::No2 => "NO2",
+            Self::Co => "CO",
+            Self::So2 => "SO2",
+        }
+    }
+
+    fn current_key(self) -> &'static str {
+        match self {
+            Self::Pm25 => "us_aqi_pm2_5",
+            Self::Ozone => "us_aqi_ozone",
+            Self::Pm10 => "us_aqi_pm10",
+            Self::No2 => "us_aqi_nitrogen_dioxide",
+            Self::Co => "us_aqi_carbon_monoxide",
+            Self::So2 => "us_aqi_sulphur_dioxide",
+        }
+    }
+}
+
+pub const POLLUTANTS: [Pollutant; 6] = [
+    Pollutant::Pm25,
+    Pollutant::Ozone,
+    Pollutant::Pm10,
+    Pollutant::No2,
+    Pollutant::Co,
+    Pollutant::So2,
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirReading {
+    pub time: String,
+    pub us_aqi: Option<f64>,
+    pub components: [Option<f64>; 6],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirDay {
+    pub date: String,
+    pub max_aqi: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirQuality {
+    pub current: Option<AirReading>,
+    pub hourly: Vec<AirReading>,
+    pub daily: Vec<AirDay>,
+}
+
+/// Dominant pollutant: sub-index equal to rounded overall AQI; ties break in standard order.
+#[must_use]
+pub fn dominant_pollutant(reading: &AirReading) -> Option<Pollutant> {
+    let target = round_aqi(reading.us_aqi)?;
+    for pollutant in POLLUTANTS {
+        let index = reading.components[pollutant_index(pollutant)];
+        if round_aqi(index) == Some(target) {
+            return Some(pollutant);
+        }
+    }
+    None
+}
+
+fn pollutant_index(pollutant: Pollutant) -> usize {
+    match pollutant {
+        Pollutant::Pm25 => 0,
+        Pollutant::Ozone => 1,
+        Pollutant::Pm10 => 2,
+        Pollutant::No2 => 3,
+        Pollutant::Co => 4,
+        Pollutant::So2 => 5,
+    }
+}
+
+/// Next 24 hourly rows at or after `anchor_time` (ISO local timestamp).
+#[must_use]
+pub fn air_hourly_next24(quality: &AirQuality, anchor_time: &str) -> Vec<AirReading> {
+    quality
+        .hourly
+        .iter()
+        .filter(|row| row.time.as_str() >= anchor_time)
+        .take(24)
+        .cloned()
+        .collect()
+}
+
+/// Daily peak AQI per local date from hourly `us_aqi` (max finite rounded value).
+#[must_use]
+pub fn air_daily_peaks(hourly: &[AirReading], limit: usize) -> Vec<AirDay> {
+    let mut by_date: BTreeMap<String, Option<i32>> = BTreeMap::new();
+    for row in hourly {
+        let Some(rounded) = round_aqi(row.us_aqi) else {
+            continue;
+        };
+        let date = row.time.get(..10).unwrap_or(&row.time).to_string();
+        by_date
+            .entry(date)
+            .and_modify(|max| {
+                if max.is_none_or(|current| rounded > current) {
+                    *max = Some(rounded);
+                }
+            })
+            .or_insert(Some(rounded));
+    }
+    by_date
+        .into_iter()
+        .take(limit)
+        .map(|(date, max_aqi)| AirDay { date, max_aqi })
+        .collect()
+}
+
+pub fn parse_air_quality(bytes: &[u8]) -> Result<AirQuality, Error> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|err| Error::Parse(err.to_string()))?;
+    let hourly = value
+        .get("hourly")
+        .ok_or_else(|| Error::Parse("missing hourly".into()))?;
+    let times = string_array(hourly, "time")?;
+    if times.is_empty() {
+        return Err(Error::Parse("empty hourly".into()));
+    }
+    if hourly.get("us_aqi").is_none() {
+        return Err(Error::Parse("missing hourly us_aqi".into()));
+    }
+
+    let hourly_rows = parse_reading_rows(hourly, &times)?;
+    let current = value.get("current").map(parse_single_reading).transpose()?;
+    let has_current_aqi = current
+        .as_ref()
+        .and_then(|row| round_aqi(row.us_aqi))
+        .is_some();
+    let has_hourly_aqi = hourly_rows
+        .iter()
+        .any(|row| round_aqi(row.us_aqi).is_some());
+    if !has_current_aqi && !has_hourly_aqi {
+        return Err(Error::Parse("no usable aqi".into()));
+    }
+
+    let daily = air_daily_peaks(&hourly_rows, 5);
+    Ok(AirQuality {
+        current,
+        hourly: hourly_rows,
+        daily,
+    })
+}
+
+fn parse_reading_rows(hourly: &Value, times: &[String]) -> Result<Vec<AirReading>, Error> {
+    let us_aqi = optional_number_array(hourly, "us_aqi", times.len())?;
+    let components = POLLUTANTS.map(|pollutant| {
+        optional_number_array(hourly, pollutant.current_key(), times.len())
+            .unwrap_or_else(|_| (0..times.len()).map(|_| None).collect())
+    });
+    let mut rows = Vec::with_capacity(times.len());
+    for (index, time) in times.iter().enumerate() {
+        rows.push(AirReading {
+            time: time.clone(),
+            us_aqi: us_aqi[index],
+            components: std::array::from_fn(|column| components[column][index]),
+        });
+    }
+    Ok(rows)
+}
+
+fn parse_single_reading(current: &Value) -> Result<AirReading, Error> {
+    let time = current
+        .get("time")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Parse("missing current time".into()))?
+        .to_string();
+    let us_aqi = optional_f64(current.get("us_aqi"));
+    let components = POLLUTANTS.map(|pollutant| optional_f64(current.get(pollutant.current_key())));
+    Ok(AirReading {
+        time,
+        us_aqi,
+        components,
+    })
+}
+
+fn string_array(parent: &Value, key: &str) -> Result<Vec<String>, Error> {
+    let array = parent
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Parse(format!("missing {key}")))?;
+    array
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Parse(format!("bad {key} entry")))
+        })
+        .collect()
+}
+
+fn optional_number_array(parent: &Value, key: &str, len: usize) -> Result<Vec<Option<f64>>, Error> {
+    let Some(array) = parent.get(key).and_then(Value::as_array) else {
+        return Ok((0..len).map(|_| None).collect());
+    };
+    if array.len() != len {
+        return Err(Error::Parse(format!("{key} length mismatch")));
+    }
+    array
+        .iter()
+        .map(|entry| Ok(optional_f64(Some(entry))))
+        .collect()
+}
+
+fn optional_f64(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    let number = value.as_f64()?;
+    if !number.is_finite() {
+        return None;
+    }
+    Some(number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn category_edges_match_airnow() {
+        assert_eq!(aqi_category(0), AqiCategory::Good);
+        assert_eq!(aqi_category(50), AqiCategory::Good);
+        assert_eq!(aqi_category(51), AqiCategory::Moderate);
+        assert_eq!(aqi_category(100), AqiCategory::Moderate);
+        assert_eq!(aqi_category(101), AqiCategory::UnhealthySensitive);
+        assert_eq!(aqi_category(150), AqiCategory::UnhealthySensitive);
+        assert_eq!(aqi_category(151), AqiCategory::Unhealthy);
+        assert_eq!(aqi_category(200), AqiCategory::Unhealthy);
+        assert_eq!(aqi_category(201), AqiCategory::VeryUnhealthy);
+        assert_eq!(aqi_category(300), AqiCategory::VeryUnhealthy);
+        assert_eq!(aqi_category(301), AqiCategory::Hazardous);
+        assert_eq!(aqi_category(500), AqiCategory::Hazardous);
+    }
+
+    #[test]
+    fn non_finite_aqi_stays_absent() {
+        assert_eq!(round_aqi(None), None);
+        assert_eq!(round_aqi(Some(f64::NAN)), None);
+        assert_eq!(round_aqi(Some(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn dominant_pollutant_prefers_pm25_on_tie() {
+        let reading = AirReading {
+            time: "2026-01-01T12:00".into(),
+            us_aqi: Some(40.0),
+            components: [Some(40.0), Some(40.0), Some(20.0), None, None, None],
+        };
+        assert_eq!(dominant_pollutant(&reading), Some(Pollutant::Pm25));
+    }
+}

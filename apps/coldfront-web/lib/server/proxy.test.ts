@@ -67,6 +67,26 @@ describe("api proxy", () => {
     if (alerts.type === "upstream") {
       expect(alerts.upstream.url).toBe("https://api.weather.gov/alerts/active?point=45.071,-92.9391");
     }
+
+    const air = planApi(
+      new URL("https://coldfront.local/api/air-quality?latitude=45.0712&longitude=-92.9391"),
+      undefined,
+    );
+    expect(air.type).toBe("upstream");
+    if (air.type === "upstream") {
+      expect(air.upstream.cacheControl).toBe("public, max-age=1800");
+      const target = new URL(air.upstream.url);
+      expect(target.origin).toBe("https://air-quality-api.open-meteo.com");
+      expect(target.searchParams.get("latitude")).toBe("45.07");
+      expect(target.searchParams.get("longitude")).toBe("-92.94");
+      expect(target.searchParams.get("forecast_days")).toBe("5");
+      expect(target.searchParams.get("timezone")).toBe("auto");
+      expect(target.searchParams.get("hourly")).toContain("us_aqi");
+    }
+    expect(
+      planApi(new URL("https://coldfront.local/api/air-quality?latitude=999&longitude=0"), undefined),
+    ).toMatchObject({ status: 400 });
+
     expect(planApi(new URL("https://coldfront.local/api/other"), undefined)).toMatchObject({ status: 404 });
   });
 

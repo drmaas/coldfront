@@ -36,14 +36,17 @@ const CHART_PAD: f32 = 6.0;
 const MARKER_HEIGHT: f32 = 3.0;
 const RANGE_BAR_HEIGHT: f32 = 10.0;
 const RANGE_BAR_THICKNESS: f32 = 6.0;
-/// Max width for the 10-day condition caption (ellipsis when longer).
-const FORECAST_CONDITION_WIDTH: f32 = 16.0;
 const FORECAST_CONDITION_LINE_HEIGHT: f32 = 17.0;
-const FORECAST_ROW_DAY_COL: f32 = 58.0;
-const FORECAST_ROW_ICON_COL: f32 = 26.0;
-const FORECAST_ROW_POP_COL: f32 = 40.0;
-const FORECAST_ROW_WIND_COL: f32 = 56.0;
-const FORECAST_ROW_TEMP_COL: f32 = 34.0;
+const FORECAST_ROW_DAY_COL: f32 = 48.0;
+const FORECAST_ROW_ICON_COL: f32 = 20.0;
+const FORECAST_ROW_POP_COL: f32 = 32.0;
+/// Fits 12px `15 WNW` after the 10px vane plus the widest column gap (`space_xxxs` on Spacious).
+const FORECAST_ROW_WIND_COL: f32 = 68.0;
+const FORECAST_ROW_TEMP_COL: f32 = 26.0;
+const MIN_FORECAST_RANGE_BAR_WIDTH: f32 = 12.0;
+/// Matches `Scrollbar::new().width(8)` on the forecast tab scroller.
+const FORECAST_TAB_SCROLLBAR_SCROLLER_WIDTH: f32 = 8.0;
+const FORECAST_ROW_COLUMN_GAP_COUNT: f32 = 7.0;
 const HOUR_WIND_ROW_HEIGHT: f32 = 14.0;
 /// The horizontal scrollbar paints over the strip's last row, so keep an empty
 /// band under the hour labels for it to sit on.
@@ -52,6 +55,32 @@ const HOUR_SCROLLBAR_BAND: f32 = 12.0;
 const MAP_CONTROL_SIZE: f32 = 32.0;
 /// Match the pale radar fill `#d5e3ec` that the web canvas uses in light mode.
 const RADAR_STAGE: Color = Color::from_rgb(213.0 / 255.0, 227.0 / 255.0, 236.0 / 255.0);
+
+fn forecast_row_fixed_columns_without_condition() -> f32 {
+    FORECAST_ROW_DAY_COL
+        + FORECAST_ROW_ICON_COL
+        + FORECAST_ROW_POP_COL
+        + FORECAST_ROW_WIND_COL
+        + FORECAST_ROW_TEMP_COL
+        + FORECAST_ROW_TEMP_COL
+}
+
+fn forecast_tab_scrollbar_reserve(space_xxs: f32) -> f32 {
+    FORECAST_TAB_SCROLLBAR_SCROLLER_WIDTH + space_xxs
+}
+
+fn forecast_tab_scroll_content_width(popup_width: f32, popup_pad_x: f32, space_xxs: f32) -> f32 {
+    popup_width - popup_pad_x * 2.0 - forecast_tab_scrollbar_reserve(space_xxs)
+}
+
+/// Space for the condition caption after fixed columns and a minimum range track.
+fn forecast_condition_column_width(content_width: f32, space_xxxs: f32, button_pad_x: f32) -> f32 {
+    let reserved = forecast_row_fixed_columns_without_condition()
+        + FORECAST_ROW_COLUMN_GAP_COUNT * space_xxxs
+        + button_pad_x * 2.0
+        + MIN_FORECAST_RANGE_BAR_WIDTH;
+    (content_width - reserved).max(0.0)
+}
 
 /// Panel temperature type role by panel size tier (matches Tempest).
 fn panel_text(size: cosmic::applet::Size, label: String) -> Element<'static, Message> {
@@ -953,6 +982,16 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
     let scale_max = highs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
     let selected = app.selected_forecast_day;
+    let scroll_content_width = forecast_tab_scroll_content_width(
+        crate::app::POPUP_WIDTH,
+        spacing.space_l as f32,
+        spacing.space_xxs as f32,
+    );
+    let condition_column_width = forecast_condition_column_width(
+        scroll_content_width,
+        spacing.space_xxxs as f32,
+        spacing.space_xs as f32,
+    );
     let mut col = widget::Column::new().spacing(spacing.space_xxxs);
     for (index, day) in forecast.daily.iter().enumerate() {
         let info = daytime_display_condition(forecast, &day.date);
@@ -969,7 +1008,9 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
             if let Some(direction) = wind_dir {
                 wind_row = wind_row.push(wind_vane_icon(direction, 10.0));
             }
-            wind_row = wind_row.push(widget::text::caption(text));
+            wind_row = wind_row.push(
+                widget::text::caption(text).wrapping(cosmic::iced::widget::text::Wrapping::None),
+            );
             wind_row.into()
         } else {
             widget::text::caption("—").into()
@@ -987,7 +1028,7 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
             ))
             .push(
                 widget::text::caption(info.label)
-                    .width(Length::Fixed(FORECAST_CONDITION_WIDTH))
+                    .width(Length::Fixed(condition_column_width))
                     .height(Length::Fixed(FORECAST_CONDITION_LINE_HEIGHT))
                     .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
             )
@@ -1649,31 +1690,19 @@ mod tests {
     use super::*;
     use crate::app;
 
-    const FORECAST_ROW_COLUMN_GAPS: f32 = 7.0;
+    /// Open Sans Regular 12px advance for `Cloudy` (no kerning), plus layout slack.
+    const FORECAST_CONDITION_CLOUDY_ADVANCE_PX: f32 = 38.52;
+    const FORECAST_CONDITION_CAPTION_MARGIN_PX: f32 = 2.0;
+    const FORECAST_CONDITION_MIN_WIDTH_PX: f32 =
+        FORECAST_CONDITION_CLOUDY_ADVANCE_PX + FORECAST_CONDITION_CAPTION_MARGIN_PX;
+    /// Open Sans Regular 12px advance for the widest day wind strip label.
+    const FORECAST_DAY_WIND_STRIP_MAX_WIDTH_PX: f32 = 48.05;
 
-    fn forecast_row_fixed_columns_width() -> f32 {
-        FORECAST_ROW_DAY_COL
-            + FORECAST_ROW_ICON_COL
-            + FORECAST_CONDITION_WIDTH
-            + FORECAST_ROW_POP_COL
-            + FORECAST_ROW_WIND_COL
-            + FORECAST_ROW_TEMP_COL
-            + FORECAST_ROW_TEMP_COL
-    }
-
-    fn forecast_row_fixed_budget(space_xxxs: f32, button_pad_x: f32) -> f32 {
-        forecast_row_fixed_columns_width()
-            + FORECAST_ROW_COLUMN_GAPS * space_xxxs
+    fn forecast_row_fixed_budget(condition_width: f32, space_xxxs: f32, button_pad_x: f32) -> f32 {
+        forecast_row_fixed_columns_without_condition()
+            + condition_width
+            + FORECAST_ROW_COLUMN_GAP_COUNT * space_xxxs
             + button_pad_x * 2.0
-    }
-
-    fn forecast_tab_scroll_content_width(
-        popup_width: f32,
-        popup_pad_x: f32,
-        space_xxs: f32,
-    ) -> f32 {
-        let scrollbar_reserve = 8.0 + space_xxs;
-        popup_width - popup_pad_x * 2.0 - scrollbar_reserve
     }
 
     fn place(city: &str, state: &str, state_abbreviation: &str) -> Place {
@@ -1709,23 +1738,82 @@ mod tests {
     }
 
     #[test]
-    fn forecast_row_fixed_budget_fits_forecast_tab() {
+    fn forecast_tab_scroll_content_width_reserves_embedded_scrollbar() {
         use cosmic::cosmic_theme::{Density, Spacing};
 
-        const MIN_RANGE_BAR: f32 = 12.0;
-        for density in [Density::Compact, Density::Standard, Density::Spacious] {
+        for (density, expected_content) in [
+            (Density::Compact, 420.0),
+            (Density::Standard, 400.0),
+            (Density::Spacious, 364.0),
+        ] {
             let spacing: Spacing = density.into();
             let content = forecast_tab_scroll_content_width(
                 app::POPUP_WIDTH,
                 spacing.space_l as f32,
                 spacing.space_xxs as f32,
             );
-            let budget =
-                forecast_row_fixed_budget(spacing.space_xxxs as f32, spacing.space_xs as f32);
-            assert!(
-                budget + MIN_RANGE_BAR <= content,
-                "{density:?}: fixed row budget {budget}px leaves less than {MIN_RANGE_BAR}px for the range bar in {content}px content"
+            assert_eq!(
+                content, expected_content,
+                "{density:?}: scroll content width must reserve an embedded 8px scroller plus `space_xxs`"
             );
+        }
+
+        let spacious: Spacing = Density::Spacious.into();
+        let spacious_content = forecast_tab_scroll_content_width(
+            app::POPUP_WIDTH,
+            spacious.space_l as f32,
+            spacious.space_xxs as f32,
+        );
+        let legacy_flat_reserve_content = app::POPUP_WIDTH - spacious.space_l as f32 * 2.0 - 16.0;
+        assert!(
+            legacy_flat_reserve_content > spacious_content,
+            "a flat 16px scrollbar reserve overstates usable width on Spacious ({legacy_flat_reserve_content}px vs {spacious_content}px)"
+        );
+        assert_eq!(
+            legacy_flat_reserve_content - spacious_content,
+            4.0,
+            "Spacious `space_xxs` is 12px, so embedded reserve should be 4px wider than a legacy 16px guess"
+        );
+    }
+
+    #[test]
+    fn forecast_row_fixed_budget_fits_forecast_tab() {
+        use cosmic::cosmic_theme::{Density, Spacing};
+
+        for density in [Density::Compact, Density::Standard, Density::Spacious] {
+            let spacing: Spacing = density.into();
+            let space_xxs = spacing.space_xxs as f32;
+            let space_xxxs = spacing.space_xxxs as f32;
+            let space_xs = spacing.space_xs as f32;
+            let content = forecast_tab_scroll_content_width(
+                app::POPUP_WIDTH,
+                spacing.space_l as f32,
+                space_xxs,
+            );
+            let condition_width = forecast_condition_column_width(content, space_xxxs, space_xs);
+            assert!(
+                condition_width >= FORECAST_CONDITION_MIN_WIDTH_PX,
+                "{density:?}: {condition_width}px condition column is narrower than {}px for a 12px `Cloudy` caption",
+                FORECAST_CONDITION_MIN_WIDTH_PX
+            );
+            let wind_caption_room = FORECAST_ROW_WIND_COL - 10.0 - spacing.space_xxxs as f32;
+            assert!(
+                wind_caption_room >= FORECAST_DAY_WIND_STRIP_MAX_WIDTH_PX,
+                "{density:?}: {wind_caption_room}px wind caption room is narrower than `15 WNW` at 12px"
+            );
+            let budget = forecast_row_fixed_budget(condition_width, space_xxxs, space_xs);
+            assert!(
+                budget + MIN_FORECAST_RANGE_BAR_WIDTH <= content,
+                "{density:?}: fixed row budget {budget}px leaves less than {}px for the range bar in {content}px content",
+                MIN_FORECAST_RANGE_BAR_WIDTH
+            );
+            if space_xxs > 8.0 {
+                let legacy_content = app::POPUP_WIDTH - spacing.space_l as f32 * 2.0 - 16.0;
+                assert!(
+                    legacy_content > content,
+                    "{density:?}: reverting scrollbar reserve to 16px overstates usable scroll width"
+                );
+            }
         }
     }
 }

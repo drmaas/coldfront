@@ -50,6 +50,26 @@ describe("AirSection", () => {
     expect(html).toContain(String(aqi));
   });
 
+  it("keeps long USG labels in hourly chip text without omitting the category word", () => {
+    const reading: AirReading = {
+      time: "2026-01-01T12:00",
+      usAqi: 118,
+      components: [118, 98, null, null, null, null],
+    };
+    const html = renderToStaticMarkup(
+      <AirSection
+        quality={{
+          current: reading,
+          hourly: [{ ...reading, time: "2026-01-01T13:00" }],
+          daily: [{ date: "2026-01-01", maxAqi: 118 }],
+        }}
+        unavailable={false}
+        anchorTime="2026-01-01T12:00"
+      />,
+    );
+    expect(html).toContain("Unhealthy for Sensitive Groups");
+  });
+
   it("parses the captured Open-Meteo air fixture", () => {
     const body = JSON.parse(readFileSync(resolve(fixtures, "open-meteo-air-55115.json"), "utf8"));
     const parsed = parseAirQuality(body);

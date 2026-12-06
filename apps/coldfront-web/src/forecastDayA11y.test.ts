@@ -22,6 +22,7 @@ const NARROW_DAY_ROW_HORIZONTAL_PADDING_PX = 16;
 const NARROW_DAY_NAME_TRACK_MIN_PX = 58;
 const NARROW_DAY_WIND_TRACK_MIN_PX = 72;
 const NARROW_DAY_POP_TRACK_MIN_PX = 46;
+const NARROW_DAY_HIGH_TEMP_TRACK_MIN_PX = 36;
 
 function parseNarrowDayRowTrackMinimumPx(narrowStyles: string): number {
   const block = narrowStyles.match(/\.day-row\s*\{[^}]*grid-template-columns:\s*([^;]+)/);
@@ -111,6 +112,9 @@ describe("10-day forecast day rows", () => {
     expect(tracks[0]).toBeGreaterThanOrEqual(NARROW_DAY_NAME_TRACK_MIN_PX);
     expect(tracks[2]).toBeGreaterThanOrEqual(NARROW_DAY_POP_TRACK_MIN_PX);
     expect(tracks[3]).toBeGreaterThanOrEqual(NARROW_DAY_WIND_TRACK_MIN_PX);
+    expect(tracks[tracks.length - 1]).toBeGreaterThanOrEqual(
+      NARROW_DAY_HIGH_TEMP_TRACK_MIN_PX,
+    );
     expect(narrowStyles).toContain(".day-name { white-space: nowrap; }");
   });
 });

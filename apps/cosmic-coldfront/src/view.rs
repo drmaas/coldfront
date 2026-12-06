@@ -37,12 +37,13 @@ const MARKER_HEIGHT: f32 = 3.0;
 const RANGE_BAR_HEIGHT: f32 = 10.0;
 const RANGE_BAR_THICKNESS: f32 = 6.0;
 const FORECAST_CONDITION_LINE_HEIGHT: f32 = 17.0;
-const FORECAST_ROW_DAY_COL: f32 = 48.0;
+const FORECAST_ROW_DAY_COL: f32 = 50.0;
 const FORECAST_ROW_ICON_COL: f32 = 20.0;
-const FORECAST_ROW_POP_COL: f32 = 32.0;
+const FORECAST_ROW_POP_COL: f32 = 31.0;
 /// Fits 12px `15 WNW` after the 10px vane plus the widest column gap (`space_xxxs` on Spacious).
-const FORECAST_ROW_WIND_COL: f32 = 68.0;
-const FORECAST_ROW_TEMP_COL: f32 = 26.0;
+const FORECAST_ROW_WIND_COL: f32 = 67.0;
+const FORECAST_ROW_LOW_TEMP_COL: f32 = 26.0;
+const FORECAST_ROW_HIGH_TEMP_COL: f32 = 31.0;
 const MIN_FORECAST_RANGE_BAR_WIDTH: f32 = 12.0;
 /// Matches `Scrollbar::new().width(8)` on the forecast tab scroller.
 const FORECAST_TAB_SCROLLBAR_SCROLLER_WIDTH: f32 = 8.0;
@@ -61,8 +62,8 @@ fn forecast_row_fixed_columns_without_condition() -> f32 {
         + FORECAST_ROW_ICON_COL
         + FORECAST_ROW_POP_COL
         + FORECAST_ROW_WIND_COL
-        + FORECAST_ROW_TEMP_COL
-        + FORECAST_ROW_TEMP_COL
+        + FORECAST_ROW_LOW_TEMP_COL
+        + FORECAST_ROW_HIGH_TEMP_COL
 }
 
 fn forecast_tab_scrollbar_reserve(space_xxs: f32) -> f32 {
@@ -1039,11 +1040,12 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
             .push(widget::container(wind_cell).width(Length::Fixed(FORECAST_ROW_WIND_COL)))
             .push(
                 widget::text::caption(format!("{low}°"))
-                    .width(Length::Fixed(FORECAST_ROW_TEMP_COL)),
+                    .width(Length::Fixed(FORECAST_ROW_LOW_TEMP_COL)),
             )
             .push(range_bar(bar.left, bar.width))
             .push(
-                widget::text::body(format!("{high}°")).width(Length::Fixed(FORECAST_ROW_TEMP_COL)),
+                widget::text::body(format!("{high}°"))
+                    .width(Length::Fixed(FORECAST_ROW_HIGH_TEMP_COL)),
             );
         // A button, not a mouse_area: theme hover plus keyboard activation.
         col = col.push(
@@ -1691,12 +1693,18 @@ mod tests {
     use crate::app;
 
     /// Open Sans Regular 12px advance for `Cloudy` (no kerning), plus layout slack.
-    const FORECAST_CONDITION_CLOUDY_ADVANCE_PX: f32 = 38.52;
-    const FORECAST_CONDITION_CAPTION_MARGIN_PX: f32 = 2.0;
-    const FORECAST_CONDITION_MIN_WIDTH_PX: f32 =
-        FORECAST_CONDITION_CLOUDY_ADVANCE_PX + FORECAST_CONDITION_CAPTION_MARGIN_PX;
+    const FORECAST_CONDITION_CLOUDY_ADVANCE_PX: f32 = 38.62;
+    const FORECAST_CONDITION_CAPTION_MARGIN_PX: f32 = 0.5;
+    /// Spacious-derived condition track (364px content); still clears `Cloudy` at 38.619px advance.
+    const FORECAST_CONDITION_SPACIOUS_WIDTH_PX: f32 = 39.0;
+    /// Open Sans Regular 14px body advance for the widest 10-day day label.
+    const FORECAST_DAY_LABEL_MAX_WIDTH_PX: f32 = 49.335;
+    /// Open Sans Regular 14px body advance for the widest high temperature label.
+    const FORECAST_HIGH_TEMP_MAX_WIDTH_PX: f32 = 30.010;
     /// Open Sans Regular 12px advance for the widest day wind strip label.
-    const FORECAST_DAY_WIND_STRIP_MAX_WIDTH_PX: f32 = 48.05;
+    const FORECAST_DAY_WIND_STRIP_MAX_WIDTH_PX: f32 = 48.105;
+    /// Open Sans Regular 12px advance for `100%` precip probability captions.
+    const FORECAST_POP_MAX_WIDTH_PX: f32 = 30.463;
 
     fn forecast_row_fixed_budget(condition_width: f32, space_xxxs: f32, button_pad_x: f32) -> f32 {
         forecast_row_fixed_columns_without_condition()
@@ -1776,10 +1784,33 @@ mod tests {
         );
     }
 
+    fn forecast_row_label_columns_fit_widest_glyphs() {
+        const {
+            assert!(
+                FORECAST_ROW_DAY_COL >= FORECAST_DAY_LABEL_MAX_WIDTH_PX,
+                "day column must fit `Mon 06` and `Wed 06` on one 14px body line"
+            );
+            assert!(
+                FORECAST_ROW_HIGH_TEMP_COL >= FORECAST_HIGH_TEMP_MAX_WIDTH_PX,
+                "high column must fit `100°` and `-40°` on one 14px body line"
+            );
+            assert!(
+                FORECAST_ROW_POP_COL >= FORECAST_POP_MAX_WIDTH_PX,
+                "precip column must fit `100%` on one 12px caption line"
+            );
+        }
+    }
+
+    #[test]
+    fn forecast_row_day_and_high_columns_fit_widest_labels() {
+        forecast_row_label_columns_fit_widest_glyphs();
+    }
+
     #[test]
     fn forecast_row_fixed_budget_fits_forecast_tab() {
         use cosmic::cosmic_theme::{Density, Spacing};
 
+        forecast_row_label_columns_fit_widest_glyphs();
         for density in [Density::Compact, Density::Standard, Density::Spacious] {
             let spacing: Spacing = density.into();
             let space_xxs = spacing.space_xxs as f32;
@@ -1792,10 +1823,16 @@ mod tests {
             );
             let condition_width = forecast_condition_column_width(content, space_xxxs, space_xs);
             assert!(
-                condition_width >= FORECAST_CONDITION_MIN_WIDTH_PX,
-                "{density:?}: {condition_width}px condition column is narrower than {}px for a 12px `Cloudy` caption",
-                FORECAST_CONDITION_MIN_WIDTH_PX
+                condition_width >= FORECAST_CONDITION_CLOUDY_ADVANCE_PX,
+                "{density:?}: {condition_width}px condition column is narrower than {}px `Cloudy` advance at 12px",
+                FORECAST_CONDITION_CLOUDY_ADVANCE_PX
             );
+            if matches!(density, Density::Spacious) {
+                assert!(
+                    (condition_width - FORECAST_CONDITION_SPACIOUS_WIDTH_PX).abs() < 0.01,
+                    "Spacious: condition column should be {FORECAST_CONDITION_SPACIOUS_WIDTH_PX}px with {FORECAST_CONDITION_CAPTION_MARGIN_PX}px slack above `Cloudy` advance"
+                );
+            }
             let wind_caption_room = FORECAST_ROW_WIND_COL - 10.0 - spacing.space_xxxs as f32;
             assert!(
                 wind_caption_room >= FORECAST_DAY_WIND_STRIP_MAX_WIDTH_PX,

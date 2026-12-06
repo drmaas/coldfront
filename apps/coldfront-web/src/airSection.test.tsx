@@ -59,6 +59,29 @@ describe("AirSection", () => {
     expect(html).toContain(String(aqi));
   });
 
+  it("labels the floored anchor hour Now when anchor has minutes", () => {
+    const row: AirReading = {
+      time: "2026-11-17T16:00",
+      usAqi: 38,
+      components: [38, 30, null, null, null, null],
+    };
+    const html = renderToStaticMarkup(
+      <AirSection
+        quality={{
+          current: { ...row, time: "2026-11-17T16:45" },
+          hourly: [row, { ...row, time: "2026-11-17T17:00", usAqi: 40 }],
+          daily: [{ date: "2026-11-17", maxAqi: 40 }],
+        }}
+        unavailable={false}
+        anchorTime="2026-11-17T16:45"
+      />,
+    );
+    const block = hourlyBlock(html);
+    expect(block).toContain("<span>Now</span>");
+    expect(block).toContain("<span>5p</span>");
+    expect(block.indexOf("<span>Now</span>")).toBeLessThan(block.indexOf("<span>5p</span>"));
+  });
+
   it("puts the full category on hourly chip titles, not inside chip text", () => {
     const current: AirReading = {
       time: "2026-01-01T12:00",

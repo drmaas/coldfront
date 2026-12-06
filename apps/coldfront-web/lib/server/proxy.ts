@@ -3,7 +3,7 @@
  * The MapTiler key stays on the server. Callers must not echo upstream URLs.
  */
 
-import { maptilerStyle } from "../domain";
+import { AIR_QUALITY_BASE, maptilerStyle, roundAirCoordinates } from "../domain";
 import {
   mapTileClientKey,
   mapTileSameSiteAllowed,
@@ -24,6 +24,12 @@ export const GEOCODE_UPSTREAM_TIMEOUT_MS = 11_000;
 
 const OPEN_METEO =
   "https://api.open-meteo.com/v1/forecast?current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day&hourly=temperature_2m,weather_code,precipitation_probability,cloud_cover,wind_speed_10m,wind_direction_10m,precipitation,visibility,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,relative_humidity_2m_mean,sunrise,sunset&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto&forecast_days=10";
+
+const AIR_CURRENT =
+  "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide,pm2_5,pm10,ozone,nitrogen_dioxide,carbon_monoxide,sulphur_dioxide";
+
+const AIR_HOURLY =
+  "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide";
 
 export interface Upstream {
   url: string;
@@ -78,6 +84,20 @@ export function planApi(url: URL, maptilerKey: string | undefined): ApiPlan {
       "public, max-age=60",
       "json",
     );
+  }
+  if (path === "/api/air-quality") {
+    const latitude = numberParam(url, "latitude", -90, 90);
+    const longitude = numberParam(url, "longitude", -180, 180);
+    if (latitude === null || longitude === null) return text(400, "latitude and longitude are required");
+    const rounded = roundAirCoordinates(latitude, longitude);
+    const target = new URL(AIR_QUALITY_BASE);
+    target.searchParams.set("latitude", String(rounded.latitude));
+    target.searchParams.set("longitude", String(rounded.longitude));
+    target.searchParams.set("current", AIR_CURRENT);
+    target.searchParams.set("hourly", AIR_HOURLY);
+    target.searchParams.set("timezone", "auto");
+    target.searchParams.set("forecast_days", "5");
+    return upstream(target.toString(), "public, max-age=1800", "json");
   }
   const tile = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(path);
   if (tile) {

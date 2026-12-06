@@ -103,6 +103,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/geocode/search?name=` | Open-Meteo geocoding (`countryCode=US`) | `public, max-age=86400` |
 | `/api/forecast?latitude&longitude` | Open-Meteo forecast | `public, max-age=300` |
 | `/api/alerts?latitude&longitude` | `api.weather.gov` active alerts | `public, max-age=60` |
+| `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`) | `public, max-age=1800` |
 | `/api/map/{z}/{x}/{y}.png` | MapTiler `basic-v2` PNG (`basic-v2-dark` when `?dark=1`) | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |
 
@@ -118,8 +119,8 @@ Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatib
 
 1. For a ZIP route, `GET /api/zip/{zip}` and `GET /api/config` together. Parse with `parseZippopotam`. A 404 becomes "No place found for that ZIP code."
 2. For a coordinate route, restore the cached `Place` from `coldfront-place` when the coordinates match, or build a coordinate-only place for the forecast request.
-3. `GET /api/forecast?latitude=&longitude=` and `GET /api/alerts?latitude=&longitude=` together.
-4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page.
+3. `GET /api/forecast?latitude=&longitude=`, `GET /api/alerts?latitude=&longitude=`, and `GET /api/air-quality?latitude=&longitude=` together.
+4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page. A non-OK air-quality response or JSON that fails `parseAirQuality` marks the air section unavailable and leaves the forecast on screen.
 5. `basemap` is `maptiler` only when `/api/config` says `maptiler`. Otherwise it is `none`.
 
 The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. `RadarMap` receives latitude, longitude, and the basemap flag.

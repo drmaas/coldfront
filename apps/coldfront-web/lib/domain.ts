@@ -71,6 +71,223 @@ export interface Alert {
   senderName: string;
 }
 
+export const AIRNOW_HOME = "https://www.airnow.gov/";
+
+export const AIR_QUALITY_BASE = "https://air-quality-api.open-meteo.com/v1/air-quality";
+
+const AIR_CURRENT_VARS =
+  "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide,pm2_5,pm10,ozone,nitrogen_dioxide,carbon_monoxide,sulphur_dioxide";
+
+const AIR_HOURLY_VARS =
+  "us_aqi,us_aqi_pm2_5,us_aqi_pm10,us_aqi_ozone,us_aqi_nitrogen_dioxide,us_aqi_carbon_monoxide,us_aqi_sulphur_dioxide";
+
+export type AqiCategoryName =
+  | "Good"
+  | "Moderate"
+  | "Unhealthy for Sensitive Groups"
+  | "Unhealthy"
+  | "Very Unhealthy"
+  | "Hazardous";
+
+export type PollutantId = "pm25" | "ozone" | "pm10" | "no2" | "co" | "so2";
+
+export const POLLUTANT_ORDER: Array<{ id: PollutantId; label: string; key: string }> = [
+  { id: "pm25", label: "PM2.5", key: "us_aqi_pm2_5" },
+  { id: "ozone", label: "Ozone", key: "us_aqi_ozone" },
+  { id: "pm10", label: "PM10", key: "us_aqi_pm10" },
+  { id: "no2", label: "NO2", key: "us_aqi_nitrogen_dioxide" },
+  { id: "co", label: "CO", key: "us_aqi_carbon_monoxide" },
+  { id: "so2", label: "SO2", key: "us_aqi_sulphur_dioxide" },
+];
+
+export interface AirReading {
+  time: string;
+  usAqi: number | null;
+  components: Array<number | null>;
+}
+
+export interface AirDay {
+  date: string;
+  maxAqi: number | null;
+}
+
+export interface AirQuality {
+  current: AirReading | null;
+  hourly: AirReading[];
+  daily: AirDay[];
+}
+
+export function roundAirCoordinates(latitude: number, longitude: number): { latitude: number; longitude: number } {
+  const round2 = (value: number) => roundHalfAwayFromZero(value * 100) / 100;
+  return { latitude: round2(latitude), longitude: round2(longitude) };
+}
+
+export function airQualityUrl(latitude: number, longitude: number): string {
+  const rounded = roundAirCoordinates(latitude, longitude);
+  const params = new URLSearchParams({
+    latitude: String(rounded.latitude),
+    longitude: String(rounded.longitude),
+    current: AIR_CURRENT_VARS,
+    hourly: AIR_HOURLY_VARS,
+    timezone: "auto",
+    forecast_days: "5",
+  });
+  return `${AIR_QUALITY_BASE}?${params.toString()}`;
+}
+
+export function roundAqi(value: number | null | undefined): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  if (value < 0) return null;
+  return roundHalfAwayFromZero(value);
+}
+
+/** Floor a forecast anchor to the top of its local hour for air hourly rows. */
+export function airHourAnchorHour(anchorTime: string): string {
+  if (anchorTime.length >= 13) return `${anchorTime.slice(0, 13)}:00`;
+  return anchorTime;
+}
+
+export const AIR_CATEGORY_LEGEND =
+  "Good · Moderate · Unhealthy for Sensitive Groups · Unhealthy · Very Unhealthy · Hazardous";
+
+export function aqiCategory(rounded: number): AqiCategoryName {
+  if (rounded <= 50) return "Good";
+  if (rounded <= 100) return "Moderate";
+  if (rounded <= 150) return "Unhealthy for Sensitive Groups";
+  if (rounded <= 200) return "Unhealthy";
+  if (rounded <= 300) return "Very Unhealthy";
+  return "Hazardous";
+}
+
+export function aqiSwatchRgb(category: AqiCategoryName): [number, number, number] {
+  switch (category) {
+    case "Good":
+      return [158, 255, 145];
+    case "Moderate":
+      return [255, 201, 5];
+    case "Unhealthy for Sensitive Groups":
+      return [255, 130, 5];
+    case "Unhealthy":
+      return [240, 34, 0];
+    case "Very Unhealthy":
+      return [137, 9, 151];
+    default:
+      return [100, 0, 21];
+  }
+}
+
+export function formatAirFactsLine(reading: AirReading): string | null {
+  const aqi = roundAqi(reading.usAqi);
+  if (aqi === null) return null;
+  return `Air ${aqi} · ${aqiCategory(aqi)}`;
+}
+
+export function aqiOneliner(category: AqiCategoryName, sensitive = false): string {
+  void sensitive;
+  switch (category) {
+    case "Good":
+      return "Air is fine for a normal day outside.";
+    case "Moderate":
+      return "Unusually sensitive people may want shorter hard exercise outside.";
+    case "Unhealthy for Sensitive Groups":
+      return "Sensitive groups should shorten outdoor activity.";
+    case "Unhealthy":
+      return "Everyone should cut back on long outdoor exertion.";
+    case "Very Unhealthy":
+      return "Avoid outdoor activity.";
+    default:
+      return "Stay indoors and keep windows closed.";
+  }
+}
+
+export function dominantPollutant(reading: AirReading): (typeof POLLUTANT_ORDER)[number] | null {
+  const target = roundAqi(reading.usAqi);
+  if (target === null) return null;
+  for (let index = 0; index < POLLUTANT_ORDER.length; index++) {
+    if (roundAqi(reading.components[index]) === target) return POLLUTANT_ORDER[index];
+  }
+  return null;
+}
+
+export function airHourlyNext24(quality: AirQuality, anchorTime: string): AirReading[] {
+  const hourStart = airHourAnchorHour(anchorTime);
+  return quality.hourly.filter((row) => row.time >= hourStart).slice(0, 24);
+}
+
+export function airDailyPeaks(hourly: AirReading[], limit = 5): AirDay[] {
+  const byDate = new Map<string, number | null>();
+  for (const row of hourly) {
+    const rounded = roundAqi(row.usAqi);
+    if (rounded === null) continue;
+    const date = row.time.slice(0, 10);
+    const current = byDate.get(date);
+    if (current === undefined || current === null || rounded > current) {
+      byDate.set(date, rounded);
+    }
+  }
+  return [...byDate.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .slice(0, limit)
+    .map(([date, maxAqi]) => ({ date, maxAqi }));
+}
+
+export function parseAirQuality(body: unknown): AirQuality {
+  const value = record(body, "body");
+  const hourly = record(value.hourly, "hourly");
+  const times = stringArray(hourly, "time");
+  if (times.length === 0) throw new Error("empty hourly");
+  if (!Array.isArray(hourly.us_aqi)) throw new Error("missing hourly us_aqi");
+
+  const hourlyRows = parseAirReadingRows(hourly, times);
+  const currentValue = value.current;
+  const current =
+    currentValue !== undefined && isRecord(currentValue) ? parseAirReading(currentValue) : null;
+
+  const hasCurrent = current !== null && roundAqi(current.usAqi) !== null;
+  const hasHourly = hourlyRows.some((row) => roundAqi(row.usAqi) !== null);
+  if (!hasCurrent && !hasHourly) throw new Error("no usable aqi");
+
+  return {
+    current,
+    hourly: hourlyRows,
+    daily: airDailyPeaks(hourlyRows, 5),
+  };
+}
+
+function parseAirReadingRows(hourly: Record<string, unknown>, times: string[]): AirReading[] {
+  const usAqi = optionalAirNumberArray(hourly, "us_aqi", times.length);
+  const components = POLLUTANT_ORDER.map((pollutant) =>
+    optionalAirNumberArray(hourly, pollutant.key, times.length),
+  );
+  return times.map((time, index) => ({
+    time,
+    usAqi: usAqi[index] ?? null,
+    components: components.map((column) => column[index] ?? null),
+  }));
+}
+
+function parseAirReading(current: Record<string, unknown>): AirReading {
+  const time = requiredString(current, "time");
+  const usAqi = optionalFiniteNumber(current.us_aqi);
+  const components = POLLUTANT_ORDER.map((pollutant) => optionalFiniteNumber(current[pollutant.key]));
+  return { time, usAqi, components };
+}
+
+function optionalAirNumberArray(
+  value: Record<string, unknown>,
+  key: string,
+  length: number,
+): Array<number | null> {
+  const item = value[key];
+  if (!Array.isArray(item) || item.length !== length) return Array.from({ length }, () => null);
+  return item.map((entry) => optionalFiniteNumber(entry));
+}
+
+function optionalFiniteNumber(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return value;
+}
+
 export interface WeatherInfo {
   label: string;
   icon: string;

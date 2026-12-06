@@ -19,6 +19,9 @@ const NARROW_FORECAST_CONTENT_WIDTH_PX = 342;
 const NARROW_DAY_ROW_GAP_PX = 4;
 const NARROW_DAY_ROW_COLUMN_GAPS = 6;
 const NARROW_DAY_ROW_HORIZONTAL_PADDING_PX = 16;
+const NARROW_DAY_NAME_TRACK_MIN_PX = 58;
+const NARROW_DAY_WIND_TRACK_MIN_PX = 72;
+const NARROW_DAY_POP_TRACK_MIN_PX = 46;
 
 function parseNarrowDayRowTrackMinimumPx(narrowStyles: string): number {
   const block = narrowStyles.match(/\.day-row\s*\{[^}]*grid-template-columns:\s*([^;]+)/);
@@ -34,6 +37,19 @@ function parseNarrowDayRowTrackMinimumPx(narrowStyles: string): number {
     const px = match[1] ?? match[2];
     return sum + Number(px);
   }, 0);
+}
+
+function parseNarrowDayRowTrackPx(narrowStyles: string): number[] {
+  const block = narrowStyles.match(/\.day-row\s*\{[^}]*grid-template-columns:\s*([^;]+)/);
+  if (!block) {
+    throw new Error("narrow .day-row grid-template-columns not found");
+  }
+  const tracks = block[1].trim();
+  const widths = [...tracks.matchAll(/(?:^|\s)(\d+(?:\.\d+)?)px|minmax\((\d+(?:\.\d+)?)px/g)];
+  if (widths.length === 0) {
+    throw new Error(`could not parse day-row tracks: ${tracks}`);
+  }
+  return widths.map((match) => Number(match[1] ?? match[2]));
 }
 
 describe("10-day forecast day rows", () => {
@@ -91,5 +107,10 @@ describe("10-day forecast day rows", () => {
       NARROW_DAY_ROW_COLUMN_GAPS * NARROW_DAY_ROW_GAP_PX +
       NARROW_DAY_ROW_HORIZONTAL_PADDING_PX;
     expect(rowMinimum).toBeLessThanOrEqual(NARROW_FORECAST_CONTENT_WIDTH_PX);
+    const tracks = parseNarrowDayRowTrackPx(narrowStyles);
+    expect(tracks[0]).toBeGreaterThanOrEqual(NARROW_DAY_NAME_TRACK_MIN_PX);
+    expect(tracks[2]).toBeGreaterThanOrEqual(NARROW_DAY_POP_TRACK_MIN_PX);
+    expect(tracks[3]).toBeGreaterThanOrEqual(NARROW_DAY_WIND_TRACK_MIN_PX);
+    expect(narrowStyles).toContain(".day-name { white-space: nowrap; }");
   });
 });

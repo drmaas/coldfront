@@ -36,11 +36,12 @@ const MARKER_HEIGHT: f32 = 3.0;
 const RANGE_BAR_HEIGHT: f32 = 10.0;
 const RANGE_BAR_THICKNESS: f32 = 6.0;
 const FORECAST_CONDITION_LINE_HEIGHT: f32 = 17.0;
-const FORECAST_ROW_DAY_COL: f32 = 58.0;
-const FORECAST_ROW_ICON_COL: f32 = 24.0;
-const FORECAST_ROW_POP_COL: f32 = 34.0;
-const FORECAST_ROW_WIND_COL: f32 = 46.0;
-const FORECAST_ROW_TEMP_COL: f32 = 32.0;
+const FORECAST_ROW_DAY_COL: f32 = 48.0;
+const FORECAST_ROW_ICON_COL: f32 = 20.0;
+const FORECAST_ROW_POP_COL: f32 = 32.0;
+/// Fits 12px `15 WNW` after the 10px vane plus the widest column gap (`space_xxxs` on Spacious).
+const FORECAST_ROW_WIND_COL: f32 = 68.0;
+const FORECAST_ROW_TEMP_COL: f32 = 26.0;
 const MIN_FORECAST_RANGE_BAR_WIDTH: f32 = 12.0;
 /// Matches `Scrollbar::new().width(8)` on the forecast tab scroller.
 const FORECAST_TAB_SCROLLBAR_SCROLLER_WIDTH: f32 = 8.0;
@@ -914,7 +915,9 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
             if let Some(direction) = wind_dir {
                 wind_row = wind_row.push(wind_vane_icon(direction, 10.0));
             }
-            wind_row = wind_row.push(widget::text::caption(text));
+            wind_row = wind_row.push(
+                widget::text::caption(text).wrapping(cosmic::iced::widget::text::Wrapping::None),
+            );
             wind_row.into()
         } else {
             widget::text::caption("—").into()
@@ -1594,8 +1597,13 @@ mod tests {
     use super::*;
     use crate::app;
 
-    /// Minimum width for a 12px caption to show `Cloudy` without ellipsis.
-    const FORECAST_CONDITION_CLOUDY_MIN_WIDTH: f32 = 38.0;
+    /// Open Sans Regular 12px advance for `Cloudy` (no kerning), plus layout slack.
+    const FORECAST_CONDITION_CLOUDY_ADVANCE_PX: f32 = 38.52;
+    const FORECAST_CONDITION_CAPTION_MARGIN_PX: f32 = 2.0;
+    const FORECAST_CONDITION_MIN_WIDTH_PX: f32 =
+        FORECAST_CONDITION_CLOUDY_ADVANCE_PX + FORECAST_CONDITION_CAPTION_MARGIN_PX;
+    /// Open Sans Regular 12px advance for the widest day wind strip label.
+    const FORECAST_DAY_WIND_STRIP_MAX_WIDTH_PX: f32 = 48.05;
 
     fn forecast_row_fixed_budget(condition_width: f32, space_xxxs: f32, button_pad_x: f32) -> f32 {
         forecast_row_fixed_columns_without_condition()
@@ -1637,23 +1645,41 @@ mod tests {
     }
 
     #[test]
-    fn forecast_tab_scrollbar_reserve_includes_scroller_and_padding() {
+    fn forecast_tab_scroll_content_width_reserves_embedded_scrollbar() {
         use cosmic::cosmic_theme::{Density, Spacing};
 
-        for density in [Density::Compact, Density::Standard, Density::Spacious] {
+        for (density, expected_content) in [
+            (Density::Compact, 420.0),
+            (Density::Standard, 400.0),
+            (Density::Spacious, 364.0),
+        ] {
             let spacing: Spacing = density.into();
-            let space_xxs = spacing.space_xxs as f32;
+            let content = forecast_tab_scroll_content_width(
+                app::POPUP_WIDTH,
+                spacing.space_l as f32,
+                spacing.space_xxs as f32,
+            );
             assert_eq!(
-                forecast_tab_scrollbar_reserve(space_xxs),
-                FORECAST_TAB_SCROLLBAR_SCROLLER_WIDTH + space_xxs,
-                "{density:?}: reserve must track scroller width plus horizontal scrollbar padding"
+                content, expected_content,
+                "{density:?}: scroll content width must reserve an embedded 8px scroller plus `space_xxs`"
             );
         }
-        let spacious_xxs = Spacing::from(Density::Spacious).space_xxs as f32;
-        assert_ne!(
-            forecast_tab_scrollbar_reserve(spacious_xxs),
-            16.0,
-            "legacy flat 16px reserve is wrong on Spacious density"
+
+        let spacious: Spacing = Density::Spacious.into();
+        let spacious_content = forecast_tab_scroll_content_width(
+            app::POPUP_WIDTH,
+            spacious.space_l as f32,
+            spacious.space_xxs as f32,
+        );
+        let legacy_flat_reserve_content = app::POPUP_WIDTH - spacious.space_l as f32 * 2.0 - 16.0;
+        assert!(
+            legacy_flat_reserve_content > spacious_content,
+            "a flat 16px scrollbar reserve overstates usable width on Spacious ({legacy_flat_reserve_content}px vs {spacious_content}px)"
+        );
+        assert_eq!(
+            legacy_flat_reserve_content - spacious_content,
+            4.0,
+            "Spacious `space_xxs` is 12px, so embedded reserve should be 4px wider than a legacy 16px guess"
         );
     }
 
@@ -1673,8 +1699,14 @@ mod tests {
             );
             let condition_width = forecast_condition_column_width(content, space_xxxs, space_xs);
             assert!(
-                condition_width >= FORECAST_CONDITION_CLOUDY_MIN_WIDTH,
-                "{density:?}: {condition_width}px condition column is narrower than a 12px `Cloudy` caption"
+                condition_width >= FORECAST_CONDITION_MIN_WIDTH_PX,
+                "{density:?}: {condition_width}px condition column is narrower than {}px for a 12px `Cloudy` caption",
+                FORECAST_CONDITION_MIN_WIDTH_PX
+            );
+            let wind_caption_room = FORECAST_ROW_WIND_COL - 10.0 - spacing.space_xxxs as f32;
+            assert!(
+                wind_caption_room >= FORECAST_DAY_WIND_STRIP_MAX_WIDTH_PX,
+                "{density:?}: {wind_caption_room}px wind caption room is narrower than `15 WNW` at 12px"
             );
             let budget = forecast_row_fixed_budget(condition_width, space_xxxs, space_xs);
             assert!(

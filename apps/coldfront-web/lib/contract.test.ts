@@ -22,6 +22,7 @@ import {
   latLonToTile,
   nextHours,
   airDailyPeaks,
+  airHourAnchorHour,
   airHourlyNext24,
   airQualityUrl,
   aqiCategory,
@@ -377,6 +378,8 @@ describe("shared fixtures", () => {
     );
 
     expect(aqiOneliner("Good")).toBe(air.oneliners.Good);
+
+    expect(airHourAnchorHour("2026-11-17T16:45")).toBe("2026-11-17T16:00");
 
     const next24 = air.hourly_next24;
     const next = airHourlyNext24(

@@ -396,6 +396,11 @@ mod tests {
     }
 
     #[test]
+    fn air_hour_anchor_hour_floors_minutes() {
+        assert_eq!(air_hour_anchor_hour("2026-11-17T16:45"), "2026-11-17T16:00");
+    }
+
+    #[test]
     fn air_hourly_next24_floors_anchor_to_hour() {
         let hourly = vec![
             AirReading {

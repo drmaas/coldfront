@@ -28,8 +28,8 @@ Do not treat the web app and the applet as one program. They do not share a bina
 - Round display values half away from zero. `-1.5` becomes `-2`. Non-finite input becomes `0`.
 - A US ZIP code is five ASCII digits. Leading zeros count. Reject ZIP+4.
 - Send `Coldfront/0.1 (https://github.com/drmaas/coldfront)` on upstream requests that Coldfront makes itself.
-- Do not log a URL that can contain `MAPTILER_API_KEY`. `HttpClient` errors omit the URL. Keep that property.
-- Do not commit `MAPTILER_API_KEY`. Do not put it in `wrangler.jsonc`, source, or a tracked env file.
+- Do not log a URL that can contain `MAPTILER_API_KEY` or `AIRNOW_API_KEY`. `HttpClient` errors omit the URL. Keep that property.
+- Do not commit `MAPTILER_API_KEY` or `AIRNOW_API_KEY`. Do not put them in `wrangler.jsonc`, source, or a tracked env file.
 - Do not fetch OpenStreetMap tiles unless the applet user turns that setting on. Do not use OSM as the web basemap.
 - Show at most three alerts. A failed alert request must not hide a forecast that already loaded. See [Failures](docs/architecture.md#failures) for the current split.
 - The applet popup tabs are Current, Radar, Hourly, and 10-day, with Settings and Alerts from the header. Radar uses the interactive viewport, not a stacked image above the facts.
@@ -78,6 +78,6 @@ Good: change `round_half_away_from_zero` and `roundHalfAwayFromZero`, update `fi
 
 Bad: change only the React temperature text and leave the applet on the old rounding.
 
-Good: read `MAPTILER_API_KEY` from the Worker env or from cosmic-config.
+Good: read `MAPTILER_API_KEY` or `AIRNOW_API_KEY` from the Worker env or from cosmic-config.
 
 Bad: write the key into `wrangler.jsonc` or into a log line.

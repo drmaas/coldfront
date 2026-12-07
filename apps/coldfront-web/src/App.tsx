@@ -26,6 +26,7 @@ import {
   type Place,
 } from "../lib/domain";
 import { loadForecastByZip, loadForecastForPlace, type ForecastBundle } from "../lib/forecastLoad";
+import { AirQualityMap } from "./AirQualityMap";
 import { AirSection } from "./AirSection";
 import { parseRoutePath, placeFromCoordinates, type RouteTarget } from "../lib/location";
 import {
@@ -35,8 +36,10 @@ import {
 } from "./forecastDayA11y";
 import { ColdFront, PrecipDrop, WeatherIcon, WindVane, Wordmark } from "./icons";
 import { LocationSearch } from "./LocationSearch";
+import { resetMapCamera } from "./mapCamera";
 import { RadarMap } from "./RadarMap";
 import { readStoredPlace, writeStoredPlace } from "./locationStorage";
+import type { Camera } from "./radarCamera";
 import {
   FORECAST_PANEL_AIR_ID,
   FORECAST_PANEL_WEATHER_ID,
@@ -195,7 +198,18 @@ function ForecastBody({
   const fahrenheit = units === "F";
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [view, setView] = useState<ForecastView>("weather");
+  const [mapCamera, setMapCamera] = useState<Camera>(resetMapCamera);
   const { forecast, place } = data;
+  const [cameraPlaceKey, setCameraPlaceKey] = useState(
+    () => `${place.latitude},${place.longitude}`,
+  );
+  const nextCameraPlaceKey = `${place.latitude},${place.longitude}`;
+  // Reset during render so the mounted map seeds the default camera, not the
+  // previous ZIP's pan/zoom (useEffect would be one frame late).
+  if (nextCameraPlaceKey !== cameraPlaceKey) {
+    setCameraPlaceKey(nextCameraPlaceKey);
+    setMapCamera(resetMapCamera());
+  }
   useEffect(() => setSelectedDay(null), [forecast.current.time]);
   const hours = useMemo(() => nextHours(forecast, 24), [forecast]);
   const today = forecast.current.time.slice(0, 10);
@@ -392,16 +406,30 @@ function ForecastBody({
               anchorTime={forecast.current.time}
               showHeading={false}
               labelledBy={FORECAST_TAB_AIR_ID}
+              airNowMeta={data.airNowMeta}
             />
           </section>
         )}
-        <RadarMap
-          latitude={place.latitude}
-          longitude={place.longitude}
-          basemap={data.basemap}
-          dark={dark}
-          timeZone={data.forecast.timezone}
-        />
+        {view === "weather" ? (
+          <RadarMap
+            latitude={place.latitude}
+            longitude={place.longitude}
+            basemap={data.basemap}
+            dark={dark}
+            timeZone={data.forecast.timezone}
+            camera={mapCamera}
+            onCameraSettle={setMapCamera}
+          />
+        ) : (
+          <AirQualityMap
+            latitude={place.latitude}
+            longitude={place.longitude}
+            basemap={data.basemap}
+            dark={dark}
+            camera={mapCamera}
+            onCameraSettle={setMapCamera}
+          />
+        )}
       </div>
     </>
   );

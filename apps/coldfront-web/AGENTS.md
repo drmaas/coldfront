@@ -15,11 +15,11 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Put shared parse, unit, label, and tile rules in `lib/domain.ts`. Put route planning in `lib/server/proxy.ts`. Put page behavior in `src/`.
 - Do not fetch Zippopotam, Open-Meteo, National Weather Service, or MapTiler from a component. Call `/api/*`.
 - IEM radar tiles load in the browser from `iemTileUrl`. Do not proxy them through the Worker unless the architecture file changes too.
-- `MAPTILER_API_KEY` stays a Worker secret. `/api/config` returns `basemap` only. Never return the key.
-- Do not declare that secret in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
+- `MAPTILER_API_KEY` and `AIRNOW_API_KEY` stay Worker secrets. `/api/config` returns `basemap` only. Never return either key.
+- Do not declare those secrets in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
 - Do not log upstream URLs.
 - Accept only `GET` and `HEAD` on `/api/*`.
-- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, air quality 1800, config and errors `no-store`.
+- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, Open-Meteo air quality 1800, AirNow map and observations up to 3600 (Worker Cache API; browser `max-age` = remaining UTC hour, min 60), config and failed AirNow responses `no-store`.
 - Changing a function that the contract test imports requires the same Rust change and a `fixtures/contract.json` update.
 - `OPEN_METEO` in `lib/server/proxy.ts` must keep the same query as `forecast_url` in `coldfront-core`. `fixtures/contract.json` `open_meteo` locks it from both sides.
 - `chartPoints` and `rangePlacement` stay mirrored with `chart_points` and `range_placement` in Rust. Change both and the contract fixture together.
@@ -27,6 +27,7 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Theme preference reads `localStorage` key `coldfront-theme` (`light` | `dark` | `system`). Resolve `system` with `prefers-color-scheme` and set `data-theme` on `document.documentElement` to `light` or `dark` only.
 - Show at most three alerts. An empty list shows "No active alerts".
 - Flat radar stays a 2D canvas. Relief is an optional WebGL2 view of the same frames (`RadarRelief` + `sampleEchoes`). Pan, zoom, recenter, and fullscreen stay shared with Flat. Zoom stays from 5 to 11. Default loop is twelve frames at 750 ms (1h). Timeline lookback (1h / 2h / 3h) and speed next to Play (1× / 2× / 4×) are session-only; reload resets them. Playback starts paused (`initialRadarPlaying`); reduced motion pauses via `playingAfterMotionChange` and never auto-starts; Play stays available. Gestures use `board_transform` until a 50 ms settle; `zoom`/`pan` React state updates only on settle. Tile denoise runs at most four jobs with shown layer first and skips work while gesturing (`setRadarTileGesturing`). Growing lookback fetches new frame tiles before playback steps onto them. The map clock follows the shown frame’s even-minute instant. Do not add three.js.
+- Weather and Air quality share one session map camera (`mapCamera` in `App`): pan/zoom survive tab switches. A place/ZIP change resets to zoom 6 and pan 0. Radar playback state does not transfer to the air tab.
 - After a binding change, run `pnpm exec wrangler types --include-runtime false` and commit `worker-configuration.d.ts`.
 - Keep `pnpm-workspace.yaml` `allowBuilds` for `esbuild` and `workerd`. pnpm 12 blocks those install scripts otherwise.
 
@@ -56,6 +57,8 @@ From the repository root, `just check` includes those steps.
 - Upstream network failure returns 502 `upstream failed`.
 - A non-OK alerts response becomes `[]` in `loadForecast`. A forecast failure rejects the page. Alerts JSON that throws in `parseAlerts` also rejects the page.
 - A non-OK air-quality response or parse failure sets `airUnavailable` in `loadForecastForPlace` and does not reject the page.
+- A missing or failed AirNow observation (`/api/air-now`) keeps the Open-Meteo current reading and does not set `airUnavailable`. A usable observation sets headline AQI/`current` from AirNow and overlays any pollutant AirNow reports; missing pollutants (often NO2/CO/SO2) keep the Open-Meteo current values. Hourly and daily peaks stay on Open-Meteo.
+- `/api/air-map` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`, and share the map-tile per-IP rate limit. Without `AIRNOW_API_KEY` they return 404 and never call AirNow.
 
 ## Example
 

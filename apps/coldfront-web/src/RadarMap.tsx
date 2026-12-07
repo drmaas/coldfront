@@ -72,6 +72,9 @@ interface RadarMapProps {
   /** Resolved color scheme; dark pulls MapTiler `basic-v2-dark` tiles. */
   dark?: boolean;
   timeZone?: string | null;
+  /** Shared with Air quality; App owns pan/zoom across tab switches. */
+  camera: Camera;
+  onCameraSettle: (camera: Camera) => void;
 }
 
 const SETTLE_MS = 50;
@@ -80,7 +83,15 @@ const RELIEF_REBUILD_MS = 100;
 
 type RadarMode = "flat" | "relief";
 
-export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone }: RadarMapProps) {
+export function RadarMap({
+  latitude,
+  longitude,
+  basemap,
+  dark = false,
+  timeZone,
+  camera,
+  onCameraSettle,
+}: RadarMapProps) {
   const cardRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -93,8 +104,8 @@ export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone 
   const [playing, setPlaying] = useState(initialRadarPlaying);
   const playingRef = useRef(playing);
   const [, setReadyTick] = useState(0);
-  const [zoom, setZoom] = useState(6);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(() => camera.zoom);
+  const [pan, setPan] = useState(() => ({ ...camera.pan }));
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -108,6 +119,8 @@ export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone 
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
+  const onCameraSettleRef = useRef(onCameraSettle);
+  onCameraSettleRef.current = onCameraSettle;
   const modeRef = useRef(mode);
   const shownOffsetRef = useRef(0);
   const lookbackForIndexRef = useRef(lookback);
@@ -191,8 +204,10 @@ export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone 
   };
 
   const syncReactCamera = () => {
-    setZoom(zoomRef.current);
-    setPan(panRef.current);
+    const next: Camera = { zoom: zoomRef.current, pan: { ...panRef.current } };
+    setZoom(next.zoom);
+    setPan(next.pan);
+    onCameraSettleRef.current(next);
   };
 
   playingRef.current = playing;
@@ -541,8 +556,11 @@ export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone 
     setReady(false);
     setFailed(false);
     flatReadyRef.current = false;
-    panRef.current = { x: 0, y: 0 };
-    setPan({ x: 0, y: 0 });
+    // App resets camera on place change; adopt that shared view.
+    zoomRef.current = camera.zoom;
+    panRef.current = { ...camera.pan };
+    setZoom(camera.zoom);
+    setPan({ ...camera.pan });
     setEchoes([]);
     setGround(null);
     reliefSceneRef.current = null;
@@ -555,6 +573,8 @@ export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone 
     playbackWaitStartedAt.current = 0;
     lookbackFetchGen.current += 1;
     lookbackFetchInflight.current = false;
+    // camera: only re-seed on place/theme change, not every settle from App
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latitude, longitude, basemap, dark]);
 
   useEffect(() => {
@@ -1060,7 +1080,12 @@ export function RadarMap({ latitude, longitude, basemap, dark = false, timeZone 
       stage.removeEventListener("pointerup", endPointer);
       stage.removeEventListener("pointercancel", endPointer);
       if (gestureRaf) window.cancelAnimationFrame(gestureRaf);
-      if (drawRaf.current) window.cancelAnimationFrame(drawRaf.current);
+      // Must clear the ref after cancel. Strict Mode remounts reuse the ref; a
+      // leftover id makes scheduleDraw think a frame is pending and never paints.
+      if (drawRaf.current) {
+        window.cancelAnimationFrame(drawRaf.current);
+        drawRaf.current = 0;
+      }
       pinch = null;
       mouseDrag = null;
       touchOwns = false;

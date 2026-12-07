@@ -17,7 +17,7 @@ export default {
       return new Response(null, { status: 404 });
     }
     try {
-      return await proxyApi(request, maptilerKey(env), proxyContext(env));
+      return await proxyApi(request, maptilerKey(env), proxyContext(env), airnowKey(env));
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -35,6 +35,12 @@ function maptilerKey(env: Env): string | undefined {
   // Optional secret, deliberately absent from wrangler.jsonc so a deploy works
   // with no key. Generated Env therefore does not list it.
   const value = (env as Env & { MAPTILER_API_KEY?: string }).MAPTILER_API_KEY;
+  return value && value.length > 0 ? value : undefined;
+}
+
+function airnowKey(env: Env): string | undefined {
+  // Optional secret, same pattern as MAPTILER_API_KEY.
+  const value = (env as Env & { AIRNOW_API_KEY?: string }).AIRNOW_API_KEY;
   return value && value.length > 0 ? value : undefined;
 }
 

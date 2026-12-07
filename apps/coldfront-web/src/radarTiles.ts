@@ -222,6 +222,7 @@ export function forEachTileUrl(
   emit: (url: string, x: number, y: number, kind: TileKind) => void,
   margin = 0,
   dark = false,
+  includeRadar = true,
 ): void {
   const x0 = Math.floor(view.left) - margin;
   const y0 = Math.floor(view.top) - margin;
@@ -232,7 +233,7 @@ export function forEachTileUrl(
     for (let y = y0; y <= y1; y += 1) {
       if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
       if (withBasemap) emit(webMapTilePath(view.tileZoom, x, y, dark), x, y, "base");
-      emit(iemTileUrl(layer, view.tileZoom, x, y), x, y, "radar");
+      if (includeRadar) emit(iemTileUrl(layer, view.tileZoom, x, y), x, y, "radar");
     }
   }
 }
@@ -376,6 +377,8 @@ export interface PlaceCachedTilesOptions {
   radarFallbacks?: boolean;
   /** Request MapTiler `basic-v2-dark` tiles when true. */
   dark?: boolean;
+  /** When false, skip radar placements (basemap-only views). */
+  includeRadar?: boolean;
 }
 
 /** Place whatever is already decoded; radar may omit zoom fallbacks when pending. */
@@ -387,6 +390,7 @@ export function placeCachedTiles(
 ): PlacedTile[] {
   const radarFallbacks = options?.radarFallbacks ?? true;
   const dark = options?.dark ?? false;
+  const includeRadar = options?.includeRadar ?? true;
   const placed: PlacedTile[] = [];
   const x0 = Math.floor(view.left);
   const y0 = Math.floor(view.top);
@@ -397,7 +401,9 @@ export function placeCachedTiles(
     for (let y = y0; y <= y1; y += 1) {
       if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
       if (withBasemap) placed.push(...resolveTilePlacements(view, x, y, "base", layer, true, dark));
-      placed.push(...resolveTilePlacements(view, x, y, "radar", layer, radarFallbacks, dark));
+      if (includeRadar) {
+        placed.push(...resolveTilePlacements(view, x, y, "radar", layer, radarFallbacks, dark));
+      }
     }
   }
   return placed;
@@ -436,6 +442,7 @@ export async function fetchViewTiles(
   radarPriority = 0,
   margin = 0,
   dark = false,
+  includeRadar = true,
 ): Promise<void> {
   const radarWaits: Promise<HTMLCanvasElement | null>[] = [];
   const baseWaits: Promise<HTMLImageElement | null>[] = [];
@@ -452,6 +459,7 @@ export async function fetchViewTiles(
     },
     margin,
     dark,
+    includeRadar,
   );
   pumpDenoiseQueue();
   await Promise.all([...radarWaits, ...baseWaits]);

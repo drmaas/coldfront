@@ -1,6 +1,8 @@
 /** SPDX-License-Identifier: GPL-3.0-only */
 
-import { nextPlaybackStep } from "../lib/domain";
+import { nextPlaybackStep, PLAYBACK_PENDING_STALL_MS } from "../lib/domain";
+
+export { PLAYBACK_PENDING_STALL_MS };
 
 export interface RadarFrameOffset {
   offsetMinutes: number;
@@ -34,9 +36,6 @@ export function shouldApplyDeferredFrameIndex(playing: boolean, deferred: number
 export function allowRadarZoomFallbacks(gesturing: boolean, offsetFullyReady: boolean): boolean {
   return gesturing || offsetFullyReady;
 }
-
-/** How long Play may wait on one pending offset before skipping it. */
-export const PLAYBACK_PENDING_STALL_MS = 12_000;
 
 /**
  * When Play has waited long enough on a pending next offset, return that offset

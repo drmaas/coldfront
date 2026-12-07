@@ -6,6 +6,7 @@ import {
   appletRadarFrames,
   appletRadarFramesFor,
   appletRadarIntervalMs,
+  PLAYBACK_PENDING_STALL_MS,
   chartPoints,
   dayLabel,
   describe as describeCode,
@@ -170,6 +171,7 @@ const contract = fixture("contract.json") as {
     applet_2x: number;
     applet_4x: number;
   };
+  playback_pending_stall_ms: number;
   codes: Array<{ code: number; label: string; icon: string }>;
   geocode: {
     eureka_ca_zip: string;
@@ -530,6 +532,7 @@ describe("shared fixtures", () => {
     expect(appletRadarIntervalMs(1)).toBe(intervals.applet_1x);
     expect(appletRadarIntervalMs(2)).toBe(intervals.applet_2x);
     expect(appletRadarIntervalMs(4)).toBe(intervals.applet_4x);
+    expect(PLAYBACK_PENDING_STALL_MS).toBe(contract.playback_pending_stall_ms);
     expect(formatRadarClock(web[0].instantMs, "America/Chicago")).toBe(
       contract.web_first.clock_chicago,
     );

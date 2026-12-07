@@ -12,6 +12,7 @@ use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, RadarLookback, RadarSpeed, RouteTarget, air_daily_peaks,
     air_hourly_next24, air_quality_url, applet_radar_frames_at, applet_radar_frames_for,
     applet_radar_interval_ms, aqi_category, aqi_oneliner, band_height, chart_points,
+    PLAYBACK_PENDING_STALL_MS,
     cloud_cover_category, compass_direction_16, current_display_condition, day_header_label,
     day_label, day_list_label, daytime_display_condition, daytime_summary, describe, display_icon,
     display_temperature, display_wind_mph, dominant_pollutant, fit_ortho_half_extents,
@@ -670,6 +671,10 @@ fn radar_tiles_and_frames_match_the_contract() {
     assert_eq!(
         applet_radar_interval_ms(RadarSpeed::X4),
         intervals["applet_4x"].as_u64().unwrap() as u32
+    );
+    assert_eq!(
+        PLAYBACK_PENDING_STALL_MS,
+        contract["playback_pending_stall_ms"].as_u64().unwrap() as u32
     );
 }
 

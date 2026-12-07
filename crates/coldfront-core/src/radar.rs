@@ -24,6 +24,8 @@ pub const LIVE_TILE_MARGIN: u32 = 2;
 pub const WEB_RADAR_INTERVAL_MS: u32 = 750;
 /// Default applet radar playback interval (1×).
 pub const APPLET_RADAR_INTERVAL_MS: u32 = 800;
+/// Wall-clock time Play may wait on one pending offset before skipping it.
+pub const PLAYBACK_PENDING_STALL_MS: u32 = 12_000;
 /// Web frame step in minutes.
 pub const WEB_RADAR_STEP_MINUTES: u32 = 5;
 /// Applet frame step in minutes (2h and 3h lookbacks).

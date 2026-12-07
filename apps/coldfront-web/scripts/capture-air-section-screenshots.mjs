@@ -60,9 +60,10 @@ for (const shot of shots) {
     document.documentElement.dataset.theme = theme;
   }, shot.theme);
   await page.reload({ waitUntil: "networkidle" });
+  await page.locator("#forecast-tab-air").click();
   await page.locator(".air-section").waitFor({ state: "visible", timeout: 30_000 });
   await page.locator(".air-hour-scroll").waitFor({ state: "visible", timeout: 30_000 });
-  await page.locator(".air-section").screenshot({ path: resolve(outDir, shot.name) });
+  await page.locator(".air-panel").screenshot({ path: resolve(outDir, shot.name) });
   console.log("wrote", shot.name);
 }
 

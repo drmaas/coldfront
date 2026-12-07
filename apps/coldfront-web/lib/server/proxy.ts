@@ -384,9 +384,7 @@ function isKmlishContentType(contentType: string): boolean {
 
 /** True when the sniff window contains a `<kml` element. Bare XML is not enough. */
 export function looksLikeKml(body: ArrayBuffer): boolean {
-  const head = new TextDecoder("utf-8", { fatal: false })
-    .decode(body.slice(0, 512))
-    .replace(/^\uFEFF/, "");
+  const head = new TextDecoder().decode(body.slice(0, 512)).replace(/^\uFEFF/, "");
   return /<kml\b/i.test(head);
 }
 

@@ -16,7 +16,9 @@ import {
 
 function bytes(text: string): ArrayBuffer {
   const encoded = new TextEncoder().encode(text);
-  return encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength);
+  const copy = new ArrayBuffer(encoded.byteLength);
+  new Uint8Array(copy).set(encoded);
+  return copy;
 }
 
 function expectAirNowBrowserCache(control: string) {

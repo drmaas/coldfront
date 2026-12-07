@@ -19,7 +19,7 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Do not declare those secrets in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
 - Do not log upstream URLs.
 - Accept only `GET` and `HEAD` on `/api/*`.
-- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, Open-Meteo air quality 1800, AirNow map and observations up to 3600 (Worker Cache API; browser `max-age` = remaining UTC hour, min 60), config and failed AirNow responses `no-store`.
+- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, Open-Meteo air quality 1800 (Worker Cache API + browser `max-age=1800`), AirNow map and observations up to 3600 (Worker Cache API full hour; browser `max-age` = remaining UTC hour, min 60), config and failed AirNow responses `no-store`.
 - Changing a function that the contract test imports requires the same Rust change and a `fixtures/contract.json` update.
 - `OPEN_METEO` in `lib/server/proxy.ts` must keep the same query as `forecast_url` in `coldfront-core`. `fixtures/contract.json` `open_meteo` locks it from both sides.
 - `chartPoints` and `rangePlacement` stay mirrored with `chart_points` and `range_placement` in Rust. Change both and the contract fixture together.

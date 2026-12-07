@@ -43,8 +43,10 @@ export function airNowBrowserCacheControl(now: Date = new Date()): string {
 
 const MAP_TILE_PATH = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/;
 const AIR_SAME_SITE_PATHS = new Set(["/api/air-map", "/api/air-now"]);
+/** Worker Cache API routes: AirNow plus Open-Meteo air quality. */
+const EDGE_CACHE_PATHS = new Set(["/api/air-map", "/api/air-now", "/api/air-quality"]);
 
-/** Minimal Cache API surface used for AirNow edge caching. */
+/** Minimal Cache API surface used for air edge caching. */
 export interface EdgeCache {
   match(request: Request): Promise<Response | undefined>;
   put(request: Request, response: Response): Promise<void>;
@@ -53,7 +55,7 @@ export interface EdgeCache {
 export interface ProxyContext {
   /** When set, applied to /api/map after the same-site check. */
   mapTileRateLimit?: MapTileRateLimit;
-  /** AirNow response cache. Defaults to `caches.default` when present. */
+  /** Air response cache. Defaults to `caches.default` when present. */
   edgeCache?: EdgeCache;
 }
 
@@ -220,11 +222,20 @@ export async function proxyApi(
   }
 
   const airNowPath = AIR_SAME_SITE_PATHS.has(requestUrl.pathname);
-  const edgeCache = airNowPath ? resolveEdgeCache(context) : null;
-  const cacheKey = airNowPath ? airNowCacheKey(requestUrl) : null;
+  const edgeCachePath = EDGE_CACHE_PATHS.has(requestUrl.pathname);
+  const edgeCache = edgeCachePath ? resolveEdgeCache(context) : null;
+  const cacheKey = edgeCachePath ? airNowCacheKey(requestUrl) : null;
   if (edgeCache && cacheKey) {
     const hit = await edgeCache.match(cacheKey);
-    if (hit) return hit;
+    if (hit) {
+      // AirNow edge TTL is a full hour; refresh browser max-age to the rest of this UTC hour.
+      if (airNowPath) {
+        const headers = new Headers(hit.headers);
+        headers.set("cache-control", airNowBrowserCacheControl());
+        return new Response(hit.body, { status: hit.status, headers });
+      }
+      return hit;
+    }
   }
 
   const isGeocode = plan.upstream.url.includes("geocoding-api.open-meteo.com");
@@ -305,12 +316,21 @@ export async function proxyApi(
     upstreamResponse.headers.get("content-type") ?? defaultContentType(plan.kind),
   );
   headers.set("cache-control", plan.upstream.cacheControl);
-  // Buffer AirNow bodies so we can Cache API put without consuming the stream twice.
+  // Buffer edge-cached bodies so Cache API put does not consume the stream twice.
   if (edgeCache && cacheKey && upstreamResponse.ok) {
     const body = await upstreamResponse.arrayBuffer();
-    const response = new Response(body, { status: upstreamResponse.status, headers });
-    await edgeCache.put(cacheKey, response.clone());
-    return response;
+    const client = new Response(body, { status: upstreamResponse.status, headers });
+    // AirNow: store a full-hour edge TTL; clients still get remaining-hour max-age.
+    let edgeHeaders = headers;
+    if (airNowPath) {
+      edgeHeaders = new Headers(headers);
+      edgeHeaders.set("cache-control", AIRNOW_CACHE_CONTROL);
+    }
+    await edgeCache.put(
+      cacheKey,
+      new Response(body, { status: upstreamResponse.status, headers: edgeHeaders }),
+    );
+    return client;
   }
   return new Response(upstreamResponse.body, { status: upstreamResponse.status, headers });
 }
@@ -478,8 +498,9 @@ function resolveEdgeCache(context?: ProxyContext): EdgeCache | null {
 }
 
 /**
- * Cache key for AirNow routes. No API key. Contour keys include the UTC DATE
- * hour so a new hour does not reuse stale KML under the same BBOX.
+ * Cache key for air edge routes. No API key. Contour keys include the UTC DATE
+ * hour so a new hour does not reuse stale KML under the same BBOX. Observation
+ * and Open-Meteo air keys use rounded coordinates.
  */
 export function airNowCacheKey(requestUrl: URL, now: Date = new Date()): Request {
   const keyUrl = new URL(requestUrl.href);
@@ -494,7 +515,7 @@ export function airNowCacheKey(requestUrl: URL, now: Date = new Date()): Request
       keyUrl.searchParams.set("north", String(rounded.north));
       keyUrl.searchParams.set("DATE", airNowContourDate(now));
     }
-  } else if (keyUrl.pathname === "/api/air-now") {
+  } else if (keyUrl.pathname === "/api/air-now" || keyUrl.pathname === "/api/air-quality") {
     const latitude = numberParam(keyUrl, "latitude", -90, 90);
     const longitude = numberParam(keyUrl, "longitude", -180, 180);
     if (latitude !== null && longitude !== null) {

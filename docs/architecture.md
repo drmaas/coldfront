@@ -54,7 +54,7 @@ flowchart LR
 | `apps/cosmic-coldfront` | COSMIC panel applet. Links `coldfront-core`, talks to upstream hosts itself. Flat radar draws each cached tile on an iced canvas; Relief still rasterizes one board in `coldfront-core`. |
 | `crates/coldfront-core` | Rust domain crate. Web does not call it. `lib/domain.ts` is the parallel copy. |
 
-Web page: current conditions, next 24 hours, 10-day list, radar, up to three alerts, or "No active alerts" when the list is empty. Applet popup: tabbed Current, Radar, Hourly, and 10-day views, with Refresh, Settings, and Alerts from the header. Up to three alerts show in the Alerts view.
+Web page: a Weather / Air quality switcher at the top swaps the main column between current conditions, the next 24 hours, the 10-day list, alerts, and air-quality detail. Radar stays beside both views. Up to three alerts show, or "No active alerts" when the list is empty. Applet popup: tabbed Current, Radar, Hourly, and 10-day views, with Refresh, Settings, and Alerts from the header. Up to three alerts show in the Alerts view.
 
 ## Shared rules
 

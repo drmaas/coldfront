@@ -8,33 +8,30 @@ import {
   aqiOneliner,
   aqiSwatchRgb,
   dominantPollutant,
-  formatAirFactsLine,
   roundAqi,
   type AirQuality,
   type AirReading,
 } from "../lib/domain";
 
-export function airFactsText(quality: AirQuality | null): string | null {
-  const current = quality?.current;
-  if (!current) return null;
-  return formatAirFactsLine(current);
-}
-
 export function AirSection({
   quality,
   unavailable,
   anchorTime,
+  showHeading = true,
+  labelledBy = "air-heading",
 }: {
   quality: AirQuality | null;
   unavailable: boolean;
   anchorTime: string;
+  showHeading?: boolean;
+  labelledBy?: string;
 }) {
   if (unavailable || !quality) {
     return (
-      <section className="air-section" aria-labelledby="air-heading">
-        <h2 id="air-heading">Air &amp; allergies</h2>
+      <section className="air-section" aria-labelledby={labelledBy}>
+        {showHeading ? <h2 id="air-heading">Air &amp; allergies</h2> : null}
         <p className="air-unavailable">Air quality is unavailable right now.</p>
-        <p className="air-unavailable-note">The forecast above is unchanged.</p>
+        <p className="air-unavailable-note">The weather forecast is unaffected.</p>
       </section>
     );
   }
@@ -44,8 +41,8 @@ export function AirSection({
   const hourly = airHourlyNext24(quality, anchorTime);
 
   return (
-    <section className="air-section" aria-labelledby="air-heading">
-      <h2 id="air-heading">Air &amp; allergies</h2>
+    <section className="air-section" aria-labelledby={labelledBy}>
+      {showHeading ? <h2 id="air-heading">Air &amp; allergies</h2> : null}
       {current && currentAqi !== null ? (
         <AirCurrentBlock reading={current} aqi={currentAqi} />
       ) : null}

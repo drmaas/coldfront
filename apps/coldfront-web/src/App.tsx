@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  aqiCategory,
   chartPoints,
   currentDisplayCondition,
   dayHeaderLabel,
@@ -19,12 +20,13 @@ import {
   nighttimeSummary,
   nextHours,
   rangePlacement,
+  roundAqi,
   type Day,
   type Forecast,
   type Place,
 } from "../lib/domain";
 import { loadForecastByZip, loadForecastForPlace, type ForecastBundle } from "../lib/forecastLoad";
-import { AirSection, airFactsText } from "./AirSection";
+import { AirSection } from "./AirSection";
 import { parseRoutePath, placeFromCoordinates, type RouteTarget } from "../lib/location";
 import {
   FORECAST_DAY_DETAILS_ID,
@@ -35,6 +37,14 @@ import { ColdFront, PrecipDrop, WeatherIcon, WindVane, Wordmark } from "./icons"
 import { LocationSearch } from "./LocationSearch";
 import { RadarMap } from "./RadarMap";
 import { readStoredPlace, writeStoredPlace } from "./locationStorage";
+import {
+  FORECAST_PANEL_AIR_ID,
+  FORECAST_PANEL_WEATHER_ID,
+  FORECAST_TAB_AIR_ID,
+  FORECAST_TAB_WEATHER_ID,
+  ViewSwitcher,
+  type ForecastView,
+} from "./ViewSwitcher";
 import {
   applyResolvedTheme,
   readThemePreference,
@@ -184,6 +194,7 @@ function ForecastBody({
 }) {
   const fahrenheit = units === "F";
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const [view, setView] = useState<ForecastView>("weather");
   const { forecast, place } = data;
   useEffect(() => setSelectedDay(null), [forecast.current.time]);
   const hours = useMemo(() => nextHours(forecast, 24), [forecast]);
@@ -209,161 +220,190 @@ function ForecastBody({
     }
   }
   const placeLine = formatPlaceLine(place);
-  const airFacts = airFactsText(data.air);
+  const airAqi = data.air?.current ? roundAqi(data.air.current.usAqi) : null;
+  const airCategory = airAqi === null ? null : aqiCategory(airAqi);
 
   return (
-    <div className="forecast-grid">
-      <section className="conditions">
-        <p className="place">{placeLine}</p>
-        <div className="now">
-          <WeatherIcon name={currentIcon} />
-          <p className="temp">
-            {displayTemperature(current.temperatureC, fahrenheit)}
-            <span>°</span>
-          </p>
-          <p className="condition">{condition.label}</p>
-        </div>
-        <ul className="facts">
-          <li>Feels like {displayTemperature(current.apparentC, fahrenheit)}°</li>
-          <li>
-            High {todayDay ? displayTemperature(todayDay.tempMaxC, fahrenheit) : "–"}° · Low{" "}
-            {todayDay ? displayTemperature(todayDay.tempMinC, fahrenheit) : "–"}°
-          </li>
-          <li className="wind-line">
-            Wind{" "}
-            {windDirection !== null ? <WindVane directionFromDegrees={windDirection} /> : null}
-            {formatWindReadout(current.windKmh, windDirection, fahrenheit)}
-          </li>
-          <li>Humidity {current.humidity}%</li>
-          {airFacts ? <li className="air-facts">{airFacts}</li> : null}
-        </ul>
-        <p className="as-of">As of {formatAsOf(current.time)}</p>
-        {data.alerts.length === 0 ? (
-          <p className="alerts-empty">No active alerts</p>
-        ) : (
-          <ul className="alerts">
-            {data.alerts.slice(0, 3).map((alert) => (
-              <li key={alert.id || alert.headline}>
-                <strong>{alert.event}</strong>
-                <span>{alert.headline}</span>
+    <>
+      <p className="place">{placeLine}</p>
+      <ViewSwitcher
+        view={view}
+        onView={setView}
+        weather={{
+          icon: currentIcon,
+          temperature: displayTemperature(current.temperatureC, fahrenheit),
+          condition: condition.label,
+        }}
+        air={{ aqi: airAqi, category: airCategory }}
+      />
+      <div className="forecast-grid">
+        {view === "weather" ? (
+          <section
+            className="conditions"
+            id={FORECAST_PANEL_WEATHER_ID}
+            role="tabpanel"
+            aria-labelledby={FORECAST_TAB_WEATHER_ID}
+          >
+            <div className="now">
+              <WeatherIcon name={currentIcon} />
+              <p className="temp">
+                {displayTemperature(current.temperatureC, fahrenheit)}
+                <span>°</span>
+              </p>
+              <p className="condition">{condition.label}</p>
+            </div>
+            <ul className="facts">
+              <li>Feels like {displayTemperature(current.apparentC, fahrenheit)}°</li>
+              <li>
+                High {todayDay ? displayTemperature(todayDay.tempMaxC, fahrenheit) : "–"}° · Low{" "}
+                {todayDay ? displayTemperature(todayDay.tempMinC, fahrenheit) : "–"}°
               </li>
-            ))}
-          </ul>
-        )}
-        <ColdFront className="divider" />
-        <h2>Next 24 hours</h2>
-        <div className="hour-scroll">
-          <div className="hour-strip" style={{ width: chartWidth }}>
-            <div className="hour-row">
-              {hours.map((hour, index) => {
-                const info = hourDisplayCondition(hour);
-                const pop = hour.precipProbability;
+              <li className="wind-line">
+                Wind{" "}
+                {windDirection !== null ? <WindVane directionFromDegrees={windDirection} /> : null}
+                {formatWindReadout(current.windKmh, windDirection, fahrenheit)}
+              </li>
+              <li>Humidity {current.humidity}%</li>
+            </ul>
+            <p className="as-of">As of {formatAsOf(current.time)}</p>
+            {data.alerts.length === 0 ? (
+              <p className="alerts-empty">No active alerts</p>
+            ) : (
+              <ul className="alerts">
+                {data.alerts.slice(0, 3).map((alert) => (
+                  <li key={alert.id || alert.headline}>
+                    <strong>{alert.event}</strong>
+                    <span>{alert.headline}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <ColdFront className="divider" />
+            <h2>Next 24 hours</h2>
+            <div className="hour-scroll">
+              <div className="hour-strip" style={{ width: chartWidth }}>
+                <div className="hour-row">
+                  {hours.map((hour, index) => {
+                    const info = hourDisplayCondition(hour);
+                    const pop = hour.precipProbability;
+                    return (
+                      <div className="hour" key={hour.time}>
+                        <WeatherIcon name={displayIconForCondition(info, hour.isDay)} />
+                        <span className="hour-temp">{temps[index]}°</span>
+                        {pop !== null ? (
+                          <span className={`hour-pop${pop <= 5 ? " hour-pop-low" : ""}`}>
+                            <PrecipDrop />
+                            {pop}%
+                          </span>
+                        ) : (
+                          <span className="hour-pop hour-pop-empty" aria-hidden="true" />
+                        )}
+                        <span className="hour-wind">
+                          {hour.windDirectionDeg !== null ? (
+                            <WindVane directionFromDegrees={hour.windDirectionDeg} />
+                          ) : null}
+                          {formatHourWindStrip(hour.windKmh, hour.windDirectionDeg, fahrenheit)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <svg className="hour-chart" viewBox={`0 0 ${chartWidth} 64`} role="img" aria-label="Hourly temperature">
+                  <path d={path} fill="none" stroke="var(--chart)" strokeWidth="2" />
+                  {points.map((point) => (
+                    <circle key={`${point.x}-${point.y}`} cx={point.x} cy={point.y} r="2.5" fill="var(--chart)" />
+                  ))}
+                </svg>
+                <div className="hour-row labels">
+                  {hours.map((hour, index) => (
+                    <span key={hour.time}>{hourLabel(hour.time, index === 0)}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <ColdFront className="divider" />
+            <h2>10-day forecast</h2>
+            <ol className="days" aria-label="10-day forecast">
+              {forecast.daily.map((day, index) => {
+                const info = daytimeDisplayCondition(forecast, day.date);
+                const low = displayTemperature(day.tempMinC, fahrenheit);
+                const high = displayTemperature(day.tempMaxC, fahrenheit);
+                const bar = rangePlacement(low, high, scaleMin, scaleMax);
+                const selected = selectedDay === index;
+                const listLabel = dayListLabel(day.date, today);
+                const dayWindDir = daytimeWindDirectionDegrees(forecast, day.date);
+                const dayWindKmh = day.windMaxKmh ?? 0;
                 return (
-                  <div className="hour" key={hour.time}>
-                    <WeatherIcon name={displayIconForCondition(info, hour.isDay)} />
-                    <span className="hour-temp">{temps[index]}°</span>
-                    {pop !== null ? (
-                      <span className={`hour-pop${pop <= 5 ? " hour-pop-low" : ""}`}>
+                  <li key={day.date}>
+                    <button
+                      type="button"
+                      className={`day-row${selected ? " selected" : ""}`}
+                      onClick={() => setSelectedDay((current) => (current === index ? null : index))}
+                      {...dayRowButtonA11y(selected)}
+                    >
+                      <span className="day-name">{listLabel}</span>
+                      <WeatherIcon name={displayIconForCondition(info, true)} />
+                      <span className="day-desc">{info.label}</span>
+                      <span className="pop">
                         <PrecipDrop />
-                        {pop}%
+                        {day.precipProbability}%
                       </span>
-                    ) : (
-                      <span className="hour-pop hour-pop-empty" aria-hidden="true" />
-                    )}
-                    <span className="hour-wind">
-                      {hour.windDirectionDeg !== null ? (
-                        <WindVane directionFromDegrees={hour.windDirectionDeg} />
-                      ) : null}
-                      {formatHourWindStrip(hour.windKmh, hour.windDirectionDeg, fahrenheit)}
-                    </span>
-                  </div>
+                      <span {...dayWindSpanProps("full")}>
+                        {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
+                        {day.windMaxKmh !== null
+                          ? formatWindReadout(dayWindKmh, dayWindDir, fahrenheit)
+                          : "–"}
+                      </span>
+                      <span {...dayWindSpanProps("compact")}>
+                        {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
+                        {day.windMaxKmh !== null
+                          ? formatHourWindStrip(dayWindKmh, dayWindDir, fahrenheit)
+                          : "–"}
+                      </span>
+                      <span className="day-temp">{low}°</span>
+                      <span className="range">
+                        <span style={{ left: `${bar.left}%`, width: `${bar.width}%` }} />
+                      </span>
+                      <span className="day-temp high">{high}°</span>
+                    </button>
+                    {selected ? (
+                      <DayDetails
+                        forecast={forecast}
+                        day={day}
+                        dayTitle={dayHeaderLabel(day.date, today)}
+                        fahrenheit={fahrenheit}
+                      />
+                    ) : null}
+                  </li>
                 );
               })}
-            </div>
-            <svg className="hour-chart" viewBox={`0 0 ${chartWidth} 64`} role="img" aria-label="Hourly temperature">
-              <path d={path} fill="none" stroke="var(--chart)" strokeWidth="2" />
-              {points.map((point) => (
-                <circle key={`${point.x}-${point.y}`} cx={point.x} cy={point.y} r="2.5" fill="var(--chart)" />
-              ))}
-            </svg>
-            <div className="hour-row labels">
-              {hours.map((hour, index) => (
-                <span key={hour.time}>{hourLabel(hour.time, index === 0)}</span>
-              ))}
-            </div>
-          </div>
-        </div>
-        <ColdFront className="divider" />
-        <h2>10-day forecast</h2>
-        <ol className="days" aria-label="10-day forecast">
-          {forecast.daily.map((day, index) => {
-            const info = daytimeDisplayCondition(forecast, day.date);
-            const low = displayTemperature(day.tempMinC, fahrenheit);
-            const high = displayTemperature(day.tempMaxC, fahrenheit);
-            const bar = rangePlacement(low, high, scaleMin, scaleMax);
-            const selected = selectedDay === index;
-            const listLabel = dayListLabel(day.date, today);
-            const dayWindDir = daytimeWindDirectionDegrees(forecast, day.date);
-            const dayWindKmh = day.windMaxKmh ?? 0;
-            return (
-              <li key={day.date}>
-                <button
-                  type="button"
-                  className={`day-row${selected ? " selected" : ""}`}
-                  onClick={() => setSelectedDay((current) => (current === index ? null : index))}
-                  {...dayRowButtonA11y(selected)}
-                >
-                  <span className="day-name">{listLabel}</span>
-                  <WeatherIcon name={displayIconForCondition(info, true)} />
-                  <span className="day-desc">{info.label}</span>
-                  <span className="pop">
-                    <PrecipDrop />
-                    {day.precipProbability}%
-                  </span>
-                  <span {...dayWindSpanProps("full")}>
-                    {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
-                    {day.windMaxKmh !== null
-                      ? formatWindReadout(dayWindKmh, dayWindDir, fahrenheit)
-                      : "–"}
-                  </span>
-                  <span {...dayWindSpanProps("compact")}>
-                    {dayWindDir !== null ? <WindVane directionFromDegrees={dayWindDir} /> : null}
-                    {day.windMaxKmh !== null
-                      ? formatHourWindStrip(dayWindKmh, dayWindDir, fahrenheit)
-                      : "–"}
-                  </span>
-                  <span className="day-temp">{low}°</span>
-                  <span className="range">
-                    <span style={{ left: `${bar.left}%`, width: `${bar.width}%` }} />
-                  </span>
-                  <span className="day-temp high">{high}°</span>
-                </button>
-                {selected ? (
-                  <DayDetails
-                    forecast={forecast}
-                    day={day}
-                    dayTitle={dayHeaderLabel(day.date, today)}
-                    fahrenheit={fahrenheit}
-                  />
-                ) : null}
-              </li>
-            );
-          })}
-        </ol>
-        <AirSection
-          quality={data.air}
-          unavailable={data.airUnavailable}
-          anchorTime={forecast.current.time}
+            </ol>
+          </section>
+        ) : (
+          <section
+            className="air-panel"
+            id={FORECAST_PANEL_AIR_ID}
+            role="tabpanel"
+            aria-labelledby={FORECAST_TAB_AIR_ID}
+          >
+            <AirSection
+              quality={data.air}
+              unavailable={data.airUnavailable}
+              anchorTime={forecast.current.time}
+              showHeading={false}
+              labelledBy={FORECAST_TAB_AIR_ID}
+            />
+          </section>
+        )}
+        <RadarMap
+          latitude={place.latitude}
+          longitude={place.longitude}
+          basemap={data.basemap}
+          dark={dark}
+          timeZone={data.forecast.timezone}
         />
-      </section>
-      <RadarMap
-        latitude={place.latitude}
-        longitude={place.longitude}
-        basemap={data.basemap}
-        dark={dark}
-        timeZone={data.forecast.timezone}
-      />
-    </div>
+      </div>
+    </>
   );
 }
 

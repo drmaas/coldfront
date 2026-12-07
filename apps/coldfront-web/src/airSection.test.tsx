@@ -43,7 +43,21 @@ describe("AirSection", () => {
       <AirSection quality={null} unavailable anchorTime="2026-01-01T12:00" />,
     );
     expect(html).toContain("Air quality is unavailable right now.");
-    expect(html).toContain("The forecast above is unchanged.");
+    expect(html).toContain("The weather forecast is unaffected.");
+  });
+
+  it("can omit its heading when a tab labels the section", () => {
+    const html = renderToStaticMarkup(
+      <AirSection
+        quality={quality(reading(32))}
+        unavailable={false}
+        anchorTime="2026-01-01T12:00"
+        showHeading={false}
+        labelledBy="forecast-tab-air"
+      />,
+    );
+    expect(html).not.toContain("Air &amp; allergies");
+    expect(html).toContain('aria-labelledby="forecast-tab-air"');
   });
 
   it.each([

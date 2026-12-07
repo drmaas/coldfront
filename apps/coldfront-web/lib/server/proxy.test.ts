@@ -152,6 +152,23 @@ describe("api proxy", () => {
       expect(target.pathname).toBe("/aq/kml/Combined/");
       expect(target.searchParams.get("DATE")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/);
       expect(target.searchParams.get("BBOX")).toBe("-93.5,44.5,-92.5,45.5");
+
+      const saintPaul = planApi(
+        new URL(
+          "https://coldfront.local/api/air-map?west=-97.995&south=42.205&east=-87.883&north=47.854",
+        ),
+        undefined,
+        "air-secret",
+      );
+      expect(saintPaul.type).toBe("upstream");
+      if (saintPaul.type === "upstream") {
+        const box = new URL(saintPaul.upstream.url).searchParams.get("BBOX")?.split(",").map(Number);
+        expect(box).toHaveLength(4);
+        if (box && box.length === 4) {
+          expect(box[2] - box[0]).toBeLessThanOrEqual(4);
+          expect(box[3] - box[1]).toBeLessThanOrEqual(4);
+        }
+      }
       expect(target.searchParams.get("SRS")).toBe("EPSG:4326");
       expect(target.searchParams.get("API_KEY")).toBe("air-secret");
       expect(contour.upstream.headers["user-agent"]).toBe(USER_AGENT);
@@ -287,6 +304,64 @@ describe("api proxy", () => {
     );
     expect(response.status).toBe(502);
     expect(await response.text()).toBe("air quality map unavailable");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a wide contour box at 2° when AirNow returns 400", async () => {
+    const kml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"></kml>`;
+    const spans: number[] = [];
+    const fetchMock = vi.fn((url: string) => {
+      const box = new URL(String(url)).searchParams.get("BBOX")?.split(",").map(Number) ?? [];
+      const lon = (box[2] ?? 0) - (box[0] ?? 0);
+      spans.push(lon);
+      if (lon > 2.5) {
+        return Promise.resolve(
+          new Response("<WebServiceError><Message>box</Message></WebServiceError>", {
+            status: 400,
+            headers: { "content-type": "application/xml" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(kml, { status: 200, headers: { "content-type": "application/vnd.google-earth.kml+xml" } }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request(
+        "https://coldfront.fyi/api/air-map?west=-97.995&south=42.205&east=-87.883&north=47.854",
+        { headers: { Origin: "https://coldfront.fyi" } },
+      ),
+      undefined,
+      undefined,
+      "air-secret",
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("<kml");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(spans[0]).toBeGreaterThan(2.5);
+    expect(spans[1]).toBeLessThanOrEqual(2);
+  });
+
+  it("does not retry a small contour box that AirNow rejects", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response("<WebServiceError><Message>bad</Message></WebServiceError>", {
+          status: 400,
+          headers: { "content-type": "application/xml" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5", {
+        headers: { Origin: "https://coldfront.fyi" },
+      }),
+      undefined,
+      undefined,
+      "air-secret",
+    );
+    expect(response.status).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

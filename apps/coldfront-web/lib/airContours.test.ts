@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AIR_MAP_MAX_SPAN_DEG,
+  airMapQueryBounds,
   boundsContains,
   boundsEqual,
   parseAirContoursKml,
@@ -63,6 +64,21 @@ describe("airContours", () => {
     expect(bounds.north - bounds.south).toBeLessThanOrEqual(AIR_MAP_MAX_SPAN_DEG + 0.0001);
     expect(bounds.west).toBeCloseTo(-93 - AIR_MAP_MAX_SPAN_DEG / 2, 5);
     expect(bounds.east).toBeCloseTo(-93 + AIR_MAP_MAX_SPAN_DEG / 2, 5);
+  });
+
+  it("shrinks a Saint Paul wide view to a span AirNow accepts", () => {
+    const query = airMapQueryBounds({
+      west: -97.995,
+      south: 42.205,
+      east: -87.883,
+      north: 47.854,
+    });
+    expect(query.east - query.west).toBeLessThanOrEqual(AIR_MAP_MAX_SPAN_DEG + 1e-9);
+    expect(query.north - query.south).toBeLessThanOrEqual(AIR_MAP_MAX_SPAN_DEG + 1e-9);
+    expect(query.west).toBeLessThan(-92.94);
+    expect(query.east).toBeGreaterThan(-92.94);
+    expect(query.south).toBeLessThan(45.03);
+    expect(query.north).toBeGreaterThan(45.03);
   });
 
   it("checks nested bounds", () => {

@@ -3,14 +3,9 @@
  * The MapTiler and AirNow keys stay on the server. Callers must not echo upstream URLs.
  */
 
-import {
-  AIR_MAP_ACCEPT_SPAN_DEG,
-  AIR_MAP_FALLBACK_SPAN_DEG,
-  AIR_MAP_MAX_SPAN_DEG,
-  airMapQueryBounds,
-  airNowContourDate,
-} from "../airContours";
+import { AIR_FRAME_STRIDE, buildAirFrame, encodeAirFrame } from "../airFrame";
 import { AIR_QUALITY_BASE, maptilerStyle, roundAirCoordinates } from "../domain";
+import { GRIB2_MAX_MESSAGE_BYTES } from "../grib2";
 import {
   mapTileClientKey,
   mapTileSameSiteAllowed,
@@ -18,12 +13,11 @@ import {
 } from "./mapTileGuard";
 
 export const USER_AGENT = "Coldfront/0.1 (https://github.com/drmaas/coldfront)";
-export { AIR_MAP_MAX_SPAN_DEG, airNowContourDate };
 
 /**
- * AirNow observations and Combined KML update about once per hour.
+ * AirNow observations and the AQI grid update about once per hour.
  * Cache for one hour (Worker Cache API). Browser max-age shrinks to the next
- * UTC hour so a long-lived tab does not keep yesterday's DATE hour.
+ * UTC hour so a long-lived tab does not keep yesterday's observation.
  * @see https://docs.airnowapi.org/faq
  */
 export const AIRNOW_CACHE_MAX_AGE_SEC = 3600;
@@ -41,12 +35,29 @@ export function airNowBrowserCacheControl(now: Date = new Date()): string {
   return `public, max-age=${airNowBrowserMaxAgeSec(now)}`;
 }
 
-const MAP_TILE_PATH = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/;
-const AIR_SAME_SITE_PATHS = new Set(["/api/air-map", "/api/air-now"]);
-/** Worker Cache API routes: AirNow plus Open-Meteo air quality. */
-const EDGE_CACHE_PATHS = new Set(["/api/air-map", "/api/air-now", "/api/air-quality"]);
+/** AirNow's national combined-AQI grid: about 2.5 km, one file per hour, no key. */
+export const AIR_FRAME_UPSTREAM =
+  "https://files.airnowtech.org/airnow/today/current_combined.grib2";
+/** Cap before decode. The live file is about 3.1 MB. */
+export const AIR_FRAME_MAX_BYTES = GRIB2_MAX_MESSAGE_BYTES;
+/**
+ * AirNow posts "current" about twenty minutes after the hour closes, so the file
+ * at 15:29Z holds 14:00Z data. Slots are chosen with that lag, never with the
+ * wall clock directly.
+ */
+export const AIR_FRAME_PUBLISH_LAG_MS = 3_600_000;
+const AIR_FRAME_SLOT_MS = 3_600_000;
+/** Least time between background refreshes of one frame slot. */
+export const AIR_FRAME_REFRESH_MIN_MS = 5 * 60_000;
+/** Internal cache header: the frame's own data hour. Never sent to clients. */
+const AIR_FRAME_HOUR_HEADER = "x-coldfront-air-hour";
 
-/** Minimal Cache API surface used for air edge caching. */
+const MAP_TILE_PATH = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/;
+const AIR_SAME_SITE_PATHS = new Set(["/api/air-frame", "/api/air-now"]);
+/** Worker Cache API routes: AirNow observations plus Open-Meteo air quality. */
+const EDGE_CACHE_PATHS = new Set(["/api/air-now", "/api/air-quality"]);
+
+/** Minimal Cache API surface used for AirNow edge caching. */
 export interface EdgeCache {
   match(request: Request): Promise<Response | undefined>;
   put(request: Request, response: Response): Promise<void>;
@@ -55,8 +66,10 @@ export interface EdgeCache {
 export interface ProxyContext {
   /** When set, applied to /api/map after the same-site check. */
   mapTileRateLimit?: MapTileRateLimit;
-  /** Air response cache. Defaults to `caches.default` when present. */
+  /** AirNow response cache. Defaults to `caches.default` when present. */
   edgeCache?: EdgeCache;
+  /** Cloudflare `ctx.waitUntil`, used to refresh a frame behind a served copy. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 /** Open-Meteo geocode upstream timeout passed to `AbortSignal.timeout`. */
@@ -77,7 +90,7 @@ export interface Upstream {
   cacheControl: string;
 }
 
-export type UpstreamKind = "json" | "png" | "kml";
+export type UpstreamKind = "json" | "png" | "grib2";
 
 export type ApiPlan =
   | { type: "ignore" }
@@ -145,11 +158,9 @@ export function planApi(
     target.searchParams.set("forecast_days", "5");
     return upstream(target.toString(), "public, max-age=1800", "json");
   }
-  if (path === "/api/air-map") {
-    const bounds = airMapBounds(url);
-    if (!bounds) return text(400, "west, south, east, and north are required");
-    if (!airnowKey) return text(404, "air quality map unavailable");
-    return contourUpstream(bounds, airnowKey, AIR_MAP_MAX_SPAN_DEG);
+  if (path === "/api/air-frame") {
+    // The GRIB2 grid is a public file: no API key, so the heatmap works without one.
+    return upstream(AIR_FRAME_UPSTREAM, airNowBrowserCacheControl(), "grib2");
   }
   if (path === "/api/air-now") {
     const latitude = numberParam(url, "latitude", -90, 90);
@@ -193,35 +204,29 @@ export async function proxyApi(
     return new Response("method not allowed", { status: 405 });
   }
   const requestUrl = new URL(request.url);
-  if (MAP_TILE_PATH.test(requestUrl.pathname)) {
+  if (MAP_TILE_PATH.test(requestUrl.pathname) || AIR_SAME_SITE_PATHS.has(requestUrl.pathname)) {
     if (!mapTileSameSiteAllowed(request, requestUrl)) {
       return denySameSite(403, "forbidden");
     }
-    if (context?.mapTileRateLimit) {
-      const { allowed } = await context.mapTileRateLimit(mapTileClientKey(request));
-      if (!allowed) return denySameSite(429, "rate limit exceeded");
-    }
-  }
-  if (AIR_SAME_SITE_PATHS.has(requestUrl.pathname)) {
-    if (!mapTileSameSiteAllowed(request, requestUrl)) {
-      return denySameSite(403, "forbidden");
-    }
-    // Same per-IP bucket as map tiles so a spoofed Referer cannot burn AirNow quota freely.
+    // One per-IP bucket so a spoofed Referer cannot burn AirNow or MapTiler quota freely.
     if (context?.mapTileRateLimit) {
       const { allowed } = await context.mapTileRateLimit(mapTileClientKey(request));
       if (!allowed) return denySameSite(429, "rate limit exceeded");
     }
   }
   const plan = planApi(requestUrl, maptilerKey, airnowKey);
-  if (plan.type === "ignore" || plan.type === "response") {
-    if (plan.type === "ignore") return new Response("not found", { status: 404 });
+  if (plan.type === "ignore") return new Response("not found", { status: 404 });
+  if (plan.type === "response") {
     return new Response(plan.body, {
       status: plan.status,
       headers: { "content-type": plan.contentType, "cache-control": "no-store" },
     });
   }
+  if (plan.kind === "grib2") {
+    return serveAirFrame(requestUrl, plan.upstream.url, context);
+  }
 
-  const airNowPath = AIR_SAME_SITE_PATHS.has(requestUrl.pathname);
+  const airNowPath = requestUrl.pathname === "/api/air-now";
   const edgeCachePath = EDGE_CACHE_PATHS.has(requestUrl.pathname);
   const edgeCache = edgeCachePath ? resolveEdgeCache(context) : null;
   const cacheKey = edgeCachePath ? airNowCacheKey(requestUrl) : null;
@@ -241,15 +246,11 @@ export async function proxyApi(
   const isGeocode = plan.upstream.url.includes("geocoding-api.open-meteo.com");
   let upstreamResponse: Response;
   try {
-    if (plan.kind === "kml") {
-      upstreamResponse = await fetchAirNowKml(plan.upstream.url, plan.upstream.headers);
-    } else {
-      upstreamResponse = await fetch(plan.upstream.url, {
-        headers: plan.upstream.headers,
-        signal: isGeocode ? AbortSignal.timeout(GEOCODE_UPSTREAM_TIMEOUT_MS) : undefined,
-        redirect: "follow",
-      });
-    }
+    upstreamResponse = await fetch(plan.upstream.url, {
+      headers: plan.upstream.headers,
+      signal: isGeocode ? AbortSignal.timeout(GEOCODE_UPSTREAM_TIMEOUT_MS) : undefined,
+      redirect: "follow",
+    });
   } catch (error: unknown) {
     if (isGeocode && error instanceof Error && error.name === "TimeoutError") {
       return new Response("upstream timed out", { status: 504, headers: { "cache-control": "no-store" } });
@@ -257,57 +258,16 @@ export async function proxyApi(
     return new Response("upstream failed", { status: 502, headers: { "cache-control": "no-store" } });
   }
 
-  // Combined KML returns 400 for a box around 10°. Retry once at 2°, which returns KML.
-  if (plan.kind === "kml" && upstreamResponse.status === 400) {
-    const retry = airMapFallbackPlan(requestUrl, airnowKey);
-    if (retry?.type === "upstream") {
-      try {
-        upstreamResponse = await fetchAirNowKml(retry.upstream.url, retry.upstream.headers);
-      } catch {
-        return new Response("upstream failed", { status: 502, headers: { "cache-control": "no-store" } });
-      }
-    }
-  }
-
   if (airNowPath && !upstreamResponse.ok) {
     const status = upstreamResponse.status === 429 ? 429 : upstreamResponse.status === 404 ? 404 : 502;
     const body =
-      plan.kind === "kml"
-        ? status === 429
-          ? "air quality map rate limited"
-          : "air quality map unavailable"
-        : status === 429
-          ? "air quality observations rate limited"
-          : "air quality observations unavailable";
-    if (
-      plan.kind === "kml" &&
-      status === 502 &&
-      upstreamResponse.headers.get("x-coldfront-air-map-logged") !== "1"
-    ) {
-      logAirMapReject(upstreamResponse.status, upstreamResponse.headers.get("content-type"), null);
-    }
+      status === 429
+        ? "air quality observations rate limited"
+        : "air quality observations unavailable";
     return new Response(body, {
       status,
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
     });
-  }
-
-  // Reject HTML login/docs pages so we never cache them as KML.
-  // Some file hops use an empty or octet-stream type; keep the body when it is KML.
-  if (plan.kind === "kml") {
-    const contentType = upstreamResponse.headers.get("content-type") ?? "";
-    if (/html/i.test(contentType) || !isKmlishContentType(contentType)) {
-      const peeked = await upstreamResponse.arrayBuffer();
-      if (/html/i.test(contentType) || !looksLikeKml(peeked)) {
-        logAirMapReject(upstreamResponse.status, contentType || null, null);
-        return airMapUnavailable();
-      }
-      const headers = new Headers(upstreamResponse.headers);
-      if (!isKmlishContentType(contentType)) {
-        headers.set("content-type", "application/vnd.google-earth.kml+xml");
-      }
-      upstreamResponse = new Response(peeked, { status: upstreamResponse.status, headers });
-    }
   }
 
   const headers = new Headers();
@@ -335,140 +295,175 @@ export async function proxyApi(
   return new Response(upstreamResponse.body, { status: upstreamResponse.status, headers });
 }
 
-/** Combined KML often 302s once or twice before the file. Stop after this many hops. */
-const AIRNOW_KML_MAX_REDIRECTS = 3;
+/**
+ * Hour (epoch seconds) AirNow should have published by `now`.
+ * The file lags the wall clock by roughly one hour (measured: 14Z data at 15:29Z).
+ */
+export function expectedAirFrameHour(now: Date = new Date()): number {
+  const ms =
+    Math.floor((now.getTime() - AIR_FRAME_PUBLISH_LAG_MS) / AIR_FRAME_SLOT_MS) * AIR_FRAME_SLOT_MS;
+  return Math.floor(ms / 1000);
+}
+
+/** Cache API key for one frame slot. The slot is the data hour, never the wall clock. */
+export function airFrameCacheKey(requestUrl: URL | string, hourSec: number): Request {
+  const key = new URL(String(requestUrl));
+  key.pathname = "/api/air-frame";
+  key.search = "";
+  key.searchParams.set("hour", String(hourSec));
+  return new Request(key.toString(), { method: "GET" });
+}
 
 /**
- * Fetch Combined KML with redirect:manual. Follow a short chain only onto
- * airnowapi.org `/aq/…` or a files.airnowtech.org `.kml` object.
- * Never follow the docs login page. File hops do not carry the API key.
+ * Serve the current AQI frame.
+ *
+ * The slot is the hour AirNow should have published. A hit for the current slot
+ * is fresh. A hit one hour back is served at once while a background task
+ * refreshes the slot, so no request waits on the 3 MB upstream after the first.
  */
-export async function fetchAirNowKml(
-  url: string,
-  headers: HeadersInit,
+export async function serveAirFrame(
+  requestUrl: URL,
+  upstreamUrl: string = AIR_FRAME_UPSTREAM,
+  context?: ProxyContext,
+  now: Date = new Date(),
 ): Promise<Response> {
-  let current = url;
-  let response = await fetch(current, { headers, redirect: "manual" });
-  for (let hop = 0; hop < AIRNOW_KML_MAX_REDIRECTS && isRedirectStatus(response.status); hop += 1) {
-    const location = response.headers.get("Location");
-    const next = location ? airNowKmlRedirectUrl(location, current) : null;
-    if (!next) {
-      logAirMapReject(response.status, response.headers.get("content-type"), redirectHost(location));
-      return airMapUnavailable(true);
+  const edgeCache = resolveEdgeCache(context);
+  const slot = expectedAirFrameHour(now);
+  if (edgeCache) {
+    // AirNow stamps the file a little before or after the slot we predict, so
+    // accept the neighbouring hours; only the older one is served as stale.
+    const step = AIR_FRAME_SLOT_MS / 1000;
+    for (const hour of [slot, slot + step, slot - step]) {
+      const hit = await edgeCache.match(airFrameCacheKey(requestUrl, hour));
+      if (!hit) continue;
+      if (hour >= slot) return publicAirFrame(hit);
+      requestAirFrameRefresh(requestUrl, upstreamUrl, context, slot, now);
+      return publicAirFrame(hit);
     }
-    current = next;
-    response = await fetch(current, { headers, redirect: "manual" });
   }
-  if (isRedirectStatus(response.status)) {
-    logAirMapReject(
-      response.status,
-      response.headers.get("content-type"),
-      redirectHost(response.headers.get("Location")),
-    );
-    return airMapUnavailable(true);
-  }
-  return response;
-}
-
-export function isAllowedAirNowKmlRedirect(location: string, base: string): boolean {
-  return airNowKmlRedirectUrl(location, base) !== null;
-}
-
-function isAirNowApiHost(host: string): boolean {
-  return host === "www.airnowapi.org" || host === "airnowapi.org";
-}
-
-/**
- * Absolute URL for an allowed hop, or null.
- * `www` and apex stay one API origin, so the key is kept on `/aq/` hops.
- * File URLs always drop `API_KEY` / `api_key`. `.kmz` is not followed.
- */
-export function airNowKmlRedirectUrl(location: string, base: string): string | null {
   try {
-    const target = new URL(location, base);
-    if (target.protocol !== "https:") return null;
-    const host = target.hostname.toLowerCase();
-    const onApi = isAirNowApiHost(host);
-    const onFiles = host === "files.airnowtech.org" && /^\/airnow\/.+\.kml$/i.test(target.pathname);
-    if (!onApi && !onFiles) return null;
-    if (onApi && !target.pathname.startsWith("/aq/")) return null;
-    if (onFiles) {
-      target.searchParams.delete("API_KEY");
-      target.searchParams.delete("api_key");
-    }
-    return target.toString();
+    const built = await buildAirFrameBody(upstreamUrl);
+    return await storeAirFrame(requestUrl, context, built, now);
   } catch {
-    return null;
+    return airFrameUnavailable();
   }
 }
 
-function isRedirectStatus(status: number): boolean {
-  return status >= 300 && status < 400;
+interface BuiltAirFrame {
+  compressed: ArrayBuffer;
+  hourSec: number;
 }
 
-function isKmlishContentType(contentType: string): boolean {
-  return /kml|xml|text\/plain/i.test(contentType);
+async function buildAirFrameBody(upstreamUrl: string): Promise<BuiltAirFrame> {
+  const bytes = await fetchAirFrameBytes(upstreamUrl);
+  const frame = buildAirFrame(bytes, AIR_FRAME_STRIDE);
+  return { compressed: await gzipBytes(encodeAirFrame(frame)), hourSec: frame.hourSec };
 }
 
-/** True when the sniff window contains a `<kml` element. Bare XML is not enough. */
-export function looksLikeKml(body: ArrayBuffer): boolean {
-  const head = new TextDecoder().decode(body.slice(0, 512)).replace(/^\uFEFF/, "");
-  return /<kml\b/i.test(head);
+async function fetchAirFrameBytes(url: string): Promise<Uint8Array> {
+  const response = await fetch(url, {
+    headers: { "user-agent": USER_AGENT, accept: "application/octet-stream" },
+    redirect: "follow",
+  });
+  if (!response.ok) throw new Error(`air frame upstream ${response.status}`);
+  const declared = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > AIR_FRAME_MAX_BYTES) {
+    throw new Error("air frame is too large");
+  }
+  const body = new Uint8Array(await response.arrayBuffer());
+  if (body.byteLength < 16 || body.byteLength > AIR_FRAME_MAX_BYTES) {
+    throw new Error("air frame is too large");
+  }
+  return body;
 }
 
-function airMapUnavailable(alreadyLogged = false): Response {
-  const headers: Record<string, string> = {
-    "content-type": "text/plain; charset=utf-8",
-    "cache-control": "no-store",
-  };
-  // Internal only. proxyApi builds a new client response and does not copy this.
-  if (alreadyLogged) headers["x-coldfront-air-map-logged"] = "1";
-  return new Response("air quality map unavailable", { status: 502, headers });
+async function gzipBytes(bytes: Uint8Array): Promise<ArrayBuffer> {
+  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const stream = new Blob([copy]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Response(stream).arrayBuffer();
 }
 
-/** Status and redirect host only. Never log the request URL (it contains the API key). */
-function logAirMapReject(
-  status: number,
-  contentType: string | null,
-  redirectHost: string | null,
+async function storeAirFrame(
+  requestUrl: URL,
+  context: ProxyContext | undefined,
+  built: BuiltAirFrame,
+  now: Date,
+): Promise<Response> {
+  const response = airFrameResponse(built, now);
+  const edgeCache = resolveEdgeCache(context);
+  if (edgeCache) {
+    // The predicted slot and the frame's own hour, so a file stamped slightly
+    // ahead or behind its predicted hour is still a hit next time.
+    const slots = [...new Set([expectedAirFrameHour(now), built.hourSec])];
+    let freshest: Response | undefined;
+    let freshestHour = 0;
+    for (const slot of slots) {
+      const existing = await edgeCache.match(airFrameCacheKey(requestUrl, slot));
+      const hour = Number(existing?.headers.get(AIR_FRAME_HOUR_HEADER) ?? 0);
+      if (existing && hour >= freshestHour) {
+        freshest = existing;
+        freshestHour = hour;
+      }
+    }
+    // Never replace a newer frame with an older one.
+    if (freshest && freshestHour >= built.hourSec) return publicAirFrame(freshest);
+    for (const slot of slots) {
+      await edgeCache.put(airFrameCacheKey(requestUrl, slot), response.clone());
+    }
+  }
+  return publicAirFrame(response);
+}
+
+/** Refresh throttle is per isolate and per slot; upstream is only read once in a while. */
+const frameRefreshAt = new Map<number, number>();
+
+function requestAirFrameRefresh(
+  requestUrl: URL,
+  upstreamUrl: string,
+  context: ProxyContext | undefined,
+  slot: number,
+  now: Date,
 ): void {
-  console.error(
-    JSON.stringify({
-      message: "air-map upstream rejected",
-      status,
-      contentType,
-      redirectHost,
-    }),
-  );
+  const last = frameRefreshAt.get(slot) ?? 0;
+  if (now.getTime() - last < AIR_FRAME_REFRESH_MIN_MS) return;
+  frameRefreshAt.set(slot, now.getTime());
+  const task = (async () => {
+    const built = await buildAirFrameBody(upstreamUrl);
+    await storeAirFrame(requestUrl, context, built, new Date());
+  })().catch(() => {
+    // Keep serving the stale frame; the next request retries after the throttle.
+  });
+  if (context?.waitUntil) context.waitUntil(task);
 }
 
-function redirectHost(location: string | null): string | null {
-  if (!location) return null;
-  try {
-    return new URL(location, "https://www.airnowapi.org").host;
-  } catch {
-    return "unparseable";
-  }
+function airFrameResponse(built: BuiltAirFrame, now: Date): Response {
+  return new Response(built.compressed, {
+    status: 200,
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-encoding": "gzip",
+      "cache-control": airNowBrowserCacheControl(now),
+      vary: "Origin",
+      [AIR_FRAME_HOUR_HEADER]: String(built.hourSec),
+    },
+  });
 }
 
-/**
- * Expand-round air-map bounds to 0.01° so nearby pans share one AirNow call
- * and one Cache API entry (west/south floor, east/north ceil).
- */
-export function roundAirMapBounds(bounds: {
-  west: number;
-  south: number;
-  east: number;
-  north: number;
-}): { west: number; south: number; east: number; north: number } {
-  const floor2 = (value: number) => Math.floor(value * 100 + 1e-9) / 100;
-  const ceil2 = (value: number) => Math.ceil(value * 100 - 1e-9) / 100;
-  return {
-    west: floor2(bounds.west),
-    south: floor2(bounds.south),
-    east: ceil2(bounds.east),
-    north: ceil2(bounds.north),
-  };
+/** Client view of a frame: the internal data-hour header never leaves the Worker. */
+function publicAirFrame(response: Response): Response {
+  const headers = new Headers();
+  headers.set("content-type", "application/octet-stream");
+  headers.set("content-encoding", "gzip");
+  headers.set("cache-control", response.headers.get("cache-control") ?? airNowBrowserCacheControl());
+  headers.set("vary", "Origin");
+  return new Response(response.body, { status: response.status, headers });
+}
+
+function airFrameUnavailable(): Response {
+  return new Response("air quality map unavailable", {
+    status: 502,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
 }
 
 /** In-memory Cache API stand-in for tests and runtimes without `caches.default`. */
@@ -498,64 +493,20 @@ function resolveEdgeCache(context?: ProxyContext): EdgeCache | null {
 }
 
 /**
- * Cache key for air edge routes. No API key. Contour keys include the UTC DATE
- * hour so a new hour does not reuse stale KML under the same BBOX. Observation
- * and Open-Meteo air keys use rounded coordinates.
+ * Cache key for air edge routes. No API key. Observation and Open-Meteo air keys
+ * use rounded coordinates so nearby requests share one entry.
  */
-export function airNowCacheKey(requestUrl: URL, now: Date = new Date()): Request {
+export function airNowCacheKey(requestUrl: URL): Request {
   const keyUrl = new URL(requestUrl.href);
-  if (keyUrl.pathname === "/api/air-map") {
-    const bounds = airMapBounds(keyUrl);
-    if (bounds) {
-      const rounded = roundAirMapBounds(bounds);
-      keyUrl.search = "";
-      keyUrl.searchParams.set("west", String(rounded.west));
-      keyUrl.searchParams.set("south", String(rounded.south));
-      keyUrl.searchParams.set("east", String(rounded.east));
-      keyUrl.searchParams.set("north", String(rounded.north));
-      keyUrl.searchParams.set("DATE", airNowContourDate(now));
-    }
-  } else if (keyUrl.pathname === "/api/air-now" || keyUrl.pathname === "/api/air-quality") {
-    const latitude = numberParam(keyUrl, "latitude", -90, 90);
-    const longitude = numberParam(keyUrl, "longitude", -180, 180);
-    if (latitude !== null && longitude !== null) {
-      const rounded = roundAirCoordinates(latitude, longitude);
-      keyUrl.search = "";
-      keyUrl.searchParams.set("latitude", String(rounded.latitude));
-      keyUrl.searchParams.set("longitude", String(rounded.longitude));
-    }
+  const latitude = numberParam(keyUrl, "latitude", -90, 90);
+  const longitude = numberParam(keyUrl, "longitude", -180, 180);
+  if (latitude !== null && longitude !== null) {
+    const rounded = roundAirCoordinates(latitude, longitude);
+    keyUrl.search = "";
+    keyUrl.searchParams.set("latitude", String(rounded.latitude));
+    keyUrl.searchParams.set("longitude", String(rounded.longitude));
   }
   return new Request(keyUrl.toString(), { method: "GET" });
-}
-
-function contourUpstream(
-  bounds: { west: number; south: number; east: number; north: number },
-  airnowKey: string,
-  maxSpan: number,
-): ApiPlan {
-  const rounded = airMapQueryBounds(bounds, maxSpan);
-  // Path is `/aq/kml/Combined/` (not `/KML/Combined/`). DATE + BBOX + SRS + API_KEY.
-  const target = new URL("https://www.airnowapi.org/aq/kml/Combined/");
-  target.searchParams.set("DATE", airNowContourDate(new Date()));
-  target.searchParams.set(
-    "BBOX",
-    `${rounded.west},${rounded.south},${rounded.east},${rounded.north}`,
-  );
-  target.searchParams.set("SRS", "EPSG:4326");
-  target.searchParams.set("API_KEY", airnowKey);
-  return upstream(target.toString(), airNowBrowserCacheControl(), "kml");
-}
-
-function airMapFallbackPlan(url: URL, airnowKey: string | undefined): ApiPlan | null {
-  if (!airnowKey) return null;
-  const bounds = airMapBounds(url);
-  if (!bounds) return null;
-  const lonSpan = bounds.east - bounds.west;
-  const latSpan = bounds.north - bounds.south;
-  if (lonSpan <= AIR_MAP_FALLBACK_SPAN_DEG + 1e-6 && latSpan <= AIR_MAP_FALLBACK_SPAN_DEG + 1e-6) {
-    return null;
-  }
-  return contourUpstream(bounds, airnowKey, AIR_MAP_FALLBACK_SPAN_DEG);
 }
 
 function upstream(url: string, cacheControl: string, kind: UpstreamKind): ApiPlan {
@@ -586,28 +537,15 @@ function numberParam(url: URL, name: string, min: number, max: number): number |
   return value;
 }
 
-function airMapBounds(
-  url: URL,
-): { west: number; south: number; east: number; north: number } | null {
-  const west = numberParam(url, "west", -180, 180);
-  const south = numberParam(url, "south", -90, 90);
-  const east = numberParam(url, "east", -180, 180);
-  const north = numberParam(url, "north", -90, 90);
-  if (west === null || south === null || east === null || north === null) return null;
-  if (!(west < east) || !(south < north)) return null;
-  if (east - west > AIR_MAP_ACCEPT_SPAN_DEG || north - south > AIR_MAP_ACCEPT_SPAN_DEG) return null;
-  return { west, south, east, north };
-}
-
 function acceptFor(kind: UpstreamKind): string {
   if (kind === "png") return "image/png";
-  if (kind === "kml") return "application/vnd.google-earth.kml+xml,application/xml,text/xml";
+  if (kind === "grib2") return "application/octet-stream";
   return "application/json";
 }
 
 function defaultContentType(kind: UpstreamKind): string {
   if (kind === "png") return "image/png";
-  if (kind === "kml") return "application/vnd.google-earth.kml+xml";
+  if (kind === "grib2") return "application/octet-stream";
   return "application/json";
 }
 

@@ -24,7 +24,7 @@ pnpm install
 pnpm run dev
 ```
 
-Open `http://localhost:5173`. Leave `MAPTILER_API_KEY` empty to show radar without streets. Leave `AIRNOW_API_KEY` empty to skip AirNow contours and current observations (the air panel keeps the Open-Meteo model). `.dev.vars` and `.env` are gitignored. Do not commit them.
+Open `http://localhost:5173`. Leave `MAPTILER_API_KEY` empty to show radar without streets. Leave `AIRNOW_API_KEY` empty to skip AirNow current observations (the AQI heatmap still renders, and the air panel keeps the Open-Meteo model). `.dev.vars` and `.env` are gitignored. Do not commit them.
 
 Other scripts in that package:
 

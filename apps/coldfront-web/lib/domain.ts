@@ -847,20 +847,30 @@ export function iemTileTemplate(layer: string): string {
   return `${IEM_TILE_ORIGIN}/${layer}/{z}/{x}/{y}.png`;
 }
 
-/** MapTiler raster style id. Matches `maptiler_style` in coldfront-core. */
-export function maptilerStyle(dark: boolean): "basic-v2" | "basic-v2-dark" {
-  return dark ? "basic-v2-dark" : "basic-v2";
+/**
+ * MapTiler raster style id for the web map. `dataviz-v4` replaces the deprecated
+ * `basic-v2`, which MapTiler no longer supports. Not contract-locked: the applet
+ * keeps its own `maptiler_style` in coldfront-core.
+ */
+export function maptilerStyle(dark: boolean): "dataviz-v4-light" | "dataviz-v4-dark" {
+  return dark ? "dataviz-v4-dark" : "dataviz-v4-light";
 }
 
-/** Clear color behind missing basemap tiles. Matches `map_background` in coldfront-core. */
+/** Clear color behind missing basemap tiles. */
 export function mapBackgroundCss(dark: boolean): string {
-  return dark ? "#18191c" : "#d5e3ec";
+  return dark ? "#18191c" : "#f2f2f0";
 }
 
-/** Same-origin basemap tile path. Dark mode asks the Worker for `basic-v2-dark`. */
+/**
+ * Version token on basemap tile URLs. Bumping it rotates the 86400 s tile cache
+ * so a style change cannot mix old and new cartography.
+ */
+export const WEB_MAP_TILE_VERSION = "2";
+
+/** Same-origin basemap tile path. Dark mode asks the Worker for the dark style. */
 export function webMapTilePath(zoom: number, x: number, y: number, dark: boolean): string {
-  const path = `/api/map/${zoom}/${x}/${y}.png`;
-  return dark ? `${path}?dark=1` : path;
+  const path = `/api/map/${zoom}/${x}/${y}.png?v=${WEB_MAP_TILE_VERSION}`;
+  return dark ? `${path}&dark=1` : path;
 }
 
 export function latLonToTile(latitude: number, longitude: number, zoom: number): TilePoint {

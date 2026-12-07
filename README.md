@@ -48,6 +48,7 @@ Forecasts are requested in Celsius and km/h. The app converts them for display. 
 | [Open-Meteo geocoding](https://open-meteo.com/en/docs/geocoding-api) | US city search | none |
 | [Open-Meteo](https://open-meteo.com/) | Current, hourly, and daily forecast | none |
 | [api.weather.gov](https://www.weather.gov/documentation/services-web-api) | Active alerts | none; a User-Agent is required |
+| [AirNow](https://www.airnow.gov/) | National AQI heatmap grid (GRIB2) and current observations | grid is public; observations need a key |
 | [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/GIS/ridge.phtml) | MRMS hybrid-scan reflectivity tiles | none |
 | [MapTiler](https://www.maptiler.com/) | Optional street basemap | optional API key |
 

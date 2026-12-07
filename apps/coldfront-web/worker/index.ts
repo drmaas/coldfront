@@ -11,13 +11,13 @@ const inIsolateMapTileLimit = createInIsolateMapTileLimiter(
 );
 
 export default {
-  async fetch(request, env): Promise<Response> {
+  async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) {
       return new Response(null, { status: 404 });
     }
     try {
-      return await proxyApi(request, maptilerKey(env), proxyContext(env), airnowKey(env));
+      return await proxyApi(request, maptilerKey(env), proxyContext(env, ctx), airnowKey(env));
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -44,9 +44,10 @@ function airnowKey(env: Env): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
-function proxyContext(env: Env): ProxyContext {
+function proxyContext(env: Env, ctx: ExecutionContext): ProxyContext {
   const limiter = (env as Env & { MAP_TILE_RATE_LIMITER?: RateLimit }).MAP_TILE_RATE_LIMITER;
   return {
+    waitUntil: (promise) => ctx.waitUntil(promise),
     mapTileRateLimit: limiter
       ? async (key) => {
           const { success } = await limiter.limit({ key });

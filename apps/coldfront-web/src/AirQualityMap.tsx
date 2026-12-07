@@ -1,15 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  AIR_MAP_MAX_SPAN_DEG,
-  airNowContourDate,
-  boundsEqual,
-  mercatorToLonLat,
-  parseAirContoursKml,
-  requestBoundsForView,
-  type AirContourRing,
-  type AirMapBounds,
-} from "../lib/airContours";
-import { aqiSwatchRgb, mapBackgroundCss, type AqiCategoryName } from "../lib/domain";
+  airFrameHourLabel,
+  aqiForBucket,
+  readAirFrame,
+  type AirFrame,
+} from "../lib/airFrame";
+import { aqiCategory, aqiSwatchRgb, mapBackgroundCss, type AqiCategoryName } from "../lib/domain";
 import { aqiShortLabel } from "./aqiShortLabel";
 import {
   MAX_ZOOM,
@@ -42,9 +38,11 @@ interface AirQualityMapProps {
 }
 
 const SETTLE_MS = 50;
-/** Wait before retrying the same bounds after AirNow/Worker failure. */
-const CONTOUR_RETRY_MS = 5 * 60 * 1000;
-const CONTOUR_ALPHA = 0.5;
+/** Wait before retrying a failed frame fetch. */
+const FRAME_RETRY_MS = 5 * 60 * 1000;
+/** Hold one frame for an hour, then ask for the next data hour. */
+const FRAME_MAX_AGE_MS = 60 * 60 * 1000;
+const FRAME_ALPHA = 0.6;
 const LEGEND_CATEGORIES: AqiCategoryName[] = [
   "Good",
   "Moderate",
@@ -54,13 +52,7 @@ const LEGEND_CATEGORIES: AqiCategoryName[] = [
   "Hazardous",
 ];
 
-type ContourStatus =
-  | "loading"
-  | "ready"
-  | "empty"
-  | "unavailable"
-  | "rateLimited"
-  | "workerLimited";
+type FrameStatus = "loading" | "ready" | "unavailable";
 
 export function AirQualityMap({
   latitude,
@@ -78,7 +70,9 @@ export function AirQualityMap({
   const [pan, setPan] = useState(() => ({ ...camera.pan }));
   const [fullscreen, setFullscreen] = useState(false);
   const [sizeTick, setSizeTick] = useState(0);
-  const [contourStatus, setContourStatus] = useState<ContourStatus>("loading");
+  const [frameStatus, setFrameStatus] = useState<FrameStatus>("loading");
+  const [frameHour, setFrameHour] = useState<number | null>(null);
+  const [frameCoverage, setFrameCoverage] = useState(true);
   const [ready, setReady] = useState(false);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
@@ -89,16 +83,18 @@ export function AirQualityMap({
   const settleTimer = useRef(0);
   const settleGen = useRef(0);
   const drawRaf = useRef(0);
-  const contoursRef = useRef<AirContourRing[]>([]);
-  const fetchedBoundsRef = useRef<AirMapBounds | null>(null);
-  const contourStatusRef = useRef<ContourStatus>("loading");
-  const failureAtRef = useRef(0);
+  const frameRef = useRef<AirFrame | null>(null);
+  const frameImageRef = useRef<HTMLCanvasElement | null>(null);
+  const frameStatusRef = useRef<FrameStatus>("loading");
+  const frameLoadingRef = useRef(false);
+  const frameFetchedAtRef = useRef(0);
+  const frameRetryAtRef = useRef(0);
   const withBasemap = basemap === "maptiler";
   const stageFill = mapBackgroundCss(dark);
 
-  const setContourStatusTracked = (status: ContourStatus) => {
-    contourStatusRef.current = status;
-    setContourStatus(status);
+  const setFrameStatusTracked = (status: FrameStatus) => {
+    frameStatusRef.current = status;
+    setFrameStatus(status);
   };
 
   const apiRef = useRef<{
@@ -148,7 +144,16 @@ export function AirQualityMap({
     });
     drawPlacedTiles(context, placed, "base");
     context.restore();
-    drawContours(context, view, latitude, longitude, zoomRef.current, panRef.current, contoursRef.current);
+    drawAirFrame(
+      context,
+      view,
+      latitude,
+      longitude,
+      zoomRef.current,
+      panRef.current,
+      frameRef.current,
+      frameImageRef.current,
+    );
     updatePinOverlay(view);
     setReady(true);
   };
@@ -214,75 +219,31 @@ export function AirQualityMap({
     await fetchViewTiles(view, withBasemap, "", 0, 0, dark, false);
     if (gen !== settleGen.current) return;
     paint();
-    await ensureContours(view, gen);
+    setFrameCoverage(frameInView(view, frameRef.current));
+    void ensureFrame();
   };
 
-  const ensureContours = async (view: View, gen: number) => {
-    const viewport = viewportBounds(view);
-    const needed = requestBoundsForView(
-      viewport,
-      longitude,
-      latitude,
-      AIR_MAP_MAX_SPAN_DEG,
-    );
-    // Compare the clamped request box, not the raw viewport. At zoom 5 the
-    // viewport is wider than AIR_MAP_MAX_SPAN_DEG, so it never sits inside the
-    // fetched box and would refetch every settle.
-    if (fetchedBoundsRef.current && boundsEqual(fetchedBoundsRef.current, needed)) {
-      const failed =
-        contourStatusRef.current === "rateLimited" ||
-        contourStatusRef.current === "workerLimited" ||
-        contourStatusRef.current === "unavailable";
-      const retryReady = failed && performance.now() - failureAtRef.current >= CONTOUR_RETRY_MS;
-      if (!retryReady) {
-        // Keep the real status (do not rewrite failures to "empty").
-        setContourStatus(contourStatusRef.current);
-        paint();
-        return;
-      }
-      fetchedBoundsRef.current = null;
-    }
-    setContourStatusTracked("loading");
-    const params = new URLSearchParams({
-      west: String(needed.west),
-      south: String(needed.south),
-      east: String(needed.east),
-      north: String(needed.north),
-      // Bust browser cache each UTC hour; Worker still stamps its own DATE.
-      DATE: airNowContourDate(),
-    });
+  /** One frame serves the whole national grid, so it is fetched once an hour. */
+  const ensureFrame = async () => {
+    if (frameLoadingRef.current) return;
+    if (frameRef.current && Date.now() - frameFetchedAtRef.current < FRAME_MAX_AGE_MS) return;
+    if (!frameRef.current && performance.now() < frameRetryAtRef.current) return;
+    frameLoadingRef.current = true;
     try {
-      const response = await fetch(`/api/air-map?${params}`);
-      if (gen !== settleGen.current) return;
-      if (!response.ok) {
-        const body = await response.text();
-        contoursRef.current = [];
-        // Keep the request box so settle/resize does not hammer AirNow (429).
-        fetchedBoundsRef.current = needed;
-        failureAtRef.current = performance.now();
-        let status: ContourStatus = "unavailable";
-        if (response.status === 429) {
-          status =
-            body.trim() === "air quality map rate limited" ? "rateLimited" : "workerLimited";
-        }
-        setContourStatusTracked(status);
-        paint();
-        return;
-      }
-      const kml = await response.text();
-      if (gen !== settleGen.current) return;
-      contoursRef.current = parseAirContoursKml(kml);
-      fetchedBoundsRef.current = needed;
-      failureAtRef.current = 0;
-      setContourStatusTracked(contoursRef.current.length > 0 ? "ready" : "empty");
-      paint();
+      const response = await fetch("/api/air-frame");
+      if (!response.ok) throw new Error(`air frame ${response.status}`);
+      const frame = await readAirFrame(await response.arrayBuffer());
+      frameRef.current = frame;
+      frameImageRef.current = renderFrameCanvas(frame);
+      frameFetchedAtRef.current = Date.now();
+      setFrameHour(frame.hourSec);
+      setFrameStatusTracked("ready");
+      scheduleDraw();
     } catch {
-      if (gen !== settleGen.current) return;
-      contoursRef.current = [];
-      fetchedBoundsRef.current = needed;
-      failureAtRef.current = performance.now();
-      setContourStatusTracked("unavailable");
-      paint();
+      frameRetryAtRef.current = performance.now() + FRAME_RETRY_MS;
+      if (!frameRef.current) setFrameStatusTracked("unavailable");
+    } finally {
+      frameLoadingRef.current = false;
     }
   };
 
@@ -294,10 +255,8 @@ export function AirQualityMap({
     panRef.current = { ...camera.pan };
     setZoom(camera.zoom);
     setPan({ ...camera.pan });
-    contoursRef.current = [];
-    fetchedBoundsRef.current = null;
-    failureAtRef.current = 0;
-    setContourStatusTracked("loading");
+    frameRetryAtRef.current = 0;
+    setFrameCoverage(true);
     setReady(false);
     scheduleSettle(0);
     return () => {
@@ -320,6 +279,32 @@ export function AirQualityMap({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [withBasemap, dark, sizeTick]);
+
+  useEffect(() => {
+    // Warm the frame while the tab is idle so opening the map does not start it.
+    const connection = (
+      navigator as Navigator & { connection?: { saveData?: boolean } }
+    ).connection;
+    if (connection?.saveData) return undefined;
+    let cancelled = false;
+    const start = () => {
+      if (!cancelled) void ensureFrame();
+    };
+    let cancel: () => void;
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(start, { timeout: 2000 });
+      cancel = () => window.cancelIdleCallback(id);
+    } else {
+      const id = window.setTimeout(start, 400);
+      cancel = () => window.clearTimeout(id);
+    }
+    return () => {
+      cancelled = true;
+      cancel();
+    };
+    // Prefetch once per mount; ensureFrame guards repeats.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -578,18 +563,16 @@ export function AirQualityMap({
   }
 
   const loadingOverlay = !ready ? "Loading air quality map…" : null;
-  const contourNote =
-    contourStatus === "rateLimited"
-      ? "AirNow contour limit reached — try again in a bit"
-      : contourStatus === "workerLimited"
-        ? "Too many requests — try again shortly"
-        : contourStatus === "unavailable"
-          ? "Air quality map unavailable"
-          : contourStatus === "empty"
-            ? "No contours in this view"
-            : contourStatus === "loading"
-              ? "Loading contours…"
-              : null;
+  const caption =
+    frameStatus === "unavailable"
+      ? "Air quality map unavailable"
+      : frameStatus === "loading"
+        ? "Loading air quality map…"
+        : !frameCoverage
+          ? "No AQI coverage in this view"
+          : frameHour !== null
+            ? `AirNow AQI · ${airFrameHourLabel(frameHour)}`
+            : "AirNow AQI";
 
   return (
     <section ref={cardRef} className="radar-card" aria-label="Air quality map">
@@ -661,81 +644,149 @@ export function AirQualityMap({
           );
         })}
       </div>
-      <p className="radar-caption">
-        Current AirNow combined AQI contours
-        {contourNote ? ` · ${contourNote}` : ""}
-      </p>
+      <p className="radar-caption">{caption}</p>
       <p className="radar-note">
         {withBasemap
-          ? "Contours © AirNow · Basemap © MapTiler © OpenStreetMap contributors"
-          : "Contours © AirNow. Add a MapTiler key to show streets."}
+          ? "AirNow · EPA and state/local/tribal agencies · Basemap © MapTiler © OpenStreetMap contributors"
+          : "AirNow · EPA and state/local/tribal agencies. Add a MapTiler key to show streets."}
       </p>
     </section>
   );
 }
 
-function viewportBounds(view: View): AirMapBounds {
-  const nw = mercatorToLonLat(screenToWorld(view, 0, 0).mx, screenToWorld(view, 0, 0).my);
-  const ne = mercatorToLonLat(
-    screenToWorld(view, view.cssWidth, 0).mx,
-    screenToWorld(view, view.cssWidth, 0).my,
-  );
-  const sw = mercatorToLonLat(
-    screenToWorld(view, 0, view.cssHeight).mx,
-    screenToWorld(view, 0, view.cssHeight).my,
-  );
-  const se = mercatorToLonLat(
-    screenToWorld(view, view.cssWidth, view.cssHeight).mx,
-    screenToWorld(view, view.cssWidth, view.cssHeight).my,
-  );
-  return {
-    west: Math.min(nw.longitude, sw.longitude, ne.longitude, se.longitude),
-    east: Math.max(nw.longitude, sw.longitude, ne.longitude, se.longitude),
-    south: Math.min(nw.latitude, sw.latitude, ne.latitude, se.latitude),
-    north: Math.max(nw.latitude, sw.latitude, ne.latitude, se.latitude),
-  };
+/** Painted AQI tiles, one byte per cell, mapped through the shared legend palette. */
+function renderFrameCanvas(frame: AirFrame): HTMLCanvasElement | null {
+  const canvas = document.createElement("canvas");
+  canvas.width = frame.width;
+  canvas.height = frame.height;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const image = context.createImageData(frame.width, frame.height);
+  const swatches = new Uint8Array(256 * 3);
+  for (let bucket = 1; bucket < 256; bucket += 1) {
+    const [r, g, b] = aqiSwatchRgb(aqiCategory(aqiForBucket(bucket, frame.aqiMax)));
+    swatches[bucket * 3] = r;
+    swatches[bucket * 3 + 1] = g;
+    swatches[bucket * 3 + 2] = b;
+  }
+  const data = image.data;
+  for (let index = 0; index < frame.cells.length; index += 1) {
+    const bucket = frame.cells[index];
+    if (bucket === 0) continue;
+    const offset = index * 4;
+    data[offset] = swatches[bucket * 3];
+    data[offset + 1] = swatches[bucket * 3 + 1];
+    data[offset + 2] = swatches[bucket * 3 + 2];
+    data[offset + 3] = 255;
+  }
+  context.putImageData(image, 0, 0);
+  return canvas;
 }
 
-function drawContours(
+/**
+ * Draw the AQI grid. Rows are evenly spaced in latitude, not in Mercator y, so
+ * each row is projected on its own; one stretched drawImage would smear the
+ * field by many kilometres between 20°N and 60°N.
+ */
+function drawAirFrame(
   context: CanvasRenderingContext2D,
   view: View,
   latitude: number,
   longitude: number,
   zoom: number,
   pan: { x: number; y: number },
-  contours: AirContourRing[],
-) {
-  if (contours.length === 0) return;
+  frame: AirFrame | null,
+  image: HTMLCanvasElement | null,
+): void {
+  if (!frame || !image) return;
+  const northWest = pinMercator(frame.north, frame.west);
+  const southEast = pinMercator(frame.south, frame.east);
+  const topLeft = worldToScreen(
+    latitude,
+    longitude,
+    zoom,
+    pan,
+    view.cssWidth,
+    view.cssHeight,
+    northWest.mx,
+    northWest.my,
+  );
+  const bottomRight = worldToScreen(
+    latitude,
+    longitude,
+    zoom,
+    pan,
+    view.cssWidth,
+    view.cssHeight,
+    southEast.mx,
+    southEast.my,
+  );
+  const width = bottomRight.x - topLeft.x;
+  const degrees = frame.north - frame.south;
+  if (!(width > 0) || !(degrees > 0)) return;
+  const screenY = (rowLatitude: number) => {
+    const point = pinMercator(rowLatitude, longitude);
+    return worldToScreen(
+      latitude,
+      longitude,
+      zoom,
+      pan,
+      view.cssWidth,
+      view.cssHeight,
+      point.mx,
+      point.my,
+    ).y;
+  };
   context.save();
-  context.globalAlpha = CONTOUR_ALPHA;
-  for (const contour of contours) {
-    const [r, g, b] = aqiSwatchRgb(contour.category);
-    context.beginPath();
-    let started = false;
-    for (const point of contour.ring) {
-      const { mx, my } = pinMercator(point.latitude, point.longitude);
-      const screen = worldToScreen(
-        latitude,
-        longitude,
-        zoom,
-        pan,
-        view.cssWidth,
-        view.cssHeight,
-        mx,
-        my,
-      );
-      if (!started) {
-        context.moveTo(screen.x, screen.y);
-        started = true;
-      } else {
-        context.lineTo(screen.x, screen.y);
-      }
-    }
-    if (!started) continue;
-    context.closePath();
-    context.fillStyle = `rgb(${r}, ${g}, ${b})`;
-    context.fill();
+  context.globalAlpha = FRAME_ALPHA;
+  context.imageSmoothingEnabled = true;
+  for (let row = 0; row < frame.height; row += 1) {
+    const rowNorth = frame.north - (degrees * row) / frame.height;
+    const rowSouth = frame.north - (degrees * (row + 1)) / frame.height;
+    const yNorth = screenY(rowNorth);
+    const ySouth = screenY(rowSouth);
+    if (ySouth < 0 || yNorth > view.cssHeight) continue;
+    const height = ySouth - yNorth;
+    if (!(height > 0)) continue;
+    // A half pixel of overlap keeps neighbouring rows from leaving seams.
+    context.drawImage(image, 0, row, frame.width, 1, topLeft.x, yNorth, width, height + 0.5);
   }
   context.restore();
 }
 
+function frameInView(view: View, frame: AirFrame | null): boolean {
+  if (!frame) return false;
+  const bounds = viewportBounds(view);
+  return (
+    bounds.west < frame.east &&
+    bounds.east > frame.west &&
+    bounds.south < frame.north &&
+    bounds.north > frame.south
+  );
+}
+
+function viewportBounds(view: View): {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+} {
+  const nw = screenToWorld(view, 0, 0);
+  const ne = screenToWorld(view, view.cssWidth, 0);
+  const sw = screenToWorld(view, 0, view.cssHeight);
+  const se = screenToWorld(view, view.cssWidth, view.cssHeight);
+  const corners = [nw, ne, sw, se].map((point) => mercatorToLonLat(point.mx, point.my));
+  return {
+    west: Math.min(...corners.map((corner) => corner.longitude)),
+    east: Math.max(...corners.map((corner) => corner.longitude)),
+    south: Math.min(...corners.map((corner) => corner.latitude)),
+    north: Math.max(...corners.map((corner) => corner.latitude)),
+  };
+}
+
+function mercatorToLonLat(mx: number, my: number): { longitude: number; latitude: number } {
+  const longitude = mx * 360 - 180;
+  const n = Math.PI - 2 * Math.PI * my;
+  const latitude = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return { longitude, latitude };
+}

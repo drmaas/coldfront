@@ -93,7 +93,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 
 `planApi` chooses the upstream. `proxyApi` performs it. Response headers are `content-type` and `cache-control` only. The upstream URL is not copied into the response. Thrown failures return 502 and a log line with the path and error message, not the upstream URL.
 
-`MAPTILER_API_KEY` and `AIRNOW_API_KEY` are optional. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-map` and `/api/air-now` return 404 without calling AirNow.
+`MAPTILER_API_KEY` and `AIRNOW_API_KEY` are optional. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key.
 
 | Path | Result | Cache-Control |
 | --- | --- | --- |
@@ -104,18 +104,42 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/forecast?latitude&longitude` | Open-Meteo forecast | `public, max-age=300` |
 | `/api/alerts?latitude&longitude` | `api.weather.gov` active alerts | `public, max-age=60` |
 | `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`). Successes use Worker Cache API for 1800s (coords rounded like AirNow). | `public, max-age=1800` |
-| `/api/air-map?west&south&east&north` | AirNow Combined KML via `https://www.airnowapi.org/aq/kml/Combined/` with `DATE`, `BBOX`, `SRS`, `API_KEY`. Client spans up to 20°. The worker queries at most 4° on a side, centered on that box, and retries once at 2° when AirNow returns HTTP 400. Proxy sets UTC `DATE` to the previous hour, expand-rounds BBOX to 0.01°, follows at most three redirects onto `airnowapi.org/aq/…` or a `files.airnowtech.org/airnow/…kml` file (the key is not forwarded off airnowapi.org), and stores successes in the Worker Cache API for one hour. Client may pass `DATE` to bust browser cache each hour. Non-OK, HTML, and bad redirects are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
+| `/api/air-frame` | AirNow GRIB2 grid (`files.airnowtech.org/airnow/today/current_combined.grib2`, no key) decoded to an AQI frame, gzipped, `application/octet-stream`. Cap 6 MB. One Worker Cache API slot per data hour, served stale while a background refresh runs. Failures are `no-store`. See [AQI heatmap frame](#aqi-heatmap-frame). | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/air-now?latitude&longitude` | AirNow current observations JSON (coords rounded like Open-Meteo air). Successes use Worker Cache API for one hour. Non-OK responses are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
-| `/api/map/{z}/{x}/{y}.png` | MapTiler `basic-v2` PNG (`basic-v2-dark` when `?dark=1`) | `public, max-age=86400` |
+| `/api/map/{z}/{x}/{y}.png` | MapTiler `dataviz-v4-light` PNG (`dataviz-v4-dark` when `?dark=1`). The client appends its own `?v=` tile-cache token. | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |
 
 Latitude must be finite and from -90 to 90. Longitude must be finite and from -180 to 180. Missing or out-of-range coordinates return 400.
 
 Map tiles reject zoom above 18, or x or y outside `2 ** zoom`, with 400. With no key, `/api/map/...` returns 404 `basemap unavailable`. Cross-origin or direct off-site use without a same-site `Origin` or `Referer` returns 403 and never reaches MapTiler. Per-IP rate limits return 429 when exceeded (Wrangler rate-limit binding at the edge; counts are approximate per PoP).
 
-`/api/air-map` and `/api/air-now` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. Bad bounds or coordinates return 400. Without `AIRNOW_API_KEY`, `/api/air-map` returns 404 `air quality map unavailable` and `/api/air-now` returns 404 `air quality observations unavailable`.
+`/api/air-frame` and `/api/air-now` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. `/api/air-frame` needs no credential, so the heatmap renders with `AIRNOW_API_KEY` unset. Bad coordinates on `/api/air-now` return 400; without `AIRNOW_API_KEY` it returns 404 `air quality observations unavailable`.
 
-Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/coldfront)` and `accept` to `application/json`, `image/png`, or the AirNow KML accept list.
+Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/coldfront)` and `accept` to `application/json`, `image/png`, or `application/octet-stream`.
+
+### AQI heatmap frame
+
+`/api/air-frame` fetches the national combined-AQI GRIB2 grid, decodes simple packing (data representation template 0) with its bitmap, keeps the largest value of each 4×4 block (about 10 km), and quantises each cell to one byte. It then gzips the frame (about 33 KB) and serves it with `Content-Encoding: gzip`.
+
+Header (31 bytes, then `width × height` cells):
+
+| Offset | Type | Field |
+| --- | --- | --- |
+| 0 | 4 bytes | magic `CFAF` |
+| 4 | u8 | version, currently 1 |
+| 5 | u16 | width |
+| 7 | u16 | height |
+| 9 | f32 | west |
+| 13 | f32 | south |
+| 17 | f32 | east |
+| 21 | f32 | north |
+| 25 | u16 | `aqiMax`: the AQI at bucket 255 |
+| 27 | u32 | data hour, epoch seconds floored to the hour |
+| 31 | bytes | one bucket per cell, row 0 = north |
+
+Bucket 0 means no data (bitmap-masked, outside coverage). Buckets 1–255 span `0…aqiMax`, so `aqiMax` stays 255 while every value fits the legend and rises only on extreme days; the client maps a bucket back with `aqiForBucket`. Values are exact while `aqiMax` is 255 and about 2 AQI per step at 500.
+
+AirNow posts the grid about twenty minutes after the hour closes: at 15:29Z the file holds 14:00Z data and its `Last-Modified` is about 15:19Z. The cache slot is therefore the wall clock minus one hour, floored, and the frame's own header hour is authoritative for display. A hit in the current slot is served at once. A hit one slot back is served at once while `ctx.waitUntil` refreshes the current slot, so no request after the first waits on the 3 MB file. A slot is never overwritten by an older frame, and refreshes are throttled to one per slot per five minutes per isolate.
 
 Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatibility_date` is `2026-11-17`.
 
@@ -127,7 +151,7 @@ Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatib
 4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page. A non-OK air-quality response or JSON that fails `parseAirQuality` marks the air section unavailable and leaves the forecast on screen. A usable AirNow observation replaces only `air.current`; a missing key, empty list, or failed observation keeps the Open-Meteo current.
 5. `basemap` is `maptiler` only when `/api/config` says `maptiler`. Otherwise it is `none`.
 
-The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads Combined KML from `/api/air-map` for the settled viewport.
+The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads one AQI frame from `/api/air-frame` and paints it under the pin, with the caption showing the frame's data hour.
 
 ## Radar
 
@@ -137,7 +161,7 @@ The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`
 
 During pan and zoom, only the camera changes; the stage scales and translates the last settled composite so the picture moves with the pointer. React `zoom` / `pan` state updates on settle, not on every gesture tick. Playback frame steps defer while gesturing and apply on settle. Settle work paints offscreen and swaps only when the camera is still and tiles are ready; it does not wipe the live canvas with pale holes. After 50 ms without a gesture (and on frame, place, size, or mode changes), it fetches any missing tiles first (shown layer prioritized), then presents one composite in a single flat pass (relief reads ground from that same paint). A settle does not show "Loading radar…". Image loads use `crossOrigin = "anonymous"` and a module-level promise cache. Each IEM radar tile is denoised once at 256×256 and kept in an LRU, at most four decodes at once and none while gesturing; later paints blit that canvas. After a settle, the map prefetches neighbor integer zooms and the next loop frame.
 
-Canvas fills `#d5e3ec` in light mode and `#18191c` in dark mode, draws MapTiler tiles when `basemap` is `maptiler`, then draws cached IEM tiles, then draws a pin. IEM URLs go to `mesonet.agron.iastate.edu` from the browser. Basemap URLs go to `/api/map/{z}/{x}/{y}.png` (add `?dark=1` in dark mode for `basic-v2-dark`).
+Canvas fills `#d5e3ec` in light mode and `#18191c` in dark mode, draws MapTiler tiles when `basemap` is `maptiler`, then draws cached IEM tiles, then draws a pin. IEM URLs go to `mesonet.agron.iastate.edu` from the browser. Basemap URLs go to `/api/map/{z}/{x}/{y}.png?v=<tile-version>` (add `&dark=1` in dark mode for `dataviz-v4-dark`).
 
 When WebGL2 is available, a Flat / Relief control switches to `RadarRelief`. Relief keeps the same tiles, zoom range, frame list, and settle/gesture path. The same board transform moves the heightfield during pan and zoom; a settle rebuilds ground and echoes from the tile mosaic. Radar pixels are denoised per tile before Flat or Relief draws them. The ground is only the basemap (or the plain fill) plus the ZIP pin — not a copy of the Flat radar. Until you orbit, Relief keeps that same frame on the canvas and extrudes the wet cells up from it, in the widget and in fullscreen. `sampleEchoes` plus `buildEchoField` raise wet cells into an opaque heightfield on that same grid, with no extra spread; height follows the n0q color order (greens short, yellow mid, reds tall, purple tallest). Mesh lighting stays on the heightfield only; the ground texture is drawn unshaded. Drag, wheel, zoom buttons, recenter, and fullscreen use the same map pan/zoom as Flat. Shift-drag or right-drag orbits; recenter returns to the pixel-locked view. An empty echo field keeps the ground and shows "No echoes in this view." Without WebGL2 the control stays hidden and the view stays flat.
 
@@ -166,6 +190,6 @@ Radar uses MRMS hybrid-scan reflectivity (cleaner than NEXRAD base reflectivity 
 
 ### Basemap URLs
 
-MapTiler tile path, when a key exists: `https://api.maptiler.com/maps/basic-v2/256/{z}/{x}/{y}.png?key=...` (or `basic-v2-dark` when the client is in dark mode). The `256/` size matches IEM/OSM mercator indices; MapTiler's bare `{z}/{x}/{y}` path returns 512×512 with different coverage. The web Worker builds that URL from `/api/map/...` plus optional `?dark=1`. The applet builds it in `maptiler_tile_url`. OSM tiles, applet only: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
+MapTiler tile path, when a key exists: `https://api.maptiler.com/maps/dataviz-v4-light/256/{z}/{x}/{y}.png?key=...` on the web (or `dataviz-v4-dark` in dark mode). The applet's `maptiler_style` still asks for `basic-v2` / `basic-v2-dark`. The `256/` size matches IEM/OSM mercator indices; MapTiler's bare `{z}/{x}/{y}` path returns 512×512 with different coverage. The web Worker builds that URL from `/api/map/...?v=<tile-version>` plus optional `&dark=1`. The applet builds it in `maptiler_tile_url`. OSM tiles, applet only: `https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
 
 Applet basemap order: environment `MAPTILER_API_KEY`, then cosmic-config key, then OSM if `allow_osm_basemap` is on, otherwise none. Web never calls OpenStreetMap. See [architecture basemap](architecture.md#radar-and-basemap) for the OSM warning.

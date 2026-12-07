@@ -4,17 +4,22 @@ import {
   mapBackgroundCss,
   maptilerStyle,
   parseOpenMeteo,
+  WEB_MAP_TILE_VERSION,
   webMapTilePath,
 } from "./domain";
 
 describe("maptiler appearance helpers", () => {
-  it("matches coldfront-core light and dark styles", () => {
-    expect(maptilerStyle(false)).toBe("basic-v2");
-    expect(maptilerStyle(true)).toBe("basic-v2-dark");
-    expect(mapBackgroundCss(false)).toBe("#d5e3ec");
+  it("asks MapTiler for the current dataviz styles", () => {
+    expect(maptilerStyle(false)).toBe("dataviz-v4-light");
+    expect(maptilerStyle(true)).toBe("dataviz-v4-dark");
+    expect(mapBackgroundCss(false)).toBe("#f2f2f0");
     expect(mapBackgroundCss(true)).toBe("#18191c");
-    expect(webMapTilePath(7, 30, 46, false)).toBe("/api/map/7/30/46.png");
-    expect(webMapTilePath(7, 30, 46, true)).toBe("/api/map/7/30/46.png?dark=1");
+  });
+
+  it("puts a version token on tile paths so a style change cannot reuse old tiles", () => {
+    expect(WEB_MAP_TILE_VERSION).toBe("2");
+    expect(webMapTilePath(7, 30, 46, false)).toBe("/api/map/7/30/46.png?v=2");
+    expect(webMapTilePath(7, 30, 46, true)).toBe("/api/map/7/30/46.png?v=2&dark=1");
   });
 });
 

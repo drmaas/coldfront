@@ -260,6 +260,13 @@ export async function proxyApi(
         : status === 429
           ? "air quality observations rate limited"
           : "air quality observations unavailable";
+    if (
+      plan.kind === "kml" &&
+      status === 502 &&
+      upstreamResponse.headers.get("x-coldfront-air-map-logged") !== "1"
+    ) {
+      logAirMapReject(upstreamResponse.status, upstreamResponse.headers.get("content-type"), null);
+    }
     return new Response(body, {
       status,
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
@@ -267,13 +274,20 @@ export async function proxyApi(
   }
 
   // Reject HTML login/docs pages so we never cache them as KML.
+  // Some file hops use an empty or octet-stream type; keep the body when it is KML.
   if (plan.kind === "kml") {
     const contentType = upstreamResponse.headers.get("content-type") ?? "";
     if (/html/i.test(contentType) || !isKmlishContentType(contentType)) {
-      return new Response("air quality map unavailable", {
-        status: 502,
-        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-      });
+      const peeked = await upstreamResponse.arrayBuffer();
+      if (/html/i.test(contentType) || !looksLikeKml(peeked)) {
+        logAirMapReject(upstreamResponse.status, contentType || null, null);
+        return airMapUnavailable();
+      }
+      const headers = new Headers(upstreamResponse.headers);
+      if (!isKmlishContentType(contentType)) {
+        headers.set("content-type", "application/vnd.google-earth.kml+xml");
+      }
+      upstreamResponse = new Response(peeked, { status: upstreamResponse.status, headers });
     }
   }
 
@@ -293,46 +307,70 @@ export async function proxyApi(
   return new Response(upstreamResponse.body, { status: upstreamResponse.status, headers });
 }
 
+/** Combined KML often 302s once or twice before the file. Stop after this many hops. */
+const AIRNOW_KML_MAX_REDIRECTS = 3;
+
 /**
- * Fetch Combined KML with redirect:manual. Follow at most one hop, and only to
- * https://(www.)airnowapi.org/aq/… — never docs login HTML.
+ * Fetch Combined KML with redirect:manual. Follow a short chain only onto
+ * airnowapi.org `/aq/…` or a files.airnowtech.org `.kml` object.
+ * Never follow the docs login page. File hops do not carry the API key.
  */
 export async function fetchAirNowKml(
   url: string,
   headers: HeadersInit,
 ): Promise<Response> {
-  let response = await fetch(url, { headers, redirect: "manual" });
-  if (isRedirectStatus(response.status)) {
+  let current = url;
+  let response = await fetch(current, { headers, redirect: "manual" });
+  for (let hop = 0; hop < AIRNOW_KML_MAX_REDIRECTS && isRedirectStatus(response.status); hop += 1) {
     const location = response.headers.get("Location");
-    if (!location || !isAllowedAirNowKmlRedirect(location, url)) {
-      return new Response("air quality map unavailable", {
-        status: 502,
-        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-      });
+    const next = location ? airNowKmlRedirectUrl(location, current) : null;
+    if (!next) {
+      logAirMapReject(response.status, response.headers.get("content-type"), redirectHost(location));
+      return airMapUnavailable(true);
     }
-    response = await fetch(new URL(location, url).toString(), {
-      headers,
-      redirect: "manual",
-    });
-    if (isRedirectStatus(response.status)) {
-      return new Response("air quality map unavailable", {
-        status: 502,
-        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-      });
-    }
+    current = next;
+    response = await fetch(current, { headers, redirect: "manual" });
+  }
+  if (isRedirectStatus(response.status)) {
+    logAirMapReject(
+      response.status,
+      response.headers.get("content-type"),
+      redirectHost(response.headers.get("Location")),
+    );
+    return airMapUnavailable(true);
   }
   return response;
 }
 
 export function isAllowedAirNowKmlRedirect(location: string, base: string): boolean {
+  return airNowKmlRedirectUrl(location, base) !== null;
+}
+
+function isAirNowApiHost(host: string): boolean {
+  return host === "www.airnowapi.org" || host === "airnowapi.org";
+}
+
+/**
+ * Absolute URL for an allowed hop, or null.
+ * `www` and apex stay one API origin, so the key is kept on `/aq/` hops.
+ * File URLs always drop `API_KEY` / `api_key`. `.kmz` is not followed.
+ */
+export function airNowKmlRedirectUrl(location: string, base: string): string | null {
   try {
     const target = new URL(location, base);
-    if (target.protocol !== "https:") return false;
+    if (target.protocol !== "https:") return null;
     const host = target.hostname.toLowerCase();
-    if (host !== "www.airnowapi.org" && host !== "airnowapi.org") return false;
-    return target.pathname.startsWith("/aq/");
+    const onApi = isAirNowApiHost(host);
+    const onFiles = host === "files.airnowtech.org" && /^\/airnow\/.+\.kml$/i.test(target.pathname);
+    if (!onApi && !onFiles) return null;
+    if (onApi && !target.pathname.startsWith("/aq/")) return null;
+    if (onFiles) {
+      target.searchParams.delete("API_KEY");
+      target.searchParams.delete("api_key");
+    }
+    return target.toString();
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -342,6 +380,49 @@ function isRedirectStatus(status: number): boolean {
 
 function isKmlishContentType(contentType: string): boolean {
   return /kml|xml|text\/plain/i.test(contentType);
+}
+
+/** True when the sniff window contains a `<kml` element. Bare XML is not enough. */
+export function looksLikeKml(body: ArrayBuffer): boolean {
+  const head = new TextDecoder("utf-8", { fatal: false })
+    .decode(body.slice(0, 512))
+    .replace(/^\uFEFF/, "");
+  return /<kml\b/i.test(head);
+}
+
+function airMapUnavailable(alreadyLogged = false): Response {
+  const headers: Record<string, string> = {
+    "content-type": "text/plain; charset=utf-8",
+    "cache-control": "no-store",
+  };
+  // Internal only. proxyApi builds a new client response and does not copy this.
+  if (alreadyLogged) headers["x-coldfront-air-map-logged"] = "1";
+  return new Response("air quality map unavailable", { status: 502, headers });
+}
+
+/** Status and redirect host only. Never log the request URL (it contains the API key). */
+function logAirMapReject(
+  status: number,
+  contentType: string | null,
+  redirectHost: string | null,
+): void {
+  console.error(
+    JSON.stringify({
+      message: "air-map upstream rejected",
+      status,
+      contentType,
+      redirectHost,
+    }),
+  );
+}
+
+function redirectHost(location: string | null): string | null {
+  if (!location) return null;
+  try {
+    return new URL(location, "https://www.airnowapi.org").host;
+  } catch {
+    return "unparseable";
+  }
 }
 
 /**

@@ -1,6 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInIsolateMapTileLimiter } from "./mapTileGuard";
-import { GEOCODE_UPSTREAM_TIMEOUT_MS, planApi, proxyApi, USER_AGENT } from "./proxy";
+import {
+  airNowBrowserCacheControl,
+  airNowBrowserMaxAgeSec,
+  createMemoryEdgeCache,
+  GEOCODE_UPSTREAM_TIMEOUT_MS,
+  isAllowedAirNowKmlRedirect,
+  planApi,
+  proxyApi,
+  roundAirMapBounds,
+  USER_AGENT,
+} from "./proxy";
+
+function expectAirNowBrowserCache(control: string) {
+  expect(control).toMatch(/^public, max-age=\d+$/);
+  const age = Number(control.slice("public, max-age=".length));
+  expect(age).toBeGreaterThanOrEqual(60);
+  expect(age).toBeLessThanOrEqual(3600);
+}
 
 function mapTileRequest(url: string, init?: RequestInit): Request {
   return new Request(url, init);
@@ -120,14 +137,14 @@ describe("api proxy", () => {
     expect(contour.type).toBe("upstream");
     if (contour.type === "upstream") {
       expect(contour.kind).toBe("kml");
-      expect(contour.upstream.cacheControl).toBe("public, max-age=1800");
+      expectAirNowBrowserCache(contour.upstream.cacheControl);
       const target = new URL(contour.upstream.url);
       expect(target.origin).toBe("https://www.airnowapi.org");
-      expect(target.pathname).toBe("/KML/Combined/");
+      expect(target.pathname).toBe("/aq/kml/Combined/");
+      expect(target.searchParams.get("DATE")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/);
       expect(target.searchParams.get("BBOX")).toBe("-93.5,44.5,-92.5,45.5");
       expect(target.searchParams.get("SRS")).toBe("EPSG:4326");
       expect(target.searchParams.get("API_KEY")).toBe("air-secret");
-      expect(target.searchParams.get("DATE")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/);
       expect(contour.upstream.headers["user-agent"]).toBe(USER_AGENT);
     }
 
@@ -153,15 +170,107 @@ describe("api proxy", () => {
     expect(obs.type).toBe("upstream");
     if (obs.type === "upstream") {
       expect(obs.kind).toBe("json");
-      expect(obs.upstream.cacheControl).toBe("public, max-age=1800");
+      expectAirNowBrowserCache(obs.upstream.cacheControl);
       const target = new URL(obs.upstream.url);
       expect(target.origin).toBe("https://www.airnowapi.org");
       expect(target.pathname).toBe("/aq/observation/current/ziplatlong/");
       expect(target.searchParams.get("format")).toBe("application/json");
-      expect(target.searchParams.get("latitude")).toBe("45.071");
-      expect(target.searchParams.get("longitude")).toBe("-92.9391");
+      expect(target.searchParams.get("latitude")).toBe("45.07");
+      expect(target.searchParams.get("longitude")).toBe("-92.94");
       expect(target.searchParams.get("API_KEY")).toBe("air-secret");
     }
+  });
+
+  it("serves AirNow responses from the edge cache without a second upstream call", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response("[]", { status: 200, headers: { "content-type": "application/json" } }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const headers = { Origin: "https://coldfront.fyi" };
+    const url = "https://coldfront.fyi/api/air-now?latitude=45.071&longitude=-92.9391";
+    const first = await proxyApi(new Request(url, { headers }), undefined, { edgeCache }, "air-secret");
+    const second = await proxyApi(new Request(url, { headers }), undefined, { edgeCache }, "air-secret");
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe("[]");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expectAirNowBrowserCache(first.headers.get("cache-control") ?? "");
+  });
+
+  it("does not cache non-OK AirNow observation responses", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response("nope", { status: 500, headers: { "content-type": "text/plain" } }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const headers = { Origin: "https://coldfront.fyi" };
+    const url = "https://coldfront.fyi/api/air-now?latitude=45&longitude=-93";
+    const first = await proxyApi(new Request(url, { headers }), undefined, { edgeCache }, "air-secret");
+    expect(first.status).toBe(502);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const second = await proxyApi(new Request(url, { headers }), undefined, { edgeCache }, "air-secret");
+    expect(second.status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows one AirNow KML hop only onto /aq/ hosts", () => {
+    const base = "https://www.airnowapi.org/aq/kml/Combined/?DATE=2026-05-01T12";
+    expect(
+      isAllowedAirNowKmlRedirect(
+        "https://www.airnowapi.org/aq/kml/Combined/?DATE=2026-05-01T12&BBOX=1",
+        base,
+      ),
+    ).toBe(true);
+    expect(isAllowedAirNowKmlRedirect("https://docs.airnowapi.org/login", base)).toBe(false);
+    expect(isAllowedAirNowKmlRedirect("https://evil.example/aq/kml/Combined/", base)).toBe(false);
+    expect(isAllowedAirNowKmlRedirect("http://www.airnowapi.org/aq/kml/Combined/", base)).toBe(false);
+  });
+
+  it("rejects AirNow KML redirects to docs without following them", async () => {
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      expect(init?.redirect).toBe("manual");
+      return Promise.resolve(
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://docs.airnowapi.org/login" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request(
+        "https://coldfront.fyi/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5",
+        { headers: { Origin: "https://coldfront.fyi" } },
+      ),
+      undefined,
+      undefined,
+      "air-secret",
+    );
+    expect(response.status).toBe(502);
+    expect(await response.text()).toBe("air quality map unavailable");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shrinks AirNow browser max-age to the rest of the UTC hour", () => {
+    const nearHour = new Date(Date.UTC(2026, 4, 1, 12, 59, 30));
+    expect(airNowBrowserMaxAgeSec(nearHour)).toBe(60);
+    const midHour = new Date(Date.UTC(2026, 4, 1, 12, 0, 0));
+    expect(airNowBrowserMaxAgeSec(midHour)).toBe(3600);
+    expect(airNowBrowserCacheControl(midHour)).toBe("public, max-age=3600");
+  });
+
+  it("expand-rounds air-map bounds for cache coalescing", () => {
+    expect(roundAirMapBounds({ west: -93.501, south: 44.401, east: -92.499, north: 45.599 })).toEqual({
+      west: -93.51,
+      south: 44.4,
+      east: -92.49,
+      north: 45.6,
+    });
   });
 
   it("rejects cross-origin AirNow requests without contacting upstream", async () => {

@@ -43,7 +43,7 @@ describe("airNowObservations", () => {
     expect(parseAirNowObservations(null)).toBeNull();
   });
 
-  it("replaces only the current reading when merging into Open-Meteo air", () => {
+  it("merges AirNow pollutants over Open-Meteo and keeps model gaps filled", () => {
     const model: AirQuality = {
       current: {
         time: "2026-03-06T14:00",
@@ -68,7 +68,8 @@ describe("airNowObservations", () => {
     expect(observation).not.toBeNull();
     const merged = applyAirNowCurrent(model, observation!);
     expect(merged.current?.usAqi).toBe(42);
-    expect(merged.current?.components[2]).toBeNull();
+    // AirNow PM2.5 + Ozone; Open-Meteo keeps PM10 / NO2 / CO / SO2.
+    expect(merged.current?.components).toEqual([42, 31, 20, 10, 5, 2]);
     expect(merged.hourly).toHaveLength(2);
     expect(merged.hourly[1].usAqi).toBe(40);
     expect(merged.daily[0].maxAqi).toBe(40);

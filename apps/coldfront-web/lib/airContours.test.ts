@@ -78,6 +78,31 @@ describe("airContours", () => {
     expect(contours[0].category).toBe("Unhealthy for Sensitive Groups");
   });
 
+  it("maps numeric Combined style ids and lat,lon coordinates", () => {
+    const kml = `<?xml version="1.0"?>
+<kml><Document>
+  <Placemark>
+    <styleUrl>#1</styleUrl>
+    <Polygon><outerBoundaryIs><LinearRing>
+      <coordinates>41.2625,-96.19 41.2625,-96.145 41.285,-96.145 41.2625,-96.19</coordinates>
+    </LinearRing></outerBoundaryIs></Polygon>
+  </Placemark>
+</Document></kml>`;
+    const contours = parseAirContoursKml(kml);
+    expect(contours).toHaveLength(1);
+    expect(contours[0].category).toBe("Moderate");
+    expect(contours[0].ring[0]).toEqual({ latitude: 41.2625, longitude: -96.19 });
+  });
+
+  it("detects lat,lon for US rings east of 90°W where |lon| never exceeds 90", () => {
+    const kml = `<Placemark><styleUrl>#0</styleUrl><Polygon><outerBoundaryIs><LinearRing>
+      <coordinates>40.71,-74.01 40.72,-74.01 40.72,-73.99 40.71,-74.01</coordinates>
+    </LinearRing></outerBoundaryIs></Polygon></Placemark>`;
+    const contours = parseAirContoursKml(kml);
+    expect(contours).toHaveLength(1);
+    expect(contours[0].ring[0]).toEqual({ latitude: 40.71, longitude: -74.01 });
+  });
+
   it("skips innerBoundaryIs hole rings", () => {
     const kml = `<Placemark><styleUrl>#Good</styleUrl><Polygon>
       <outerBoundaryIs><LinearRing><coordinates>-93,45,0 -92,45,0 -92,46,0 -93,46,0 -93,45,0</coordinates></LinearRing></outerBoundaryIs>

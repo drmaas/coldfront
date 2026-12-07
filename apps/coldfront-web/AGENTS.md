@@ -19,7 +19,7 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Do not declare those secrets in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
 - Do not log upstream URLs.
 - Accept only `GET` and `HEAD` on `/api/*`.
-- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, air quality / AirNow map and observations 1800, config and errors `no-store`.
+- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, Open-Meteo air quality 1800, AirNow map and observations up to 3600 (Worker Cache API; browser `max-age` = remaining UTC hour, min 60), config and failed AirNow responses `no-store`.
 - Changing a function that the contract test imports requires the same Rust change and a `fixtures/contract.json` update.
 - `OPEN_METEO` in `lib/server/proxy.ts` must keep the same query as `forecast_url` in `coldfront-core`. `fixtures/contract.json` `open_meteo` locks it from both sides.
 - `chartPoints` and `rangePlacement` stay mirrored with `chart_points` and `range_placement` in Rust. Change both and the contract fixture together.
@@ -57,7 +57,7 @@ From the repository root, `just check` includes those steps.
 - Upstream network failure returns 502 `upstream failed`.
 - A non-OK alerts response becomes `[]` in `loadForecast`. A forecast failure rejects the page. Alerts JSON that throws in `parseAlerts` also rejects the page.
 - A non-OK air-quality response or parse failure sets `airUnavailable` in `loadForecastForPlace` and does not reject the page.
-- A missing or failed AirNow observation (`/api/air-now`) keeps the Open-Meteo current reading and does not set `airUnavailable`. A usable observation replaces `air.current` only.
+- A missing or failed AirNow observation (`/api/air-now`) keeps the Open-Meteo current reading and does not set `airUnavailable`. A usable observation sets headline AQI/`current` from AirNow and overlays any pollutant AirNow reports; missing pollutants (often NO2/CO/SO2) keep the Open-Meteo current values. Hourly and daily peaks stay on Open-Meteo.
 - `/api/air-map` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`, and share the map-tile per-IP rate limit. Without `AIRNOW_API_KEY` they return 404 and never call AirNow.
 
 ## Example

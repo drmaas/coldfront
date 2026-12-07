@@ -35,6 +35,9 @@ const CATEGORY_NAMES: AqiCategoryName[] = [
   "Hazardous",
 ];
 
+/** AirNow Combined KML uses `#0`…`#5` style ids in AQI order (Good→Hazardous). */
+const STYLE_INDEX_CATEGORIES: AqiCategoryName[] = CATEGORY_NAMES;
+
 const CATEGORY_ALIASES: Record<string, AqiCategoryName> = {
   good: "Good",
   moderate: "Moderate",
@@ -153,6 +156,8 @@ export function mercatorToLonLat(mx: number, my: number): LonLat {
 
 function categoryFromPlacemark(placemark: string): AqiCategoryName | null {
   const styleUrl = tagText(placemark, "styleUrl");
+  const fromStyleIndex = categoryFromStyleIndex(styleUrl);
+  if (fromStyleIndex) return fromStyleIndex;
   const fromStyle = categoryFromToken(styleUrl);
   if (fromStyle) return fromStyle;
   const name = tagText(placemark, "name");
@@ -167,6 +172,18 @@ function categoryFromPlacemark(placemark: string): AqiCategoryName | null {
     if (Number.isFinite(aqi)) return aqiCategory(aqi);
   }
   return null;
+}
+
+/** Map `#0`…`#5` (and bare digits) to the six AQI categories. */
+function categoryFromStyleIndex(raw: string | null): AqiCategoryName | null {
+  if (!raw) return null;
+  const match = /^#?(\d+)$/.exec(raw.trim());
+  if (!match) return null;
+  const index = Number(match[1]);
+  if (!Number.isInteger(index) || index < 0 || index >= STYLE_INDEX_CATEGORIES.length) {
+    return null;
+  }
+  return STYLE_INDEX_CATEGORIES[index] ?? null;
 }
 
 function categoryFromToken(raw: string | null): AqiCategoryName | null {
@@ -207,18 +224,53 @@ function tagText(xml: string, tag: string): string | null {
   return match[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/** UTC hour stamp AirNow Combined KML expects (`yyyy-mm-ddTHH`). */
+export function airNowContourDate(now: Date = new Date()): string {
+  const previous = new Date(now.getTime() - 60 * 60 * 1000);
+  const y = previous.getUTCFullYear();
+  const month = String(previous.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(previous.getUTCDate()).padStart(2, "0");
+  const hour = String(previous.getUTCHours()).padStart(2, "0");
+  return `${y}-${month}-${day}T${hour}`;
+}
+
 function parseCoordinateText(text: string): LonLat[] {
-  const ring: LonLat[] = [];
+  const pairs: Array<[number, number]> = [];
   for (const token of text.trim().split(/[\s\n\r]+/)) {
     if (!token) continue;
     const parts = token.split(",");
     if (parts.length < 2) continue;
-    const longitude = Number(parts[0]);
-    const latitude = Number(parts[1]);
-    if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue;
-    ring.push({ longitude, latitude });
+    const a = Number(parts[0]);
+    const b = Number(parts[1]);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    pairs.push([a, b]);
   }
-  return ring;
+  if (pairs.length === 0) return [];
+  const useLatLon = preferLatLonOrder(pairs);
+  return pairs.map(([a, b]) =>
+    useLatLon ? { latitude: a, longitude: b } : { longitude: a, latitude: b },
+  );
+}
+
+/**
+ * KML is usually lon,lat. AirNow Combined KML often emits lat,lon.
+ * |value| > 90 decides when possible. Otherwise prefer the US sign pattern
+ * (positive lat, negative lon) so rings east of 90°W still parse.
+ */
+export function preferLatLonOrder(pairs: Array<[number, number]>): boolean {
+  const secondIsLon = pairs.some(([, b]) => Math.abs(b) > 90);
+  const firstIsLon = pairs.some(([a]) => Math.abs(a) > 90);
+  if (secondIsLon && !firstIsLon) return true;
+  if (firstIsLon && !secondIsLon) return false;
+  let latLonVotes = 0;
+  let lonLatVotes = 0;
+  for (const [a, b] of pairs) {
+    if (a > 0 && b < 0) latLonVotes += 1;
+    if (a < 0 && b > 0) lonLatVotes += 1;
+  }
+  if (latLonVotes > lonLatVotes) return true;
+  if (lonLatVotes > latLonVotes) return false;
+  return false;
 }
 
 function clamp(value: number, min: number, max: number): number {

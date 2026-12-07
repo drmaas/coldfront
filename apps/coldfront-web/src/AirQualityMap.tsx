@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AIR_MAP_MAX_SPAN_DEG,
+  airNowContourDate,
   boundsEqual,
   mercatorToLonLat,
   parseAirContoursKml,
@@ -40,6 +41,8 @@ interface AirQualityMapProps {
 }
 
 const SETTLE_MS = 50;
+/** Wait before retrying the same bounds after AirNow/Worker failure. */
+const CONTOUR_RETRY_MS = 5 * 60 * 1000;
 const CONTOUR_ALPHA = 0.5;
 const LEGEND_CATEGORIES: AqiCategoryName[] = [
   "Good",
@@ -50,7 +53,13 @@ const LEGEND_CATEGORIES: AqiCategoryName[] = [
   "Hazardous",
 ];
 
-type ContourStatus = "loading" | "ready" | "empty" | "unavailable";
+type ContourStatus =
+  | "loading"
+  | "ready"
+  | "empty"
+  | "unavailable"
+  | "rateLimited"
+  | "workerLimited";
 
 export function AirQualityMap({
   latitude,
@@ -81,8 +90,15 @@ export function AirQualityMap({
   const drawRaf = useRef(0);
   const contoursRef = useRef<AirContourRing[]>([]);
   const fetchedBoundsRef = useRef<AirMapBounds | null>(null);
+  const contourStatusRef = useRef<ContourStatus>("loading");
+  const failureAtRef = useRef(0);
   const withBasemap = basemap === "maptiler";
   const stageFill = mapBackgroundCss(dark);
+
+  const setContourStatusTracked = (status: ContourStatus) => {
+    contourStatusRef.current = status;
+    setContourStatus(status);
+  };
 
   const apiRef = useRef<{
     scheduleDraw: () => void;
@@ -212,24 +228,43 @@ export function AirQualityMap({
     // viewport is wider than AIR_MAP_MAX_SPAN_DEG, so it never sits inside the
     // fetched box and would refetch every settle.
     if (fetchedBoundsRef.current && boundsEqual(fetchedBoundsRef.current, needed)) {
-      setContourStatus(contoursRef.current.length > 0 ? "ready" : "empty");
-      paint();
-      return;
+      const failed =
+        contourStatusRef.current === "rateLimited" ||
+        contourStatusRef.current === "workerLimited" ||
+        contourStatusRef.current === "unavailable";
+      const retryReady = failed && performance.now() - failureAtRef.current >= CONTOUR_RETRY_MS;
+      if (!retryReady) {
+        // Keep the real status (do not rewrite failures to "empty").
+        setContourStatus(contourStatusRef.current);
+        paint();
+        return;
+      }
+      fetchedBoundsRef.current = null;
     }
-    setContourStatus("loading");
+    setContourStatusTracked("loading");
     const params = new URLSearchParams({
       west: String(needed.west),
       south: String(needed.south),
       east: String(needed.east),
       north: String(needed.north),
+      // Bust browser cache each UTC hour; Worker still stamps its own DATE.
+      DATE: airNowContourDate(),
     });
     try {
       const response = await fetch(`/api/air-map?${params}`);
       if (gen !== settleGen.current) return;
       if (!response.ok) {
+        const body = await response.text();
         contoursRef.current = [];
-        fetchedBoundsRef.current = null;
-        setContourStatus("unavailable");
+        // Keep the request box so settle/resize does not hammer AirNow (429).
+        fetchedBoundsRef.current = needed;
+        failureAtRef.current = performance.now();
+        let status: ContourStatus = "unavailable";
+        if (response.status === 429) {
+          status =
+            body.trim() === "air quality map rate limited" ? "rateLimited" : "workerLimited";
+        }
+        setContourStatusTracked(status);
         paint();
         return;
       }
@@ -237,13 +272,15 @@ export function AirQualityMap({
       if (gen !== settleGen.current) return;
       contoursRef.current = parseAirContoursKml(kml);
       fetchedBoundsRef.current = needed;
-      setContourStatus(contoursRef.current.length > 0 ? "ready" : "empty");
+      failureAtRef.current = 0;
+      setContourStatusTracked(contoursRef.current.length > 0 ? "ready" : "empty");
       paint();
     } catch {
       if (gen !== settleGen.current) return;
       contoursRef.current = [];
-      fetchedBoundsRef.current = null;
-      setContourStatus("unavailable");
+      fetchedBoundsRef.current = needed;
+      failureAtRef.current = performance.now();
+      setContourStatusTracked("unavailable");
       paint();
     }
   };
@@ -258,7 +295,8 @@ export function AirQualityMap({
     setPan({ ...camera.pan });
     contoursRef.current = [];
     fetchedBoundsRef.current = null;
-    setContourStatus("loading");
+    failureAtRef.current = 0;
+    setContourStatusTracked("loading");
     setReady(false);
     scheduleSettle(0);
     return () => {
@@ -540,13 +578,17 @@ export function AirQualityMap({
 
   const loadingOverlay = !ready ? "Loading air quality map…" : null;
   const contourNote =
-    contourStatus === "unavailable"
-      ? "Air quality map unavailable"
-      : contourStatus === "empty"
-        ? "No contours in this view"
-        : contourStatus === "loading"
-          ? "Loading contours…"
-          : null;
+    contourStatus === "rateLimited"
+      ? "AirNow contour limit reached — try again in a bit"
+      : contourStatus === "workerLimited"
+        ? "Too many requests — try again shortly"
+        : contourStatus === "unavailable"
+          ? "Air quality map unavailable"
+          : contourStatus === "empty"
+            ? "No contours in this view"
+            : contourStatus === "loading"
+              ? "Loading contours…"
+              : null;
 
   return (
     <section ref={cardRef} className="radar-card" aria-label="Air quality map">

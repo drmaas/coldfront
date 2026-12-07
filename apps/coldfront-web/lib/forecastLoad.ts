@@ -106,11 +106,32 @@ export async function loadForecastByZip(
   return loadForecastForPlace(place, signal, fetchImpl, await configResponse.json());
 }
 
-/** Replace only `current`; keep Open-Meteo hourly and daily peaks when present. */
+/**
+ * Prefer AirNow for headline AQI and any pollutant it reports.
+ * Keep Open-Meteo component values where AirNow has no row (often NO2/CO/SO2).
+ * Hourly and daily peaks stay on the Open-Meteo model.
+ */
 export function applyAirNowCurrent(
   air: AirQuality | null,
   observation: AirNowCurrent,
 ): AirQuality {
+  if (air?.current) {
+    const model = air.current.components;
+    const observed = observation.reading.components;
+    const length = Math.max(model.length, observed.length);
+    const components = Array.from({ length }, (_, index) => {
+      const fromAirNow = observed[index];
+      if (fromAirNow !== null && fromAirNow !== undefined) return fromAirNow;
+      return model[index] ?? null;
+    });
+    return {
+      ...air,
+      current: {
+        ...observation.reading,
+        components,
+      },
+    };
+  }
   if (air) {
     return {
       ...air,

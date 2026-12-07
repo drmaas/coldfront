@@ -5,8 +5,17 @@
 
 import { aqiCategory, type AqiCategoryName } from "./domain";
 
-/** Max west–east or south–north span for AirNow contour requests (degrees). */
-export const AIR_MAP_MAX_SPAN_DEG = 20;
+/**
+ * Max west–east or south–north span sent to AirNow Combined KML (degrees).
+ * A ~10°×6° box returns HTTP 400. 2°×2° and 4°×2° return KML.
+ */
+export const AIR_MAP_MAX_SPAN_DEG = 4;
+
+/** One retry span when the 4° query returns HTTP 400. 2°×2° is known to return KML. */
+export const AIR_MAP_FALLBACK_SPAN_DEG = 2;
+
+/** Largest span `/api/air-map` accepts. Wider views are clamped before the AirNow query. */
+export const AIR_MAP_ACCEPT_SPAN_DEG = 20;
 
 export interface LonLat {
   longitude: number;
@@ -101,6 +110,51 @@ export function boundsContains(outer: AirMapBounds, inner: AirMapBounds): boolea
  * Clamp a viewport box to at most `maxSpan` degrees on each axis, centered on the pin
  * when the view is wider. Adds a small pad fraction of the span.
  */
+/** Shrink a box that is wider than `maxSpan`, keeping its center. */
+export function clampAirMapBounds(bounds: AirMapBounds, maxSpan: number): AirMapBounds {
+  const lonSpan = bounds.east - bounds.west;
+  const latSpan = bounds.north - bounds.south;
+  if (lonSpan <= maxSpan && latSpan <= maxSpan) return bounds;
+  const longitude = (bounds.west + bounds.east) / 2;
+  const latitude = (bounds.south + bounds.north) / 2;
+  const halfLon = Math.min(lonSpan, maxSpan) / 2;
+  const halfLat = Math.min(latSpan, maxSpan) / 2;
+  return {
+    west: longitude - halfLon,
+    south: latitude - halfLat,
+    east: longitude + halfLon,
+    north: latitude + halfLat,
+  };
+}
+
+function floorHundredth(value: number): number {
+  return Math.floor(value * 100 + 1e-9) / 100;
+}
+
+function ceilHundredth(value: number): number {
+  return Math.ceil(value * 100 - 1e-9) / 100;
+}
+
+/**
+ * Bounds for the AirNow `BBOX` param. Clamps to `maxSpan`, then expand-rounds
+ * to 0.01° without letting that rounding exceed `maxSpan`.
+ */
+export function airMapQueryBounds(
+  bounds: AirMapBounds,
+  maxSpan = AIR_MAP_MAX_SPAN_DEG,
+): AirMapBounds {
+  const clamped = clampAirMapBounds(bounds, maxSpan);
+  let west = floorHundredth(clamped.west);
+  let south = floorHundredth(clamped.south);
+  let east = ceilHundredth(clamped.east);
+  let north = ceilHundredth(clamped.north);
+  if (east - west > maxSpan) east = floorHundredth(west + maxSpan);
+  if (north - south > maxSpan) north = floorHundredth(south + maxSpan);
+  if (!(west < east)) east = floorHundredth(west + 0.01);
+  if (!(south < north)) north = floorHundredth(south + 0.01);
+  return { west, south, east, north };
+}
+
 export function requestBoundsForView(
   view: AirMapBounds,
   pinLongitude: number,

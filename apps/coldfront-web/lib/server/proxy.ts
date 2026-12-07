@@ -3,7 +3,13 @@
  * The MapTiler and AirNow keys stay on the server. Callers must not echo upstream URLs.
  */
 
-import { AIR_MAP_MAX_SPAN_DEG, airNowContourDate } from "../airContours";
+import {
+  AIR_MAP_ACCEPT_SPAN_DEG,
+  AIR_MAP_FALLBACK_SPAN_DEG,
+  AIR_MAP_MAX_SPAN_DEG,
+  airMapQueryBounds,
+  airNowContourDate,
+} from "../airContours";
 import { AIR_QUALITY_BASE, maptilerStyle, roundAirCoordinates } from "../domain";
 import {
   mapTileClientKey,
@@ -141,17 +147,7 @@ export function planApi(
     const bounds = airMapBounds(url);
     if (!bounds) return text(400, "west, south, east, and north are required");
     if (!airnowKey) return text(404, "air quality map unavailable");
-    const rounded = roundAirMapBounds(bounds);
-    // Path is `/aq/kml/Combined/` (not `/KML/Combined/`). DATE + BBOX + SRS + API_KEY.
-    const target = new URL("https://www.airnowapi.org/aq/kml/Combined/");
-    target.searchParams.set("DATE", airNowContourDate(new Date()));
-    target.searchParams.set(
-      "BBOX",
-      `${rounded.west},${rounded.south},${rounded.east},${rounded.north}`,
-    );
-    target.searchParams.set("SRS", "EPSG:4326");
-    target.searchParams.set("API_KEY", airnowKey);
-    return upstream(target.toString(), airNowBrowserCacheControl(), "kml");
+    return contourUpstream(bounds, airnowKey, AIR_MAP_MAX_SPAN_DEG);
   }
   if (path === "/api/air-now") {
     const latitude = numberParam(url, "latitude", -90, 90);
@@ -248,6 +244,18 @@ export async function proxyApi(
       return new Response("upstream timed out", { status: 504, headers: { "cache-control": "no-store" } });
     }
     return new Response("upstream failed", { status: 502, headers: { "cache-control": "no-store" } });
+  }
+
+  // Combined KML returns 400 for a box around 10°. Retry once at 2°, which returns KML.
+  if (plan.kind === "kml" && upstreamResponse.status === 400) {
+    const retry = airMapFallbackPlan(requestUrl, airnowKey);
+    if (retry?.type === "upstream") {
+      try {
+        upstreamResponse = await fetchAirNowKml(retry.upstream.url, retry.upstream.headers);
+      } catch {
+        return new Response("upstream failed", { status: 502, headers: { "cache-control": "no-store" } });
+      }
+    }
   }
 
   if (airNowPath && !upstreamResponse.ok) {
@@ -499,6 +507,36 @@ export function airNowCacheKey(requestUrl: URL, now: Date = new Date()): Request
   return new Request(keyUrl.toString(), { method: "GET" });
 }
 
+function contourUpstream(
+  bounds: { west: number; south: number; east: number; north: number },
+  airnowKey: string,
+  maxSpan: number,
+): ApiPlan {
+  const rounded = airMapQueryBounds(bounds, maxSpan);
+  // Path is `/aq/kml/Combined/` (not `/KML/Combined/`). DATE + BBOX + SRS + API_KEY.
+  const target = new URL("https://www.airnowapi.org/aq/kml/Combined/");
+  target.searchParams.set("DATE", airNowContourDate(new Date()));
+  target.searchParams.set(
+    "BBOX",
+    `${rounded.west},${rounded.south},${rounded.east},${rounded.north}`,
+  );
+  target.searchParams.set("SRS", "EPSG:4326");
+  target.searchParams.set("API_KEY", airnowKey);
+  return upstream(target.toString(), airNowBrowserCacheControl(), "kml");
+}
+
+function airMapFallbackPlan(url: URL, airnowKey: string | undefined): ApiPlan | null {
+  if (!airnowKey) return null;
+  const bounds = airMapBounds(url);
+  if (!bounds) return null;
+  const lonSpan = bounds.east - bounds.west;
+  const latSpan = bounds.north - bounds.south;
+  if (lonSpan <= AIR_MAP_FALLBACK_SPAN_DEG + 1e-6 && latSpan <= AIR_MAP_FALLBACK_SPAN_DEG + 1e-6) {
+    return null;
+  }
+  return contourUpstream(bounds, airnowKey, AIR_MAP_FALLBACK_SPAN_DEG);
+}
+
 function upstream(url: string, cacheControl: string, kind: UpstreamKind): ApiPlan {
   return {
     type: "upstream",
@@ -536,7 +574,7 @@ function airMapBounds(
   const north = numberParam(url, "north", -90, 90);
   if (west === null || south === null || east === null || north === null) return null;
   if (!(west < east) || !(south < north)) return null;
-  if (east - west > AIR_MAP_MAX_SPAN_DEG || north - south > AIR_MAP_MAX_SPAN_DEG) return null;
+  if (east - west > AIR_MAP_ACCEPT_SPAN_DEG || north - south > AIR_MAP_ACCEPT_SPAN_DEG) return null;
   return { west, south, east, north };
 }
 

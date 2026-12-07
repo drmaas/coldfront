@@ -117,6 +117,9 @@ export function planApi(
       "BBOX",
       `${bounds.west},${bounds.south},${bounds.east},${bounds.north}`,
     );
+    // AirNow requires the UTC hour (`yyyy-mm-ddTHH`). Prefer the previous
+    // complete hour so a request near :00 is less likely to miss data.
+    target.searchParams.set("DATE", airNowContourDate(new Date()));
     target.searchParams.set("SRS", "EPSG:4326");
     target.searchParams.set("API_KEY", airnowKey);
     return upstream(target.toString(), "public, max-age=1800", "kml");
@@ -190,10 +193,14 @@ export async function proxyApi(
     });
   }
   const isGeocode = plan.upstream.url.includes("geocoding-api.open-meteo.com");
+  // KML Combined often 302s to the docs login page when the key is rejected.
+  // Do not follow that redirect or we cache HTML as a successful contour map.
+  const redirect = plan.kind === "kml" ? ("manual" as const) : undefined;
   let upstreamResponse: Response;
   try {
     upstreamResponse = await fetch(plan.upstream.url, {
       headers: plan.upstream.headers,
+      redirect,
       signal: isGeocode ? AbortSignal.timeout(GEOCODE_UPSTREAM_TIMEOUT_MS) : undefined,
     });
   } catch (error: unknown) {
@@ -202,13 +209,33 @@ export async function proxyApi(
     }
     return new Response("upstream failed", { status: 502, headers: { "cache-control": "no-store" } });
   }
+  if (plan.kind === "kml" && !upstreamResponse.ok) {
+    return new Response("air quality map unavailable", {
+      status: 502,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  const contentType = upstreamResponse.headers.get("content-type") ?? defaultContentType(plan.kind);
+  if (plan.kind === "kml" && /html/i.test(contentType)) {
+    return new Response("air quality map unavailable", {
+      status: 502,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
   const headers = new Headers();
-  headers.set(
-    "content-type",
-    upstreamResponse.headers.get("content-type") ?? defaultContentType(plan.kind),
-  );
+  headers.set("content-type", contentType);
   headers.set("cache-control", plan.upstream.cacheControl);
   return new Response(upstreamResponse.body, { status: upstreamResponse.status, headers });
+}
+
+/** UTC hour stamp AirNow Combined KML expects (`yyyy-mm-ddTHH`). */
+export function airNowContourDate(now: Date): string {
+  const previous = new Date(now.getTime() - 60 * 60 * 1000);
+  const y = previous.getUTCFullYear();
+  const month = String(previous.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(previous.getUTCDate()).padStart(2, "0");
+  const hour = String(previous.getUTCHours()).padStart(2, "0");
+  return `${y}-${month}-${day}T${hour}`;
 }
 
 function upstream(url: string, cacheControl: string, kind: UpstreamKind): ApiPlan {

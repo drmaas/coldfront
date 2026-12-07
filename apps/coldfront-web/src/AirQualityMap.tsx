@@ -17,6 +17,7 @@ import {
   screenToWorld,
   worldToScreen,
   zoomToward,
+  type Camera,
   type View,
 } from "./radarCamera";
 import {
@@ -33,6 +34,9 @@ interface AirQualityMapProps {
   longitude: number;
   basemap: "maptiler" | "none";
   dark?: boolean;
+  /** Shared with Weather; App owns pan/zoom across tab switches. */
+  camera: Camera;
+  onCameraSettle: (camera: Camera) => void;
 }
 
 const SETTLE_MS = 50;
@@ -53,19 +57,23 @@ export function AirQualityMap({
   longitude,
   basemap,
   dark = false,
+  camera,
+  onCameraSettle,
 }: AirQualityMapProps) {
   const cardRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pinOverlayRef = useRef<HTMLDivElement>(null);
-  const [zoom, setZoom] = useState(7);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(() => camera.zoom);
+  const [pan, setPan] = useState(() => ({ ...camera.pan }));
   const [fullscreen, setFullscreen] = useState(false);
   const [sizeTick, setSizeTick] = useState(0);
   const [contourStatus, setContourStatus] = useState<ContourStatus>("loading");
   const [ready, setReady] = useState(false);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
+  const onCameraSettleRef = useRef(onCameraSettle);
+  onCameraSettleRef.current = onCameraSettle;
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const gesturingRef = useRef(false);
   const settleTimer = useRef(0);
@@ -87,8 +95,10 @@ export function AirQualityMap({
   });
 
   const syncReactCamera = () => {
-    setZoom(zoomRef.current);
-    setPan(panRef.current);
+    const next: Camera = { zoom: zoomRef.current, pan: { ...panRef.current } };
+    setZoom(next.zoom);
+    setPan(next.pan);
+    onCameraSettleRef.current(next);
   };
 
   const paint = () => {
@@ -241,10 +251,11 @@ export function AirQualityMap({
   apiRef.current = { scheduleDraw, scheduleSettle, onCameraGesture };
 
   useEffect(() => {
-    zoomRef.current = 7;
-    panRef.current = { x: 0, y: 0 };
-    setZoom(7);
-    setPan({ x: 0, y: 0 });
+    // App resets camera on place change; adopt that shared view (no local zoom 7).
+    zoomRef.current = camera.zoom;
+    panRef.current = { ...camera.pan };
+    setZoom(camera.zoom);
+    setPan({ ...camera.pan });
     contoursRef.current = [];
     fetchedBoundsRef.current = null;
     setContourStatus("loading");
@@ -258,7 +269,8 @@ export function AirQualityMap({
         drawRaf.current = 0;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- place change resets camera
+    // camera: only re-seed on place change, not every settle from App
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latitude, longitude]);
 
   useEffect(() => {

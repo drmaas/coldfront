@@ -104,7 +104,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/forecast?latitude&longitude` | Open-Meteo forecast | `public, max-age=300` |
 | `/api/alerts?latitude&longitude` | `api.weather.gov` active alerts | `public, max-age=60` |
 | `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`) | `public, max-age=1800` |
-| `/api/air-map?west&south&east&north` | AirNow Combined KML contours for the box (each span ≤ 20°) | `public, max-age=1800` |
+| `/api/air-map?west&south&east&north` | AirNow Combined KML contours for the box (each span ≤ 20°). Proxy adds UTC `DATE` (previous hour). HTML or redirect failures become 502 without caching. | `public, max-age=1800` |
 | `/api/air-now?latitude&longitude` | AirNow current observations JSON | `public, max-age=1800` |
 | `/api/map/{z}/{x}/{y}.png` | MapTiler `basic-v2` PNG (`basic-v2-dark` when `?dark=1`) | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |

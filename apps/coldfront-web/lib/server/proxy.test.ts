@@ -127,7 +127,7 @@ describe("api proxy", () => {
       expect(target.searchParams.get("BBOX")).toBe("-93.5,44.5,-92.5,45.5");
       expect(target.searchParams.get("SRS")).toBe("EPSG:4326");
       expect(target.searchParams.get("API_KEY")).toBe("air-secret");
-      expect(target.searchParams.has("DATE")).toBe(false);
+      expect(target.searchParams.get("DATE")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/);
       expect(contour.upstream.headers["user-agent"]).toBe(USER_AGENT);
     }
 

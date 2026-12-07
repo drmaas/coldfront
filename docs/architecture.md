@@ -189,7 +189,7 @@ flowchart TD
 | Worker same-site rate limit on air-map | Basemap and pin stay; map says too many requests | (web only) |
 | Stale in-flight load | AbortController on ZIP change | Drop messages with an old `generation` |
 
-AirNow observations and Combined KML update about once per hour. The Worker Cache API stores successful `/api/air-now` and `/api/air-map` bodies for up to 3600s. Browser `Cache-Control` max-age is the remaining seconds in the current UTC hour (at least 60). Failed AirNow responses are `no-store`. Contour KML uses `redirect: manual` and follows at most one hop onto `https://(www.)airnowapi.org/aq/…`.
+AirNow observations and Combined KML update about once per hour. The Worker Cache API stores successful `/api/air-now` and `/api/air-map` bodies for up to 3600s. Browser `Cache-Control` max-age is the remaining seconds in the current UTC hour (at least 60). Failed AirNow responses are `no-store`. Contour KML uses `redirect: manual` and follows at most three hops onto `https://(www.)airnowapi.org/aq/…` or `https://files.airnowtech.org/airnow/…kml`.
 
 ## What stays separate
 

@@ -5,12 +5,21 @@ import {
   airNowBrowserMaxAgeSec,
   createMemoryEdgeCache,
   GEOCODE_UPSTREAM_TIMEOUT_MS,
+  airNowKmlRedirectUrl,
   isAllowedAirNowKmlRedirect,
+  looksLikeKml,
   planApi,
   proxyApi,
   roundAirMapBounds,
   USER_AGENT,
 } from "./proxy";
+
+function bytes(text: string): ArrayBuffer {
+  const encoded = new TextEncoder().encode(text);
+  const copy = new ArrayBuffer(encoded.byteLength);
+  new Uint8Array(copy).set(encoded);
+  return copy;
+}
 
 function expectAirNowBrowserCache(control: string) {
   expect(control).toMatch(/^public, max-age=\d+$/);
@@ -218,17 +227,42 @@ describe("api proxy", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("allows one AirNow KML hop only onto /aq/ hosts", () => {
-    const base = "https://www.airnowapi.org/aq/kml/Combined/?DATE=2026-05-01T12";
+  it("allows AirNow KML hops onto /aq/ and files.airnowtech.org KML only", () => {
+    const base = "https://www.airnowapi.org/aq/kml/Combined/?DATE=2026-05-01T12&API_KEY=air-secret";
     expect(
       isAllowedAirNowKmlRedirect(
         "https://www.airnowapi.org/aq/kml/Combined/?DATE=2026-05-01T12&BBOX=1",
         base,
       ),
     ).toBe(true);
+    const fileHop = airNowKmlRedirectUrl(
+      "https://files.airnowtech.org/airnow/today/combined.kml?API_KEY=air-secret",
+      base,
+    );
+    expect(fileHop).toBe("https://files.airnowtech.org/airnow/today/combined.kml");
+    expect(isAllowedAirNowKmlRedirect("https://files.airnowtech.org/airnow/today/data.dat", base)).toBe(
+      false,
+    );
     expect(isAllowedAirNowKmlRedirect("https://docs.airnowapi.org/login", base)).toBe(false);
     expect(isAllowedAirNowKmlRedirect("https://evil.example/aq/kml/Combined/", base)).toBe(false);
     expect(isAllowedAirNowKmlRedirect("http://www.airnowapi.org/aq/kml/Combined/", base)).toBe(false);
+    expect(looksLikeKml(bytes("<?xml version=\"1.0\"?><kml></kml>"))).toBe(true);
+    expect(looksLikeKml(bytes("<?xml version=\"1.0\"?><foo/>"))).toBe(false);
+    expect(looksLikeKml(bytes("<html></html>"))).toBe(false);
+    expect(
+      isAllowedAirNowKmlRedirect("https://files.airnowtech.org/airnow/today/combined.kmz", base),
+    ).toBe(false);
+    const apex = airNowKmlRedirectUrl(
+      "https://airnowapi.org/aq/kml/Combined/?API_KEY=air-secret&DATE=2026-05-01T12",
+      base,
+    );
+    expect(apex).toContain("API_KEY=air-secret");
+    expect(apex).toContain("airnowapi.org/aq/kml/Combined/");
+    const sameHostFile = airNowKmlRedirectUrl(
+      "https://files.airnowtech.org/airnow/today/next.kml?API_KEY=air-secret",
+      "https://files.airnowtech.org/airnow/today/combined.kml",
+    );
+    expect(sameHostFile).toBe("https://files.airnowtech.org/airnow/today/next.kml");
   });
 
   it("rejects AirNow KML redirects to docs without following them", async () => {
@@ -253,6 +287,164 @@ describe("api proxy", () => {
     );
     expect(response.status).toBe(502);
     expect(await response.text()).toBe("air quality map unavailable");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows a Combined KML file hop and drops the key off airnowapi.org", async () => {
+    const kml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"></kml>`;
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      expect(init?.redirect).toBe("manual");
+      if (String(url).includes("files.airnowtech.org")) {
+        expect(String(url)).not.toContain("air-secret");
+        return Promise.resolve(
+          new Response(kml, { status: 200, headers: { "content-type": "application/octet-stream" } }),
+        );
+      }
+      return Promise.resolve(
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: "https://files.airnowtech.org/airnow/today/combined.kml?API_KEY=air-secret",
+          },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request(
+        "https://coldfront.fyi/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5",
+        { headers: { Origin: "https://coldfront.fyi" } },
+      ),
+      undefined,
+      undefined,
+      "air-secret",
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("<kml");
+    expect(response.headers.get("content-type")).toContain("kml");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops after three Combined KML redirects", async () => {
+    let n = 0;
+    const fetchMock = vi.fn(() => {
+      n += 1;
+      return Promise.resolve(
+        new Response(null, {
+          status: 302,
+          headers: { Location: `https://www.airnowapi.org/aq/kml/Combined/?hop=${n}` },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request(
+        "https://coldfront.fyi/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5",
+        { headers: { Origin: "https://coldfront.fyi" } },
+      ),
+      undefined,
+      undefined,
+      "air-secret",
+    );
+    expect(response.status).toBe(502);
+    expect(await response.text()).toBe("air quality map unavailable");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("follows an /aq/ hop and then a file hop", async () => {
+    const kml = `<?xml version="1.0"?><kml></kml>`;
+    const fetchMock = vi.fn((url: string) => {
+      const target = String(url);
+      if (target.includes("files.airnowtech.org")) {
+        expect(target).not.toContain("air-secret");
+        return Promise.resolve(
+          new Response(kml, { status: 200, headers: { "content-type": "application/octet-stream" } }),
+        );
+      }
+      if (target.includes("airnowapi.org/aq/kml/Combined/") && !target.includes("www.")) {
+        expect(target).toContain("API_KEY=air-secret");
+        return Promise.resolve(
+          new Response(null, {
+            status: 302,
+            headers: { Location: "https://files.airnowtech.org/airnow/today/combined.kml?API_KEY=air-secret" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: "https://airnowapi.org/aq/kml/Combined/?API_KEY=air-secret&DATE=2026-05-01T12",
+          },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request(
+        "https://coldfront.fyi/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5",
+        { headers: { Origin: "https://coldfront.fyi" } },
+      ),
+      undefined,
+      undefined,
+      "air-secret",
+    );
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects octet-stream that is not KML and does not cache it", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response("<?xml version=\"1.0\"?><foo/>", {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const request = () =>
+      proxyApi(
+        new Request(
+          "https://coldfront.fyi/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5",
+          { headers: { Origin: "https://coldfront.fyi" } },
+        ),
+        undefined,
+        { edgeCache },
+        "air-secret",
+      );
+    const first = await request();
+    expect(first.status).toBe(502);
+    expect(first.headers.get("x-coldfront-air-map-logged")).toBeNull();
+    const second = await request();
+    expect(second.status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves Combined KML from the edge cache without a second upstream call", async () => {
+    const kml = `<?xml version="1.0"?><kml></kml>`;
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(kml, {
+          status: 200,
+          headers: { "content-type": "application/vnd.google-earth.kml+xml" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const headers = { Origin: "https://coldfront.fyi" };
+    const url = "https://coldfront.fyi/api/air-map?west=-93.501&south=44.401&east=-92.499&north=45.599";
+    const first = await proxyApi(new Request(url, { headers }), undefined, { edgeCache }, "air-secret");
+    const second = await proxyApi(
+      new Request(`${url}&DATE=1999-01-01T00`, { headers }),
+      undefined,
+      { edgeCache },
+      "air-secret",
+    );
+    expect(first.status).toBe(200);
+    expect(await second.text()).toContain("<kml");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

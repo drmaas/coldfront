@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AIR_MAP_MAX_SPAN_DEG,
   boundsContains,
+  boundsEqual,
   parseAirContoursKml,
   requestBoundsForView,
 } from "./airContours";
@@ -68,5 +69,28 @@ describe("airContours", () => {
     const outer = { west: -94, south: 44, east: -92, north: 46 };
     expect(boundsContains(outer, { west: -93.5, south: 44.5, east: -92.5, north: 45.5 })).toBe(true);
     expect(boundsContains(outer, { west: -95, south: 44.5, east: -92.5, north: 45.5 })).toBe(false);
+  });
+
+  it("maps AirNow UnhealthySG style ids to USG, not Unhealthy", () => {
+    const kml = `<Placemark><styleUrl>#UnhealthySG</styleUrl><Polygon><outerBoundaryIs><LinearRing><coordinates>-93,45,0 -92.9,45,0 -92.9,45.1,0 -93,45.1,0 -93,45,0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`;
+    const contours = parseAirContoursKml(kml);
+    expect(contours).toHaveLength(1);
+    expect(contours[0].category).toBe("Unhealthy for Sensitive Groups");
+  });
+
+  it("skips innerBoundaryIs hole rings", () => {
+    const kml = `<Placemark><styleUrl>#Good</styleUrl><Polygon>
+      <outerBoundaryIs><LinearRing><coordinates>-93,45,0 -92,45,0 -92,46,0 -93,46,0 -93,45,0</coordinates></LinearRing></outerBoundaryIs>
+      <innerBoundaryIs><LinearRing><coordinates>-92.8,45.2,0 -92.7,45.2,0 -92.7,45.3,0 -92.8,45.3,0 -92.8,45.2,0</coordinates></LinearRing></innerBoundaryIs>
+    </Polygon></Placemark>`;
+    const contours = parseAirContoursKml(kml);
+    expect(contours).toHaveLength(1);
+    expect(contours[0].ring[0]).toEqual({ longitude: -93, latitude: 45 });
+  });
+
+  it("treats equal request boxes as equal", () => {
+    const box = { west: -94, south: 44, east: -92, north: 46 };
+    expect(boundsEqual(box, { ...box })).toBe(true);
+    expect(boundsEqual(box, { ...box, west: -94.1 })).toBe(false);
   });
 });

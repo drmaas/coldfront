@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AIR_MAP_MAX_SPAN_DEG,
-  boundsContains,
+  boundsEqual,
   mercatorToLonLat,
   parseAirContoursKml,
   requestBoundsForView,
@@ -198,7 +198,10 @@ export function AirQualityMap({
       latitude,
       AIR_MAP_MAX_SPAN_DEG,
     );
-    if (fetchedBoundsRef.current && boundsContains(fetchedBoundsRef.current, viewport)) {
+    // Compare the clamped request box, not the raw viewport. At zoom 5 the
+    // viewport is wider than AIR_MAP_MAX_SPAN_DEG, so it never sits inside the
+    // fetched box and would refetch every settle.
+    if (fetchedBoundsRef.current && boundsEqual(fetchedBoundsRef.current, needed)) {
       setContourStatus(contoursRef.current.length > 0 ? "ready" : "empty");
       paint();
       return;
@@ -247,11 +250,23 @@ export function AirQualityMap({
     setContourStatus("loading");
     setReady(false);
     scheduleSettle(0);
+    return () => {
+      settleGen.current += 1;
+      window.clearTimeout(settleTimer.current);
+      if (drawRaf.current) {
+        window.cancelAnimationFrame(drawRaf.current);
+        drawRaf.current = 0;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- place change resets camera
   }, [latitude, longitude]);
 
   useEffect(() => {
     scheduleSettle(0);
+    return () => {
+      settleGen.current += 1;
+      window.clearTimeout(settleTimer.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [withBasemap, dark, sizeTick]);
 

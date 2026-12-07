@@ -175,6 +175,11 @@ export async function proxyApi(
     if (!mapTileSameSiteAllowed(request, requestUrl)) {
       return denySameSite(403, "forbidden");
     }
+    // Same per-IP bucket as map tiles so a spoofed Referer cannot burn AirNow quota freely.
+    if (context?.mapTileRateLimit) {
+      const { allowed } = await context.mapTileRateLimit(mapTileClientKey(request));
+      if (!allowed) return denySameSite(429, "rate limit exceeded");
+    }
   }
   const plan = planApi(requestUrl, maptilerKey, airnowKey);
   if (plan.type === "ignore" || plan.type === "response") {

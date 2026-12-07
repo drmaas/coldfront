@@ -179,6 +179,27 @@ describe("api proxy", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("rate limits AirNow routes per client key", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(new Response("[]", { status: 200, headers: { "content-type": "application/json" } })),
+      ),
+    );
+    const limiter = createInIsolateMapTileLimiter(2, 60_000);
+    const headers = {
+      Origin: "https://coldfront.fyi",
+      "CF-Connecting-IP": "203.0.113.20",
+    };
+    const ctx = { mapTileRateLimit: limiter };
+    const url = "https://coldfront.fyi/api/air-now?latitude=45&longitude=-93";
+    expect((await proxyApi(new Request(url, { headers }), undefined, ctx, "air-secret")).status).toBe(200);
+    expect((await proxyApi(new Request(url, { headers }), undefined, ctx, "air-secret")).status).toBe(200);
+    const limited = await proxyApi(new Request(url, { headers }), undefined, ctx, "air-secret");
+    expect(limited.status).toBe(429);
+    expect(await limited.text()).toBe("rate limit exceeded");
+  });
+
   it("times out slow geocode upstreams with 504", async () => {
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
       expect(init?.signal).toBeDefined();

@@ -39,6 +39,7 @@ const CATEGORY_ALIASES: Record<string, AqiCategoryName> = {
   good: "Good",
   moderate: "Moderate",
   usg: "Unhealthy for Sensitive Groups",
+  unhealthysg: "Unhealthy for Sensitive Groups",
   "unhealthy for sensitive groups": "Unhealthy for Sensitive Groups",
   unhealthyforsensitivegroups: "Unhealthy for Sensitive Groups",
   unhealthy: "Unhealthy",
@@ -46,6 +47,9 @@ const CATEGORY_ALIASES: Record<string, AqiCategoryName> = {
   veryunhealthy: "Very Unhealthy",
   hazardous: "Hazardous",
 };
+
+/** Longer aliases first so `unhealthysg` wins over `unhealthy`. */
+const CATEGORY_ALIAS_KEYS = Object.keys(CATEGORY_ALIASES).sort((a, b) => b.length - a.length);
 
 /** Parse Combined KML into contour rings. Empty string → []. */
 export function parseAirContoursKml(kml: string): AirContourRing[] {
@@ -55,12 +59,29 @@ export function parseAirContoursKml(kml: string): AirContourRing[] {
   for (const placemark of placemarks) {
     const category = categoryFromPlacemark(placemark);
     if (!category) continue;
-    for (const coordinates of placemark.matchAll(/<coordinates\b[^>]*>([\s\S]*?)<\/coordinates>/gi)) {
+    // Outer rings only; skip hole rings so they are not filled as solid polygons.
+    const withoutHoles = placemark.replace(
+      /<innerBoundaryIs\b[\s\S]*?<\/innerBoundaryIs>/gi,
+      "",
+    );
+    for (const coordinates of withoutHoles.matchAll(
+      /<coordinates\b[^>]*>([\s\S]*?)<\/coordinates>/gi,
+    )) {
       const ring = parseCoordinateText(coordinates[1] ?? "");
       if (ring.length >= 3) contours.push({ category, ring });
     }
   }
   return contours;
+}
+
+/** True when two request boxes are the same within a tiny float epsilon. */
+export function boundsEqual(a: AirMapBounds, b: AirMapBounds, epsilon = 1e-9): boolean {
+  return (
+    Math.abs(a.west - b.west) <= epsilon &&
+    Math.abs(a.south - b.south) <= epsilon &&
+    Math.abs(a.east - b.east) <= epsilon &&
+    Math.abs(a.north - b.north) <= epsilon
+  );
 }
 
 /** True when `inner` sits fully inside `outer`. */
@@ -150,22 +171,32 @@ function categoryFromPlacemark(placemark: string): AqiCategoryName | null {
 
 function categoryFromToken(raw: string | null): AqiCategoryName | null {
   if (!raw) return null;
-  const cleaned = raw
+  const spaced = raw
     .replace(/^#/, "")
     .replace(/[_-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
-  if (!cleaned) return null;
+  if (!spaced) return null;
+  const compact = spaced.replace(/\s+/g, "");
   for (const name of CATEGORY_NAMES) {
-    if (cleaned === name.toLowerCase()) return name;
+    if (spaced === name.toLowerCase() || compact === name.toLowerCase().replace(/\s+/g, "")) {
+      return name;
+    }
   }
-  if (CATEGORY_ALIASES[cleaned]) return CATEGORY_ALIASES[cleaned];
-  for (const name of CATEGORY_NAMES) {
-    if (cleaned.includes(name.toLowerCase())) return name;
+  if (CATEGORY_ALIASES[spaced]) return CATEGORY_ALIASES[spaced];
+  if (CATEGORY_ALIASES[compact]) return CATEGORY_ALIASES[compact];
+  // Longer names/aliases first so "Very Unhealthy" and UnhealthySG beat Unhealthy.
+  const namesByLength = [...CATEGORY_NAMES].sort((a, b) => b.length - a.length);
+  for (const name of namesByLength) {
+    if (spaced.includes(name.toLowerCase()) || compact.includes(name.toLowerCase().replace(/\s+/g, ""))) {
+      return name;
+    }
   }
-  for (const [alias, name] of Object.entries(CATEGORY_ALIASES)) {
-    if (cleaned.includes(alias)) return name;
+  for (const alias of CATEGORY_ALIAS_KEYS) {
+    if (spaced.includes(alias) || compact.includes(alias.replace(/\s+/g, ""))) {
+      return CATEGORY_ALIASES[alias];
+    }
   }
   return null;
 }

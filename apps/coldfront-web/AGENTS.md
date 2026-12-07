@@ -57,7 +57,7 @@ From the repository root, `just check` includes those steps.
 - A non-OK alerts response becomes `[]` in `loadForecast`. A forecast failure rejects the page. Alerts JSON that throws in `parseAlerts` also rejects the page.
 - A non-OK air-quality response or parse failure sets `airUnavailable` in `loadForecastForPlace` and does not reject the page.
 - A missing or failed AirNow observation (`/api/air-now`) keeps the Open-Meteo current reading and does not set `airUnavailable`. A usable observation replaces `air.current` only.
-- `/api/air-map` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`. Without `AIRNOW_API_KEY` they return 404 and never call AirNow.
+- `/api/air-map` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`, and share the map-tile per-IP rate limit. Without `AIRNOW_API_KEY` they return 404 and never call AirNow.
 
 ## Example
 

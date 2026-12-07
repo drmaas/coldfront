@@ -113,7 +113,7 @@ Latitude must be finite and from -90 to 90. Longitude must be finite and from -1
 
 Map tiles reject zoom above 18, or x or y outside `2 ** zoom`, with 400. With no key, `/api/map/...` returns 404 `basemap unavailable`. Cross-origin or direct off-site use without a same-site `Origin` or `Referer` returns 403 and never reaches MapTiler. Per-IP rate limits return 429 when exceeded (Wrangler rate-limit binding at the edge; counts are approximate per PoP).
 
-`/api/air-map` and `/api/air-now` use the same same-site `Origin` or `Referer` gate. Bad bounds or coordinates return 400. Without `AIRNOW_API_KEY`, `/api/air-map` returns 404 `air quality map unavailable` and `/api/air-now` returns 404 `air quality observations unavailable`.
+`/api/air-map` and `/api/air-now` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. Bad bounds or coordinates return 400. Without `AIRNOW_API_KEY`, `/api/air-map` returns 404 `air quality map unavailable` and `/api/air-now` returns 404 `air quality observations unavailable`.
 
 Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/coldfront)` and `accept` to `application/json`, `image/png`, or the AirNow KML accept list.
 

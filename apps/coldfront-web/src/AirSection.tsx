@@ -13,6 +13,7 @@ import {
   type AirReading,
 } from "../lib/domain";
 import type { AirNowMeta } from "../lib/forecastLoad";
+import { aqiShortLabel } from "./aqiShortLabel";
 
 export function AirSection({
   quality,
@@ -42,6 +43,7 @@ export function AirSection({
   const current = quality.current;
   const currentAqi = current ? roundAqi(current.usAqi) : null;
   const hourly = airHourlyNext24(quality, anchorTime);
+  const hasHourly = hourly.some((row) => roundAqi(row.usAqi) !== null);
 
   return (
     <section className="air-section" aria-labelledby={labelledBy}>
@@ -50,30 +52,55 @@ export function AirSection({
         <AirCurrentBlock reading={current} aqi={currentAqi} airNowMeta={airNowMeta} />
       ) : null}
       <PollutantGrid readings={current} hourly={hourly} />
-      {hourly.length > 0 ? (
+      {hasHourly ? (
         <>
           <h3 className="air-subheading">Next 24 hours</h3>
-          <div className="air-hour-scroll">
+          <ol
+            className="air-hour-scroll"
+            role="list"
+            tabIndex={0}
+            aria-label="AQI for the next 24 hours"
+          >
             {hourly.map((row) => {
               const aqi = roundAqi(row.usAqi);
-              if (aqi === null) return null;
-              const category = aqiCategory(aqi);
-              const [r, g, b] = aqiSwatchRgb(category);
+              const category = aqi === null ? null : aqiCategory(aqi);
+              const swatch = category === null ? null : aqiSwatchRgb(category);
               return (
-                <div className="air-hour-chip" key={row.time} title={category}>
+                <li
+                  className="air-hour-chip"
+                  key={row.time}
+                  title={category ?? "No reading"}
+                >
                   <span>{formatHourLabel(row.time, anchorTime)}</span>
-                  <span className="air-hour-aqi">
-                    <span className="air-hour-value">{aqi}</span>
-                    <span
-                      className="air-swatch air-hour-swatch"
-                      style={{ backgroundColor: `rgb(${r}, ${g}, ${b})` }}
-                      aria-hidden="true"
-                    />
-                  </span>
-                </div>
+                  {aqi === null || category === null || swatch === null ? (
+                    <>
+                      <span className="air-hour-aqi air-hour-missing" aria-hidden="true">
+                        —
+                      </span>
+                      <span className="air-hour-category" aria-hidden="true">
+                        No data
+                      </span>
+                      <span className="visually-hidden">No reading</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="air-hour-aqi" aria-hidden="true">
+                        <span className="air-hour-value">{aqi}</span>
+                        <span
+                          className="air-swatch air-hour-swatch"
+                          style={{ backgroundColor: `rgb(${swatch[0]}, ${swatch[1]}, ${swatch[2]})` }}
+                        />
+                      </span>
+                      <span className="air-hour-category" aria-hidden="true">
+                        {aqiShortLabel(category)}
+                      </span>
+                      <span className="visually-hidden">{`AQI ${aqi}, ${category}`}</span>
+                    </>
+                  )}
+                </li>
               );
             })}
-          </div>
+          </ol>
           <p className="air-hour-legend">Categories: {AIR_CATEGORY_LEGEND}</p>
         </>
       ) : null}

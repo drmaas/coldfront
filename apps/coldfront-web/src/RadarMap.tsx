@@ -69,7 +69,7 @@ interface RadarMapProps {
   latitude: number;
   longitude: number;
   basemap: "maptiler" | "none";
-  /** Resolved color scheme; dark pulls MapTiler `basic-v2-dark` tiles. */
+  /** Resolved color scheme; dark pulls MapTiler `dataviz-v4-dark` tiles. */
   dark?: boolean;
   timeZone?: string | null;
   /** Shared with Air quality; App owns pan/zoom across tab switches. */

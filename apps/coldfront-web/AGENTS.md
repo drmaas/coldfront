@@ -19,7 +19,8 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Do not declare those secrets in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
 - Do not log upstream URLs.
 - Accept only `GET` and `HEAD` on `/api/*`.
-- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, Open-Meteo air quality 1800 (Worker Cache API + browser `max-age=1800`), AirNow map and observations up to 3600 (Worker Cache API full hour; browser `max-age` = remaining UTC hour, min 60), config and failed AirNow responses `no-store`.
+- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, Open-Meteo air quality 1800 (also through the Worker Cache API), AirNow observations up to 3600, AQI frames one Worker Cache API slot per data hour (stale-while-revalidate through `ctx.waitUntil`), config and failed AirNow responses `no-store`. Browser `max-age` is the remaining UTC hour (min 60).
+- `/api/air-frame` reads AirNow's public GRIB2 grid and needs no key. `lib/grib2.ts` supports grid template 3.0 and data representation template 0 only; anything else must throw `Grib2UnsupportedError` so the route degrades. Keep the 6 MB cap and the gzip response (`application/octet-stream` + `Content-Encoding: gzip`). The frame's own header hour is what the caption shows; cache slots follow AirNow's one-hour publication lag, never the raw wall clock.
 - Changing a function that the contract test imports requires the same Rust change and a `fixtures/contract.json` update.
 - `OPEN_METEO` in `lib/server/proxy.ts` must keep the same query as `forecast_url` in `coldfront-core`. `fixtures/contract.json` `open_meteo` locks it from both sides.
 - `chartPoints` and `rangePlacement` stay mirrored with `chart_points` and `range_placement` in Rust. Change both and the contract fixture together.
@@ -58,7 +59,7 @@ From the repository root, `just check` includes those steps.
 - A non-OK alerts response becomes `[]` in `loadForecast`. A forecast failure rejects the page. Alerts JSON that throws in `parseAlerts` also rejects the page.
 - A non-OK air-quality response or parse failure sets `airUnavailable` in `loadForecastForPlace` and does not reject the page.
 - A missing or failed AirNow observation (`/api/air-now`) keeps the Open-Meteo current reading and does not set `airUnavailable`. A usable observation sets headline AQI/`current` from AirNow and overlays any pollutant AirNow reports; missing pollutants (often NO2/CO/SO2) keep the Open-Meteo current values. Hourly and daily peaks stay on Open-Meteo.
-- `/api/air-map` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`, and share the map-tile per-IP rate limit. Without `AIRNOW_API_KEY` they return 404 and never call AirNow.
+- `/api/air-frame` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`, and share the map-tile per-IP rate limit. Without `AIRNOW_API_KEY`, `/api/air-now` returns 404 and never calls AirNow; `/api/air-frame` keeps working because the GRIB2 file is public.
 
 ## Example
 

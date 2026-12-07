@@ -375,7 +375,7 @@ export function resolveTilePlacements(
 export interface PlaceCachedTilesOptions {
   /** When false, radar slots use exact tiles only (no parent/child zoom fill). */
   radarFallbacks?: boolean;
-  /** Request MapTiler `basic-v2-dark` tiles when true. */
+  /** Request MapTiler `dataviz-v4-dark` tiles when true. */
   dark?: boolean;
   /** When false, skip radar placements (basemap-only views). */
   includeRadar?: boolean;

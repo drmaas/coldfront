@@ -12,6 +12,8 @@ Shared display rules live in `lib/domain.ts`. They must match `crates/coldfront-
 
 ```text
 lib/domain.ts           parsers, units, labels, tile math
+lib/grib2.ts            AirNow GRIB2 decoder (DRT 0)
+lib/airFrame.ts         AQI heatmap frame codec
 lib/server/proxy.ts     /api route plan and upstream fetch
 worker/index.ts         Worker entry
 src/App.tsx             landing page and forecast page
@@ -28,7 +30,7 @@ pnpm install
 pnpm run dev
 ```
 
-The dev server is `http://localhost:5173`. An empty `MAPTILER_API_KEY` means radar without streets. An empty `AIRNOW_API_KEY` skips AirNow contours and current observations. Do not commit `.dev.vars`.
+The dev server is `http://localhost:5173`. An empty `MAPTILER_API_KEY` means radar without streets. An empty `AIRNOW_API_KEY` skips AirNow current observations; the AQI heatmap still renders because its GRIB2 grid is public. Do not commit `.dev.vars`.
 
 ```bash
 pnpm test

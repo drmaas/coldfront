@@ -30,7 +30,7 @@ function quality(current: AirReading): AirQuality {
 }
 
 function hourlyBlock(html: string): string {
-  const start = html.indexOf('<div class="air-hour-scroll">');
+  const start = html.indexOf('class="air-hour-scroll"');
   const end = html.indexOf('<p class="air-hour-legend">');
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
@@ -111,7 +111,7 @@ describe("AirSection", () => {
     expect(block.indexOf("<span>Now</span>")).toBeLessThan(block.indexOf("<span>5p</span>"));
   });
 
-  it("puts the full category on hourly chip titles, not inside chip text", () => {
+  it("gives each hourly chip a visible and spoken category", () => {
     const current: AirReading = {
       time: "2026-01-01T12:00",
       usAqi: 118,
@@ -132,10 +132,16 @@ describe("AirSection", () => {
       />,
     );
     const block = hourlyBlock(html);
+    expect(html).toContain('role="list"');
+    expect(html).toContain('aria-label="AQI for the next 24 hours"');
     expect(block).toContain('title="Unhealthy for Sensitive Groups"');
     expect(block).toContain('class="air-hour-value"');
     expect(block).toContain("air-hour-swatch");
-    expect(block).not.toContain("Unhealthy for Sensitive Groups</");
+    // Short word for sighted keyboard users, full name for screen readers.
+    expect(block).toContain('class="air-hour-category" aria-hidden="true">USG<');
+    expect(block).toContain(
+      'class="visually-hidden">AQI 118, Unhealthy for Sensitive Groups<',
+    );
     expect(html).toContain(`Categories: ${AIR_CATEGORY_LEGEND}`);
   });
 
@@ -144,8 +150,32 @@ describe("AirSection", () => {
     const block = css.match(/\.air-hour-scroll[\s\S]*?\.air-hour-legend[\s\S]*?}/)?.[0] ?? "";
     expect(block).toContain("flex: 0 0 auto");
     expect(block).toContain("white-space: nowrap");
+    expect(block).toContain("padding: 2px 2px 16px");
+    expect(block).toContain("overflow-y: hidden");
     expect(block).not.toMatch(/word-break|overflow-wrap/);
     expect(block).not.toContain("max-width: 9rem");
+  });
+
+  it("keeps an hourly slot with a dash when that hour has no reading", () => {
+    const current: AirReading = {
+      time: "2026-01-01T12:00",
+      usAqi: 32,
+      components: [32, 30, null, null, null, null],
+    };
+    const html = renderToStaticMarkup(
+      <AirSection
+        quality={{
+          current,
+          hourly: [current, { ...current, time: "2026-01-01T13:00", usAqi: null }],
+          daily: [{ date: "2026-01-01", maxAqi: 32 }],
+        }}
+        unavailable={false}
+        anchorTime="2026-01-01T12:00"
+      />,
+    );
+    const block = hourlyBlock(html);
+    expect(block).toContain("<span>1p</span>");
+    expect(block).toContain('class="air-hour-aqi air-hour-missing"');
   });
 
   it("parses the captured Open-Meteo air fixture", () => {

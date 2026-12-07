@@ -10,6 +10,7 @@ import {
   type AirMapBounds,
 } from "../lib/airContours";
 import { aqiSwatchRgb, mapBackgroundCss, type AqiCategoryName } from "../lib/domain";
+import { aqiShortLabel } from "./aqiShortLabel";
 import {
   MAX_ZOOM,
   MIN_ZOOM,
@@ -655,7 +656,7 @@ export function AirQualityMap({
                 style={{ backgroundColor: `rgb(${r}, ${g}, ${b})` }}
                 aria-hidden="true"
               />
-              <span className="air-map-legend-label">{shortCategory(category)}</span>
+              <span className="air-map-legend-label">{aqiShortLabel(category)}</span>
             </span>
           );
         })}
@@ -738,13 +739,3 @@ function drawContours(
   context.restore();
 }
 
-function shortCategory(category: AqiCategoryName): string {
-  switch (category) {
-    case "Unhealthy for Sensitive Groups":
-      return "USG";
-    case "Very Unhealthy":
-      return "Very";
-    default:
-      return category;
-  }
-}

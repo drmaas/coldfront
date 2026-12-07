@@ -289,6 +289,17 @@ a { color: inherit; text-decoration: none; }
 .alerts span { color: var(--alert-fg); font-size: 14px; }
 .alerts-empty { margin: 14px 0 0; color: var(--muted); font-size: 14px; }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .air-panel {
   padding: 18px 20px;
   border: 1px solid var(--border);
@@ -317,8 +328,20 @@ a { color: inherit; text-decoration: none; }
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
-  padding-bottom: 4px;
+  overflow-y: hidden;
+  list-style: none;
+  /* Room below the chips so the horizontal scrollbar never covers AQI values. */
+  padding: 2px 2px 16px;
+  margin: 0 -2px;
+  border-radius: 4px;
 }
+.air-hour-scroll:focus { outline: none; }
+.air-hour-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.air-hour-aqi.air-hour-missing { color: var(--muted); }
+.air-hour-category { font-size: 11px; line-height: 1.15; color: var(--muted); }
 .air-hour-chip {
   display: grid;
   gap: 2px;
@@ -338,13 +361,10 @@ a { color: inherit; text-decoration: none; }
 }
 .air-hour-swatch { width: 14px; height: 14px; }
 .air-hour-legend {
-  margin: 8px 0 0;
+  margin: 2px 0 0;
   font-size: 12px;
   color: var(--muted);
   line-height: 1.35;
-  white-space: nowrap;
-  overflow-x: auto;
-  padding-bottom: 2px;
 }
 .air-daily { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .air-attribution { margin: 16px 0 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
@@ -437,15 +457,15 @@ a { color: inherit; text-decoration: none; }
 
 .radar-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 12px; position: sticky; top: 16px; }
 .air-map-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 6px 10px;
   margin: 10px 0 0;
   font-size: 12px;
   color: var(--muted-strong);
 }
 .air-map-legend-item { display: inline-flex; align-items: center; gap: 6px; }
-.air-map-legend-swatch { width: 10px; height: 10px; border-radius: 999px; flex: none; }
+.air-map-legend-swatch { width: 10px; height: 10px; flex: none; }
 .air-map-legend-label { white-space: nowrap; }
 .radar-stage {
   position: relative; height: 280px; border-radius: 12px; overflow: hidden; background: var(--radar-stage); min-width: 0;

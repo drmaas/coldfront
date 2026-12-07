@@ -90,6 +90,95 @@ describe("api proxy", () => {
     expect(planApi(new URL("https://coldfront.local/api/other"), undefined)).toMatchObject({ status: 404 });
   });
 
+  it("plans AirNow contour and observation upstreams without exposing the key on the public path", () => {
+    const missingMap = planApi(
+      new URL("https://coldfront.local/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5"),
+      undefined,
+      undefined,
+    );
+    expect(missingMap).toMatchObject({ type: "response", status: 404 });
+
+    const badBounds = planApi(
+      new URL("https://coldfront.local/api/air-map?west=-90&south=40&east=-100&north=45"),
+      undefined,
+      "air-secret",
+    );
+    expect(badBounds).toMatchObject({ type: "response", status: 400 });
+
+    const wide = planApi(
+      new URL("https://coldfront.local/api/air-map?west=-110&south=30&east=-80&north=45"),
+      undefined,
+      "air-secret",
+    );
+    expect(wide).toMatchObject({ type: "response", status: 400 });
+
+    const contour = planApi(
+      new URL("https://coldfront.local/api/air-map?west=-93.5&south=44.5&east=-92.5&north=45.5"),
+      undefined,
+      "air-secret",
+    );
+    expect(contour.type).toBe("upstream");
+    if (contour.type === "upstream") {
+      expect(contour.kind).toBe("kml");
+      expect(contour.upstream.cacheControl).toBe("public, max-age=1800");
+      const target = new URL(contour.upstream.url);
+      expect(target.origin).toBe("https://www.airnowapi.org");
+      expect(target.pathname).toBe("/KML/Combined/");
+      expect(target.searchParams.get("BBOX")).toBe("-93.5,44.5,-92.5,45.5");
+      expect(target.searchParams.get("SRS")).toBe("EPSG:4326");
+      expect(target.searchParams.get("API_KEY")).toBe("air-secret");
+      expect(target.searchParams.has("DATE")).toBe(false);
+      expect(contour.upstream.headers["user-agent"]).toBe(USER_AGENT);
+    }
+
+    const missingObs = planApi(
+      new URL("https://coldfront.local/api/air-now?latitude=45.071&longitude=-92.9391"),
+      undefined,
+      undefined,
+    );
+    expect(missingObs).toMatchObject({ type: "response", status: 404 });
+
+    const badObs = planApi(
+      new URL("https://coldfront.local/api/air-now?latitude=999&longitude=0"),
+      undefined,
+      "air-secret",
+    );
+    expect(badObs).toMatchObject({ type: "response", status: 400 });
+
+    const obs = planApi(
+      new URL("https://coldfront.local/api/air-now?latitude=45.071&longitude=-92.9391"),
+      undefined,
+      "air-secret",
+    );
+    expect(obs.type).toBe("upstream");
+    if (obs.type === "upstream") {
+      expect(obs.kind).toBe("json");
+      expect(obs.upstream.cacheControl).toBe("public, max-age=1800");
+      const target = new URL(obs.upstream.url);
+      expect(target.origin).toBe("https://www.airnowapi.org");
+      expect(target.pathname).toBe("/aq/observation/current/ziplatlong/");
+      expect(target.searchParams.get("format")).toBe("application/json");
+      expect(target.searchParams.get("latitude")).toBe("45.071");
+      expect(target.searchParams.get("longitude")).toBe("-92.9391");
+      expect(target.searchParams.get("API_KEY")).toBe("air-secret");
+    }
+  });
+
+  it("rejects cross-origin AirNow requests without contacting upstream", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-now?latitude=45&longitude=-93", {
+        headers: { Origin: "https://evil.example" },
+      }),
+      undefined,
+      undefined,
+      "air-secret",
+    );
+    expect(response.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("times out slow geocode upstreams with 504", async () => {
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
       expect(init?.signal).toBeDefined();

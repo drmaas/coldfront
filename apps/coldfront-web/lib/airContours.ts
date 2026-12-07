@@ -1,0 +1,195 @@
+/**
+ * Parse AirNow Combined KML contour maps into AQI-colored rings.
+ * Web-only; not part of the Rust/TypeScript contract lock.
+ */
+
+import { aqiCategory, type AqiCategoryName } from "./domain";
+
+/** Max west–east or south–north span for AirNow contour requests (degrees). */
+export const AIR_MAP_MAX_SPAN_DEG = 20;
+
+export interface LonLat {
+  longitude: number;
+  latitude: number;
+}
+
+export interface AirContourRing {
+  category: AqiCategoryName;
+  /** Outer ring; first point is usually repeated as the last. */
+  ring: LonLat[];
+}
+
+export interface AirMapBounds {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+}
+
+const CATEGORY_NAMES: AqiCategoryName[] = [
+  "Good",
+  "Moderate",
+  "Unhealthy for Sensitive Groups",
+  "Unhealthy",
+  "Very Unhealthy",
+  "Hazardous",
+];
+
+const CATEGORY_ALIASES: Record<string, AqiCategoryName> = {
+  good: "Good",
+  moderate: "Moderate",
+  usg: "Unhealthy for Sensitive Groups",
+  "unhealthy for sensitive groups": "Unhealthy for Sensitive Groups",
+  unhealthyforsensitivegroups: "Unhealthy for Sensitive Groups",
+  unhealthy: "Unhealthy",
+  "very unhealthy": "Very Unhealthy",
+  veryunhealthy: "Very Unhealthy",
+  hazardous: "Hazardous",
+};
+
+/** Parse Combined KML into contour rings. Empty string → []. */
+export function parseAirContoursKml(kml: string): AirContourRing[] {
+  if (!kml.trim()) return [];
+  const placemarks = kml.match(/<Placemark\b[\s\S]*?<\/Placemark>/gi) ?? [];
+  const contours: AirContourRing[] = [];
+  for (const placemark of placemarks) {
+    const category = categoryFromPlacemark(placemark);
+    if (!category) continue;
+    for (const coordinates of placemark.matchAll(/<coordinates\b[^>]*>([\s\S]*?)<\/coordinates>/gi)) {
+      const ring = parseCoordinateText(coordinates[1] ?? "");
+      if (ring.length >= 3) contours.push({ category, ring });
+    }
+  }
+  return contours;
+}
+
+/** True when `inner` sits fully inside `outer`. */
+export function boundsContains(outer: AirMapBounds, inner: AirMapBounds): boolean {
+  return (
+    inner.west >= outer.west &&
+    inner.east <= outer.east &&
+    inner.south >= outer.south &&
+    inner.north <= outer.north
+  );
+}
+
+/**
+ * Clamp a viewport box to at most `maxSpan` degrees on each axis, centered on the pin
+ * when the view is wider. Adds a small pad fraction of the span.
+ */
+export function requestBoundsForView(
+  view: AirMapBounds,
+  pinLongitude: number,
+  pinLatitude: number,
+  maxSpan: number,
+  padFraction = 0.15,
+): AirMapBounds {
+  let west = view.west;
+  let south = view.south;
+  let east = view.east;
+  let north = view.north;
+  const lonSpan = east - west;
+  const latSpan = north - south;
+  if (lonSpan > maxSpan) {
+    west = pinLongitude - maxSpan / 2;
+    east = pinLongitude + maxSpan / 2;
+  }
+  if (latSpan > maxSpan) {
+    south = pinLatitude - maxSpan / 2;
+    north = pinLatitude + maxSpan / 2;
+  }
+  const padLon = Math.max(0.01, (east - west) * padFraction);
+  const padLat = Math.max(0.01, (north - south) * padFraction);
+  west = clamp(west - padLon, -180, 180);
+  east = clamp(east + padLon, -180, 180);
+  south = clamp(south - padLat, -90, 90);
+  north = clamp(north + padLat, -90, 90);
+  if (!(west < east)) {
+    west = clamp(pinLongitude - maxSpan / 2, -180, 180);
+    east = clamp(pinLongitude + maxSpan / 2, -180, 180);
+  }
+  if (!(south < north)) {
+    south = clamp(pinLatitude - maxSpan / 2, -90, 90);
+    north = clamp(pinLatitude + maxSpan / 2, -90, 90);
+  }
+  if (east - west > maxSpan) {
+    west = pinLongitude - maxSpan / 2;
+    east = pinLongitude + maxSpan / 2;
+  }
+  if (north - south > maxSpan) {
+    south = pinLatitude - maxSpan / 2;
+    north = pinLatitude + maxSpan / 2;
+  }
+  return { west, south, east, north };
+}
+
+export function mercatorToLonLat(mx: number, my: number): LonLat {
+  const longitude = mx * 360 - 180;
+  const n = Math.PI - 2 * Math.PI * my;
+  const latitude = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return { longitude, latitude };
+}
+
+function categoryFromPlacemark(placemark: string): AqiCategoryName | null {
+  const styleUrl = tagText(placemark, "styleUrl");
+  const fromStyle = categoryFromToken(styleUrl);
+  if (fromStyle) return fromStyle;
+  const name = tagText(placemark, "name");
+  const fromName = categoryFromToken(name);
+  if (fromName) return fromName;
+  const description = tagText(placemark, "description");
+  const fromDescription = categoryFromToken(description);
+  if (fromDescription) return fromDescription;
+  const aqiMatch = description?.match(/\bAQI\s*[:=]?\s*(\d{1,3})\b/i);
+  if (aqiMatch) {
+    const aqi = Number(aqiMatch[1]);
+    if (Number.isFinite(aqi)) return aqiCategory(aqi);
+  }
+  return null;
+}
+
+function categoryFromToken(raw: string | null): AqiCategoryName | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/^#/, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+  for (const name of CATEGORY_NAMES) {
+    if (cleaned === name.toLowerCase()) return name;
+  }
+  if (CATEGORY_ALIASES[cleaned]) return CATEGORY_ALIASES[cleaned];
+  for (const name of CATEGORY_NAMES) {
+    if (cleaned.includes(name.toLowerCase())) return name;
+  }
+  for (const [alias, name] of Object.entries(CATEGORY_ALIASES)) {
+    if (cleaned.includes(alias)) return name;
+  }
+  return null;
+}
+
+function tagText(xml: string, tag: string): string | null {
+  const match = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i").exec(xml);
+  if (!match) return null;
+  return match[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function parseCoordinateText(text: string): LonLat[] {
+  const ring: LonLat[] = [];
+  for (const token of text.trim().split(/[\s\n\r]+/)) {
+    if (!token) continue;
+    const parts = token.split(",");
+    if (parts.length < 2) continue;
+    const longitude = Number(parts[0]);
+    const latitude = Number(parts[1]);
+    if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue;
+    ring.push({ longitude, latitude });
+  }
+  return ring;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}

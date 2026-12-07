@@ -1,3 +1,4 @@
+import { parseAirNowObservations, type AirNowCurrent } from "./airNowObservations";
 import {
   parseAirQuality,
   parseAlerts,
@@ -9,6 +10,11 @@ import {
   type Place,
 } from "./domain";
 
+export interface AirNowMeta {
+  reportingArea: string | null;
+  observedLabel: string | null;
+}
+
 export interface ForecastBundle {
   place: Place;
   forecast: Forecast;
@@ -16,6 +22,8 @@ export interface ForecastBundle {
   basemap: "maptiler" | "none";
   air: AirQuality | null;
   airUnavailable: boolean;
+  /** Set when AirNow observations replaced the Open-Meteo current reading. */
+  airNowMeta: AirNowMeta | null;
 }
 
 export type FetchLike = typeof fetch;
@@ -33,10 +41,11 @@ export async function loadForecastForPlace(
   if (!configResponse.ok) throw new Error("Could not load configuration.");
   const config = (await configResponse.json()) as { basemap?: string };
   const query = `latitude=${place.latitude}&longitude=${place.longitude}`;
-  const [forecastResponse, alertsResponse, airResponse] = await Promise.all([
+  const [forecastResponse, alertsResponse, airResponse, airNowResponse] = await Promise.all([
     fetchImpl(`/api/forecast?${query}`, { signal }),
     fetchImpl(`/api/alerts?${query}`, { signal }),
     fetchImpl(`/api/air-quality?${query}`, { signal }),
+    fetchImpl(`/api/air-now?${query}`, { signal }),
   ]);
   if (!forecastResponse.ok) throw new Error("The forecast service did not respond.");
   const forecast = parseOpenMeteo(await forecastResponse.json());
@@ -54,6 +63,23 @@ export async function loadForecastForPlace(
     airUnavailable = true;
   }
 
+  let airNowMeta: AirNowMeta | null = null;
+  if (airNowResponse.ok) {
+    try {
+      const observation = parseAirNowObservations(await airNowResponse.json());
+      if (observation) {
+        air = applyAirNowCurrent(air, observation);
+        airUnavailable = false;
+        airNowMeta = {
+          reportingArea: observation.reportingArea,
+          observedLabel: observation.observedLabel,
+        };
+      }
+    } catch {
+      // Keep Open-Meteo current; do not mark the air section unavailable.
+    }
+  }
+
   return {
     place,
     forecast,
@@ -61,6 +87,7 @@ export async function loadForecastForPlace(
     basemap: config.basemap === "maptiler" ? "maptiler" : "none",
     air,
     airUnavailable,
+    airNowMeta,
   };
 }
 
@@ -77,4 +104,22 @@ export async function loadForecastByZip(
   if (!placeResponse.ok) throw new Error("Could not look up that ZIP code.");
   const place = parseZippopotam(await placeResponse.json());
   return loadForecastForPlace(place, signal, fetchImpl, await configResponse.json());
+}
+
+/** Replace only `current`; keep Open-Meteo hourly and daily peaks when present. */
+export function applyAirNowCurrent(
+  air: AirQuality | null,
+  observation: AirNowCurrent,
+): AirQuality {
+  if (air) {
+    return {
+      ...air,
+      current: observation.reading,
+    };
+  }
+  return {
+    current: observation.reading,
+    hourly: [],
+    daily: [],
+  };
 }

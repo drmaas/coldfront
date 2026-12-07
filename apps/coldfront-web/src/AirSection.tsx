@@ -12,6 +12,7 @@ import {
   type AirQuality,
   type AirReading,
 } from "../lib/domain";
+import type { AirNowMeta } from "../lib/forecastLoad";
 
 export function AirSection({
   quality,
@@ -19,12 +20,14 @@ export function AirSection({
   anchorTime,
   showHeading = true,
   labelledBy = "air-heading",
+  airNowMeta = null,
 }: {
   quality: AirQuality | null;
   unavailable: boolean;
   anchorTime: string;
   showHeading?: boolean;
   labelledBy?: string;
+  airNowMeta?: AirNowMeta | null;
 }) {
   if (unavailable || !quality) {
     return (
@@ -44,7 +47,7 @@ export function AirSection({
     <section className="air-section" aria-labelledby={labelledBy}>
       {showHeading ? <h2 id="air-heading">Air &amp; allergies</h2> : null}
       {current && currentAqi !== null ? (
-        <AirCurrentBlock reading={current} aqi={currentAqi} />
+        <AirCurrentBlock reading={current} aqi={currentAqi} airNowMeta={airNowMeta} />
       ) : null}
       <PollutantGrid readings={current} hourly={hourly} />
       {hourly.length > 0 ? (
@@ -91,21 +94,45 @@ export function AirSection({
         </>
       ) : null}
       <p className="air-attribution">
-        Air-quality model by{" "}
-        <a href="https://open-meteo.com/" rel="noreferrer">
-          Open-Meteo
-        </a>{" "}
-        and CAMS. Preliminary official readings are published by{" "}
-        <a href={AIRNOW_HOME} target="_blank" rel="noreferrer noopener">
-          AirNow
-        </a>
-        .
+        {airNowMeta ? (
+          <>
+            Current readings from{" "}
+            <a href={AIRNOW_HOME} target="_blank" rel="noreferrer noopener">
+              AirNow
+            </a>
+            . Hourly and daily peaks from the{" "}
+            <a href="https://open-meteo.com/" rel="noreferrer">
+              Open-Meteo
+            </a>{" "}
+            and CAMS model.
+          </>
+        ) : (
+          <>
+            Air-quality model by{" "}
+            <a href="https://open-meteo.com/" rel="noreferrer">
+              Open-Meteo
+            </a>{" "}
+            and CAMS. Preliminary official readings are published by{" "}
+            <a href={AIRNOW_HOME} target="_blank" rel="noreferrer noopener">
+              AirNow
+            </a>
+            .
+          </>
+        )}
       </p>
     </section>
   );
 }
 
-function AirCurrentBlock({ reading, aqi }: { reading: AirReading; aqi: number }) {
+function AirCurrentBlock({
+  reading,
+  aqi,
+  airNowMeta,
+}: {
+  reading: AirReading;
+  aqi: number;
+  airNowMeta: AirNowMeta | null;
+}) {
   const category = aqiCategory(aqi);
   const [r, g, b] = aqiSwatchRgb(category);
   const pollutant = dominantPollutant(reading);
@@ -120,16 +147,7 @@ function AirCurrentBlock({ reading, aqi }: { reading: AirReading; aqi: number })
           aria-hidden="true"
         />
       </p>
-      <p className="air-model-line">
-        Model
-        {pollutant ? (
-          <>
-            {" "}
-            · {pollutant.label}
-            {" · about 45 km"}
-          </>
-        ) : null}
-      </p>
+      <p className="air-model-line">{formatSourceLine(airNowMeta, pollutant?.label ?? null)}</p>
       <p className="air-oneliner">{aqiOneliner(category)}</p>
       <p className="air-guide">
         <a href={`${AIRNOW_HOME}aqi/aqi-basics/`} target="_blank" rel="noreferrer noopener">
@@ -138,6 +156,19 @@ function AirCurrentBlock({ reading, aqi }: { reading: AirReading; aqi: number })
       </p>
     </div>
   );
+}
+
+function formatSourceLine(airNowMeta: AirNowMeta | null, pollutantLabel: string | null): string {
+  if (airNowMeta) {
+    const parts = [
+      airNowMeta.reportingArea,
+      pollutantLabel,
+      airNowMeta.observedLabel,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(" · ") : "AirNow observation";
+  }
+  if (pollutantLabel) return `Model · ${pollutantLabel} · about 45 km`;
+  return "Model";
 }
 
 function PollutantGrid({

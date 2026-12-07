@@ -60,6 +60,21 @@ describe("AirSection", () => {
     expect(html).toContain('aria-labelledby="forecast-tab-air"');
   });
 
+  it("shows AirNow reporting area when observation meta is set", () => {
+    const html = renderToStaticMarkup(
+      <AirSection
+        quality={quality(reading(42))}
+        unavailable={false}
+        anchorTime="2026-01-01T12:00"
+        airNowMeta={{ reportingArea: "Twin Cities", observedLabel: "2026-01-01 12:00 CST" }}
+      />,
+    );
+    expect(html).toContain("Twin Cities");
+    expect(html).toContain("2026-01-01 12:00 CST");
+    expect(html).not.toContain("about 45 km");
+    expect(html).toContain("Current readings from");
+  });
+
   it.each([
     [32, "Good"],
     [62, "Moderate"],

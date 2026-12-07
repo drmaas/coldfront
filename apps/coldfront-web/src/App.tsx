@@ -26,6 +26,7 @@ import {
   type Place,
 } from "../lib/domain";
 import { loadForecastByZip, loadForecastForPlace, type ForecastBundle } from "../lib/forecastLoad";
+import { AirQualityMap } from "./AirQualityMap";
 import { AirSection } from "./AirSection";
 import { parseRoutePath, placeFromCoordinates, type RouteTarget } from "../lib/location";
 import {
@@ -392,16 +393,26 @@ function ForecastBody({
               anchorTime={forecast.current.time}
               showHeading={false}
               labelledBy={FORECAST_TAB_AIR_ID}
+              airNowMeta={data.airNowMeta}
             />
           </section>
         )}
-        <RadarMap
-          latitude={place.latitude}
-          longitude={place.longitude}
-          basemap={data.basemap}
-          dark={dark}
-          timeZone={data.forecast.timezone}
-        />
+        {view === "weather" ? (
+          <RadarMap
+            latitude={place.latitude}
+            longitude={place.longitude}
+            basemap={data.basemap}
+            dark={dark}
+            timeZone={data.forecast.timezone}
+          />
+        ) : (
+          <AirQualityMap
+            latitude={place.latitude}
+            longitude={place.longitude}
+            basemap={data.basemap}
+            dark={dark}
+          />
+        )}
       </div>
     </>
   );

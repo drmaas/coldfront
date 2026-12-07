@@ -15,11 +15,11 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Put shared parse, unit, label, and tile rules in `lib/domain.ts`. Put route planning in `lib/server/proxy.ts`. Put page behavior in `src/`.
 - Do not fetch Zippopotam, Open-Meteo, National Weather Service, or MapTiler from a component. Call `/api/*`.
 - IEM radar tiles load in the browser from `iemTileUrl`. Do not proxy them through the Worker unless the architecture file changes too.
-- `MAPTILER_API_KEY` stays a Worker secret. `/api/config` returns `basemap` only. Never return the key.
-- Do not declare that secret in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
+- `MAPTILER_API_KEY` and `AIRNOW_API_KEY` stay Worker secrets. `/api/config` returns `basemap` only. Never return either key.
+- Do not declare those secrets in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
 - Do not log upstream URLs.
 - Accept only `GET` and `HEAD` on `/api/*`.
-- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, air quality 1800, config and errors `no-store`.
+- Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, air quality / AirNow map and observations 1800, config and errors `no-store`.
 - Changing a function that the contract test imports requires the same Rust change and a `fixtures/contract.json` update.
 - `OPEN_METEO` in `lib/server/proxy.ts` must keep the same query as `forecast_url` in `coldfront-core`. `fixtures/contract.json` `open_meteo` locks it from both sides.
 - `chartPoints` and `rangePlacement` stay mirrored with `chart_points` and `range_placement` in Rust. Change both and the contract fixture together.
@@ -56,6 +56,8 @@ From the repository root, `just check` includes those steps.
 - Upstream network failure returns 502 `upstream failed`.
 - A non-OK alerts response becomes `[]` in `loadForecast`. A forecast failure rejects the page. Alerts JSON that throws in `parseAlerts` also rejects the page.
 - A non-OK air-quality response or parse failure sets `airUnavailable` in `loadForecastForPlace` and does not reject the page.
+- A missing or failed AirNow observation (`/api/air-now`) keeps the Open-Meteo current reading and does not set `airUnavailable`. A usable observation replaces `air.current` only.
+- `/api/air-map` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`. Without `AIRNOW_API_KEY` they return 404 and never call AirNow.
 
 ## Example
 

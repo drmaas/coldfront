@@ -28,7 +28,7 @@ pnpm install
 pnpm run dev
 ```
 
-The dev server is `http://localhost:5173`. An empty `MAPTILER_API_KEY` means radar without streets. Do not commit `.dev.vars`.
+The dev server is `http://localhost:5173`. An empty `MAPTILER_API_KEY` means radar without streets. An empty `AIRNOW_API_KEY` skips AirNow contours and current observations. Do not commit `.dev.vars`.
 
 ```bash
 pnpm test

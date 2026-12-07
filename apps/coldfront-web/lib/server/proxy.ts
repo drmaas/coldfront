@@ -1,8 +1,9 @@
 /**
  * Same-origin API plans for the Worker and for tests.
- * The MapTiler key stays on the server. Callers must not echo upstream URLs.
+ * The MapTiler and AirNow keys stay on the server. Callers must not echo upstream URLs.
  */
 
+import { AIR_MAP_MAX_SPAN_DEG } from "../airContours";
 import { AIR_QUALITY_BASE, maptilerStyle, roundAirCoordinates } from "../domain";
 import {
   mapTileClientKey,
@@ -11,8 +12,10 @@ import {
 } from "./mapTileGuard";
 
 export const USER_AGENT = "Coldfront/0.1 (https://github.com/drmaas/coldfront)";
+export { AIR_MAP_MAX_SPAN_DEG };
 
 const MAP_TILE_PATH = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/;
+const AIR_SAME_SITE_PATHS = new Set(["/api/air-map", "/api/air-now"]);
 
 export interface ProxyContext {
   /** When set, applied to /api/map after the same-site check. */
@@ -37,12 +40,18 @@ export interface Upstream {
   cacheControl: string;
 }
 
+export type UpstreamKind = "json" | "png" | "kml";
+
 export type ApiPlan =
   | { type: "ignore" }
   | { type: "response"; status: number; body: string; contentType: string }
-  | { type: "upstream"; upstream: Upstream; kind: "json" | "png" };
+  | { type: "upstream"; upstream: Upstream; kind: UpstreamKind };
 
-export function planApi(url: URL, maptilerKey: string | undefined): ApiPlan {
+export function planApi(
+  url: URL,
+  maptilerKey: string | undefined,
+  airnowKey?: string | undefined,
+): ApiPlan {
   const path = url.pathname;
   if (!path.startsWith("/api/")) return { type: "ignore" };
   if (path === "/api/config") {
@@ -99,6 +108,31 @@ export function planApi(url: URL, maptilerKey: string | undefined): ApiPlan {
     target.searchParams.set("forecast_days", "5");
     return upstream(target.toString(), "public, max-age=1800", "json");
   }
+  if (path === "/api/air-map") {
+    const bounds = airMapBounds(url);
+    if (!bounds) return text(400, "west, south, east, and north are required");
+    if (!airnowKey) return text(404, "air quality map unavailable");
+    const target = new URL("https://www.airnowapi.org/KML/Combined/");
+    target.searchParams.set(
+      "BBOX",
+      `${bounds.west},${bounds.south},${bounds.east},${bounds.north}`,
+    );
+    target.searchParams.set("SRS", "EPSG:4326");
+    target.searchParams.set("API_KEY", airnowKey);
+    return upstream(target.toString(), "public, max-age=1800", "kml");
+  }
+  if (path === "/api/air-now") {
+    const latitude = numberParam(url, "latitude", -90, 90);
+    const longitude = numberParam(url, "longitude", -180, 180);
+    if (latitude === null || longitude === null) return text(400, "latitude and longitude are required");
+    if (!airnowKey) return text(404, "air quality observations unavailable");
+    const target = new URL("https://www.airnowapi.org/aq/observation/current/ziplatlong/");
+    target.searchParams.set("format", "application/json");
+    target.searchParams.set("latitude", String(latitude));
+    target.searchParams.set("longitude", String(longitude));
+    target.searchParams.set("API_KEY", airnowKey);
+    return upstream(target.toString(), "public, max-age=1800", "json");
+  }
   const tile = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(path);
   if (tile) {
     const zoom = Number(tile[1]);
@@ -122,6 +156,7 @@ export async function proxyApi(
   request: Request,
   maptilerKey: string | undefined,
   context?: ProxyContext,
+  airnowKey?: string | undefined,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("method not allowed", { status: 405 });
@@ -129,14 +164,19 @@ export async function proxyApi(
   const requestUrl = new URL(request.url);
   if (MAP_TILE_PATH.test(requestUrl.pathname)) {
     if (!mapTileSameSiteAllowed(request, requestUrl)) {
-      return denyMapTile(403, "forbidden");
+      return denySameSite(403, "forbidden");
     }
     if (context?.mapTileRateLimit) {
       const { allowed } = await context.mapTileRateLimit(mapTileClientKey(request));
-      if (!allowed) return denyMapTile(429, "rate limit exceeded");
+      if (!allowed) return denySameSite(429, "rate limit exceeded");
     }
   }
-  const plan = planApi(requestUrl, maptilerKey);
+  if (AIR_SAME_SITE_PATHS.has(requestUrl.pathname)) {
+    if (!mapTileSameSiteAllowed(request, requestUrl)) {
+      return denySameSite(403, "forbidden");
+    }
+  }
+  const plan = planApi(requestUrl, maptilerKey, airnowKey);
   if (plan.type === "ignore" || plan.type === "response") {
     if (plan.type === "ignore") return new Response("not found", { status: 404 });
     return new Response(plan.body, {
@@ -160,17 +200,21 @@ export async function proxyApi(
   const headers = new Headers();
   headers.set(
     "content-type",
-    upstreamResponse.headers.get("content-type") ?? (plan.kind === "png" ? "image/png" : "application/json"),
+    upstreamResponse.headers.get("content-type") ?? defaultContentType(plan.kind),
   );
   headers.set("cache-control", plan.upstream.cacheControl);
   return new Response(upstreamResponse.body, { status: upstreamResponse.status, headers });
 }
 
-function upstream(url: string, cacheControl: string, kind: "json" | "png"): ApiPlan {
+function upstream(url: string, cacheControl: string, kind: UpstreamKind): ApiPlan {
   return {
     type: "upstream",
     kind,
-    upstream: { url, cacheControl, headers: { "user-agent": USER_AGENT, accept: kind === "png" ? "image/png" : "application/json" } },
+    upstream: {
+      url,
+      cacheControl,
+      headers: { "user-agent": USER_AGENT, accept: acceptFor(kind) },
+    },
   };
 }
 
@@ -190,7 +234,32 @@ function numberParam(url: URL, name: string, min: number, max: number): number |
   return value;
 }
 
-function denyMapTile(status: 403 | 429, body: string): Response {
+function airMapBounds(
+  url: URL,
+): { west: number; south: number; east: number; north: number } | null {
+  const west = numberParam(url, "west", -180, 180);
+  const south = numberParam(url, "south", -90, 90);
+  const east = numberParam(url, "east", -180, 180);
+  const north = numberParam(url, "north", -90, 90);
+  if (west === null || south === null || east === null || north === null) return null;
+  if (!(west < east) || !(south < north)) return null;
+  if (east - west > AIR_MAP_MAX_SPAN_DEG || north - south > AIR_MAP_MAX_SPAN_DEG) return null;
+  return { west, south, east, north };
+}
+
+function acceptFor(kind: UpstreamKind): string {
+  if (kind === "png") return "image/png";
+  if (kind === "kml") return "application/vnd.google-earth.kml+xml,application/xml,text/xml";
+  return "application/json";
+}
+
+function defaultContentType(kind: UpstreamKind): string {
+  if (kind === "png") return "image/png";
+  if (kind === "kml") return "application/vnd.google-earth.kml+xml";
+  return "application/json";
+}
+
+function denySameSite(status: 403 | 429, body: string): Response {
   return new Response(body, {
     status,
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },

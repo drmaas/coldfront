@@ -93,7 +93,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 
 `planApi` chooses the upstream. `proxyApi` performs it. Response headers are `content-type` and `cache-control` only. The upstream URL is not copied into the response. Thrown failures return 502 and a log line with the path and error message, not the upstream URL.
 
-`MAPTILER_API_KEY` is optional. It is not declared in `wrangler.jsonc`, so generated `Env` does not list it. The Worker reads it with a cast. An empty value means no basemap.
+`MAPTILER_API_KEY` and `AIRNOW_API_KEY` are optional. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-map` and `/api/air-now` return 404 without calling AirNow.
 
 | Path | Result | Cache-Control |
 | --- | --- | --- |
@@ -104,6 +104,8 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/forecast?latitude&longitude` | Open-Meteo forecast | `public, max-age=300` |
 | `/api/alerts?latitude&longitude` | `api.weather.gov` active alerts | `public, max-age=60` |
 | `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`) | `public, max-age=1800` |
+| `/api/air-map?west&south&east&north` | AirNow Combined KML contours for the box (each span ≤ 20°) | `public, max-age=1800` |
+| `/api/air-now?latitude&longitude` | AirNow current observations JSON | `public, max-age=1800` |
 | `/api/map/{z}/{x}/{y}.png` | MapTiler `basic-v2` PNG (`basic-v2-dark` when `?dark=1`) | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |
 
@@ -111,7 +113,9 @@ Latitude must be finite and from -90 to 90. Longitude must be finite and from -1
 
 Map tiles reject zoom above 18, or x or y outside `2 ** zoom`, with 400. With no key, `/api/map/...` returns 404 `basemap unavailable`. Cross-origin or direct off-site use without a same-site `Origin` or `Referer` returns 403 and never reaches MapTiler. Per-IP rate limits return 429 when exceeded (Wrangler rate-limit binding at the edge; counts are approximate per PoP).
 
-Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/coldfront)` and `accept` to `application/json` or `image/png`.
+`/api/air-map` and `/api/air-now` use the same same-site `Origin` or `Referer` gate. Bad bounds or coordinates return 400. Without `AIRNOW_API_KEY`, `/api/air-map` returns 404 `air quality map unavailable` and `/api/air-now` returns 404 `air quality observations unavailable`.
+
+Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/coldfront)` and `accept` to `application/json`, `image/png`, or the AirNow KML accept list.
 
 Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatibility_date` is `2026-11-17`.
 
@@ -119,11 +123,11 @@ Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatib
 
 1. For a ZIP route, `GET /api/zip/{zip}` and `GET /api/config` together. Parse with `parseZippopotam`. A 404 becomes "No place found for that ZIP code."
 2. For a coordinate route, restore the cached `Place` from `coldfront-place` when the coordinates match, or build a coordinate-only place for the forecast request.
-3. `GET /api/forecast?latitude=&longitude=`, `GET /api/alerts?latitude=&longitude=`, and `GET /api/air-quality?latitude=&longitude=` together.
-4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page. A non-OK air-quality response or JSON that fails `parseAirQuality` marks the air section unavailable and leaves the forecast on screen.
+3. `GET /api/forecast?latitude=&longitude=`, `GET /api/alerts?latitude=&longitude=`, `GET /api/air-quality?latitude=&longitude=`, and `GET /api/air-now?latitude=&longitude=` together.
+4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page. A non-OK air-quality response or JSON that fails `parseAirQuality` marks the air section unavailable and leaves the forecast on screen. A usable AirNow observation replaces only `air.current`; a missing key, empty list, or failed observation keeps the Open-Meteo current.
 5. `basemap` is `maptiler` only when `/api/config` says `maptiler`. Otherwise it is `none`.
 
-The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. `RadarMap` receives latitude, longitude, and the basemap flag.
+The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads Combined KML from `/api/air-map` for the settled viewport.
 
 ## Radar
 

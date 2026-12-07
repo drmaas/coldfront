@@ -144,8 +144,8 @@ export function airMapQueryBounds(
   maxSpan = AIR_MAP_MAX_SPAN_DEG,
 ): AirMapBounds {
   const clamped = clampAirMapBounds(bounds, maxSpan);
-  let west = floorHundredth(clamped.west);
-  let south = floorHundredth(clamped.south);
+  const west = floorHundredth(clamped.west);
+  const south = floorHundredth(clamped.south);
   let east = ceilHundredth(clamped.east);
   let north = ceilHundredth(clamped.north);
   if (east - west > maxSpan) east = floorHundredth(west + maxSpan);

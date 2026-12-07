@@ -16,7 +16,7 @@ Do not call the web Worker from the applet.
 
 - Popup tabs are Current, Radar, Hourly, and 10-day. Refresh, Air, Settings, and Alerts open from the header (not tab-bar segments). Radar is a tab, not stacked above the facts.
 - Keep the popup at 480×440 for every tab. Radar may expand toward the monitor and restore to that size; leaving Radar or closing the popup clears expand.
-- Popup fill stays opaque. `init` clears applet auto-blur so the frosted palette stays off. The panel button window stays transparent.
+- Popup panel fill comes only from libcosmic's `app_popup` surface path and `popup_container` (`theme.transparent` / `frosted_applets`). Do not paint a second full-window background under the tabs. On-map chips, the radar timeline bar, and forecast day-detail cards may use `popup_plate_fill`. The panel button window stays transparent.
 - Hourly draws a 24-hour temperature strip with `chart_points`. The 10-day tab draws high/low range bars with `range_placement`. Forecast icons in the popup can be inline SVGs; the panel icon stays `symbolic_icon`.
 - `init` must not fetch. After startup, a valid saved ZIP loads place, forecast, and alerts so the panel icon matches. Radar tiles load only when the Radar tab is open (or was opened and needs a reload).
 - Call `HttpClient` for ZIP, forecast, alerts, and air quality. Call `mapload` for tiles. Call `compose_viewport` for Flat Radar and `compose_relief_layers` plus `render_relief` for the session 3D toggle. Map view size follows the image widget (compact or expanded).

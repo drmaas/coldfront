@@ -197,13 +197,11 @@ pub fn popup(app: &AppModel) -> Element<'_, Message> {
             .into()
     };
 
-    // Solid surface under every tab so a cached radar layer cannot show
-    // through transparent forecast content.
     column = column.push(
         widget::container(tab_body)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(body_fill),
+            .style(popup_shell_container_style),
     );
 
     let body = widget::container(column)
@@ -215,7 +213,7 @@ pub fn popup(app: &AppModel) -> Element<'_, Message> {
         ])
         .width(Length::Fixed(app.popup_width()))
         .height(Length::Fixed(app.popup_height()))
-        .style(popup_fill);
+        .style(popup_shell_container_style);
 
     app.core
         .applet
@@ -224,10 +222,20 @@ pub fn popup(app: &AppModel) -> Element<'_, Message> {
         .into()
 }
 
+/// Popup column/shell containers: no background (`popup_container` paints the panel).
+pub(crate) fn popup_shell_container_style(
+    _theme: &cosmic::Theme,
+) -> cosmic::widget::container::Style {
+    cosmic::widget::container::Style {
+        background: None,
+        ..Default::default()
+    }
+}
+
 /// Small rounded plate for on-map chips (clock, hint) and the zoom controls.
 fn chip_style(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
     let cosmic = theme.cosmic();
-    let mut style = popup_fill(theme);
+    let mut style = popup_plate_fill(theme);
     style.border = cosmic::iced::Border {
         width: 1.0,
         radius: cosmic.corner_radii.radius_s.into(),
@@ -236,22 +244,17 @@ fn chip_style(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
     style
 }
 
-/// Solid popup fill. `popup_container` follows `theme.transparent`, which is
-/// the frosted applet color and lets the panel show through.
-fn popup_fill(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
+/// Fill for on-map chips, the radar timeline bar, and forecast day-detail cards.
+pub(crate) fn popup_plate_fill(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
     let cosmic = theme.cosmic();
-    let surface = cosmic.background(false);
-    let mut fill = Color::from(surface.base);
-    fill.a = 1.0;
-    let mut edge = Color::from(surface.divider);
-    edge.a = 1.0;
+    let surface = cosmic.background(theme.transparent);
     cosmic::widget::container::Style {
         text_color: Some(surface.on.into()),
-        background: Some(fill.into()),
+        background: Some(Color::from(surface.base).into()),
         border: cosmic::iced::Border {
             radius: cosmic.corner_radii.radius_m.into(),
             width: 1.0,
-            color: edge,
+            color: surface.divider.into(),
         },
         shadow: cosmic::iced::Shadow::default(),
         icon_color: Some(surface.on.into()),
@@ -273,17 +276,6 @@ fn place_title(place: &Place) -> String {
         return place.city.clone();
     }
     format!("{}, {}", place.city, state)
-}
-
-/// Opaque popup surface with square corners, for the tab body behind tabs.
-fn body_fill(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
-    let mut style = popup_fill(theme);
-    style.border = cosmic::iced::Border {
-        width: 0.0,
-        radius: theme.cosmic().corner_radii.radius_0.into(),
-        color: style.border.color,
-    };
-    style
 }
 
 /// Secondary text mixed into the surface so it mutes in both palettes.
@@ -815,7 +807,7 @@ fn radar_tab(app: &AppModel) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .padding([6, 8])
-    .style(popup_fill);
+    .style(popup_plate_fill);
 
     let timeline_overlay = widget::Column::new()
         .width(Length::Fill)
@@ -1065,7 +1057,7 @@ fn forecast_tab(app: &AppModel) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .style(|theme| {
                     let cosmic = theme.cosmic();
-                    let mut style = popup_fill(theme);
+                    let mut style = popup_plate_fill(theme);
                     style.border = cosmic::iced::Border {
                         width: 1.0,
                         radius: cosmic.corner_radii.radius_s.into(),
@@ -1689,6 +1681,46 @@ fn range_span(percent: f64) -> Length {
 mod tests {
     use super::*;
     use crate::app;
+
+    fn theme_with_transparency(transparent: bool) -> cosmic::Theme {
+        let mut theme = cosmic::Theme::dark();
+        theme.transparent = transparent;
+        theme
+    }
+
+    fn plate_background(style: &cosmic::widget::container::Style) -> Color {
+        match style.background {
+            Some(cosmic::iced::Background::Color(color)) => color,
+            _ => panic!("plate fill should paint a solid color"),
+        }
+    }
+
+    #[test]
+    fn popup_shell_leaves_panel_fill_to_popup_container() {
+        for transparent in [false, true] {
+            let style = popup_shell_container_style(&theme_with_transparency(transparent));
+            assert!(
+                style.background.is_none(),
+                "shell must not double-fill behind popup_container (transparent={transparent})"
+            );
+        }
+    }
+
+    #[test]
+    fn popup_plate_fill_uses_theme_transparent_palette() {
+        let frosted = theme_with_transparency(true);
+        let opaque = theme_with_transparency(false);
+        let frosted_plate = popup_plate_fill(&frosted);
+        let opaque_plate = popup_plate_fill(&opaque);
+        let expected_frosted = Color::from(frosted.cosmic().background(true).base);
+        let expected_opaque = Color::from(opaque.cosmic().background(false).base);
+        assert_eq!(plate_background(&frosted_plate), expected_frosted);
+        assert_eq!(plate_background(&opaque_plate), expected_opaque);
+        assert_ne!(
+            plate_background(&frosted_plate),
+            plate_background(&opaque_plate)
+        );
+    }
 
     /// Open Sans Regular 12px advance for `Cloudy` (no kerning), plus layout slack.
     const FORECAST_CONDITION_CLOUDY_ADVANCE_PX: f32 = 38.52;

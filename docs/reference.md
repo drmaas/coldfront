@@ -103,7 +103,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/geocode/search?name=` | Open-Meteo geocoding (`countryCode=US`) | `public, max-age=86400` |
 | `/api/forecast?latitude&longitude` | Open-Meteo forecast | `public, max-age=300` |
 | `/api/alerts?latitude&longitude` | `api.weather.gov` active alerts | `public, max-age=60` |
-| `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`) | `public, max-age=1800` |
+| `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`). Successes use Worker Cache API for 1800s (coords rounded like AirNow). | `public, max-age=1800` |
 | `/api/air-map?west&south&east&north` | AirNow Combined KML via `https://www.airnowapi.org/aq/kml/Combined/` with `DATE`, `BBOX`, `SRS`, `API_KEY`. Client spans up to 20°. The worker queries at most 4° on a side, centered on that box, and retries once at 2° when AirNow returns HTTP 400. Proxy sets UTC `DATE` to the previous hour, expand-rounds BBOX to 0.01°, follows at most three redirects onto `airnowapi.org/aq/…` or a `files.airnowtech.org/airnow/…kml` file (the key is not forwarded off airnowapi.org), and stores successes in the Worker Cache API for one hour. Client may pass `DATE` to bust browser cache each hour. Non-OK, HTML, and bad redirects are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/air-now?latitude&longitude` | AirNow current observations JSON (coords rounded like Open-Meteo air). Successes use Worker Cache API for one hour. Non-OK responses are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/map/{z}/{x}/{y}.png` | MapTiler `basic-v2` PNG (`basic-v2-dark` when `?dark=1`) | `public, max-age=86400` |

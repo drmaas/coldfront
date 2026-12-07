@@ -224,6 +224,31 @@ describe("api proxy", () => {
     expect(await second.text()).toBe("[]");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expectAirNowBrowserCache(first.headers.get("cache-control") ?? "");
+    expectAirNowBrowserCache(second.headers.get("cache-control") ?? "");
+  });
+
+  it("serves Open-Meteo air quality from the edge cache without a second upstream call", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response('{"current":{"us_aqi":40}}', {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const url = "https://coldfront.fyi/api/air-quality?latitude=45.0712&longitude=-92.9391";
+    const first = await proxyApi(new Request(url), undefined, { edgeCache });
+    const second = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-quality?latitude=45.071&longitude=-92.939"),
+      undefined,
+      { edgeCache },
+    );
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("public, max-age=1800");
+    expect(await second.text()).toBe('{"current":{"us_aqi":40}}');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not cache non-OK AirNow observation responses", async () => {

@@ -921,7 +921,7 @@ name = "coldfront-core"
 version = "0.1.0"
 dependencies = [
  "image",
- "jiff 0.2.46",
+ "jiff 1.0.0",
  "reqwest",
  "serde",
  "serde_json",

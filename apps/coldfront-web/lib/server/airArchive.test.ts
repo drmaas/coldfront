@@ -79,6 +79,18 @@ describe("archiveAirFrame", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("skips the upstream read when only the previous hour is stored", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    // At 15:29Z the cron predicts 14:00Z, but AirNow can still be publishing
+    // 13:00Z data. A stored 13:00Z means the data hour has not advanced.
+    const previous = airArchiveKey("combined", HOUR - 3_600);
+    const bucket = memoryBucket([previous]);
+    const result = await archiveAirFrame(bucket, new Date("2026-12-08T15:29:00Z"));
+    expect(result).toEqual({ key: previous, written: false, pruned: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("prunes hours older than the retention window and keeps the rest", async () => {
     const old = airArchiveKey("combined", HOUR - 8 * 86_400);
     const edge = airArchiveKey("combined", HOUR - 7 * 86_400);

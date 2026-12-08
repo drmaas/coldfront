@@ -28,6 +28,7 @@ const ARCHIVE_CONTENT_TYPE = "application/octet-stream";
 /** Pages read while pruning. A week is 168 objects; five pages of 500 is ample. */
 const PRUNE_PAGES = 5;
 const PRUNE_PAGE_SIZE = 500;
+const HOUR_SEC = 3_600;
 
 export interface ArchiveResult {
   /** Object key holding this data hour. */
@@ -47,13 +48,14 @@ export async function archiveAirFrame(
   now: Date = new Date(),
 ): Promise<ArchiveResult> {
   const predicted = expectedAirFrameHour(now);
-  const predictedKey = airArchiveKey(ARCHIVE_POLLUTANT, predicted);
-  if (await bucket.head(predictedKey)) {
-    return {
-      key: predictedKey,
-      written: false,
-      pruned: await pruneAirArchive(bucket, predicted),
-    };
+  // AirNow can lag the wall clock by more than the one-hour prediction, so a
+  // stored previous hour also means the data hour has not advanced yet. Without
+  // this the cron would refetch the 3 MB grid every tick while the lag lasts.
+  for (const hour of [predicted, predicted - HOUR_SEC]) {
+    const key = airArchiveKey(ARCHIVE_POLLUTANT, hour);
+    if (await bucket.head(key)) {
+      return { key, written: false, pruned: await pruneAirArchive(bucket, predicted) };
+    }
   }
 
   const built = await buildAirFrameFromUpstream(AIR_FRAME_UPSTREAM, ARCHIVE_POLLUTANT);

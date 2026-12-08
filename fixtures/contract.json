@@ -242,6 +242,7 @@
     "applet_2x": 400,
     "applet_4x": 200
   },
+  "playback_pending_stall_ms": 12000,
   "codes": [
     {
       "code": 0,

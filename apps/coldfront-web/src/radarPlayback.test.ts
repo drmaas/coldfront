@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { nextPlaybackStep } from "../lib/domain";
+import {
+  appletRadarIntervalMs,
+  nextPlaybackStep,
+  PLAYBACK_PENDING_STALL_MS,
+  webRadarIntervalMs,
+} from "../lib/domain";
 import {
   abandonStalledPendingGap,
   allowRadarZoomFallbacks,
   enqueueLookbackMissing,
-  PLAYBACK_PENDING_STALL_MS,
   playbackWaitTick,
   resolveDeferredFrameIndex,
   revalidateReadyOffsets,
@@ -88,6 +92,22 @@ describe("revalidateReadyOffsets", () => {
 });
 
 describe("stalledPendingOffset", () => {
+  it.each([1, 2, 4] as const)("uses wall-clock stall at %sx (matches applet)", (speed) => {
+    const full = [50, 40, 30, 0];
+    const ready = new Set([0, 50, 30]);
+    const pending = new Set([40]);
+    const stall = PLAYBACK_PENDING_STALL_MS;
+    const webInterval = webRadarIntervalMs(speed);
+    const appletInterval = appletRadarIntervalMs(speed);
+    expect(stalledPendingOffset(full, ready, pending, 50, stall - 1, stall)).toBeNull();
+    expect(stalledPendingOffset(full, ready, pending, 50, stall, stall)).toBe(40);
+    expect(stalledPendingOffset(full, ready, pending, 50, stall + webInterval - 1, stall)).toBe(40);
+    expect(stalledPendingOffset(full, ready, pending, 50, stall + appletInterval - 1, stall)).toBe(40);
+    const oldAppletTickStallMs = 16 * appletRadarIntervalMs(4);
+    expect(oldAppletTickStallMs).toBeLessThan(stall);
+    expect(stalledPendingOffset(full, ready, pending, 50, oldAppletTickStallMs, stall)).toBeNull();
+  });
+
   it("does not freeze Play when a tile never arrives", () => {
     const full = [50, 40, 30, 0];
     const ready = new Set([0, 50, 30]);
@@ -102,6 +122,62 @@ describe("stalledPendingOffset", () => {
       offsetMinutes: 30,
     });
   });
+});
+
+describe("playback wait clock (pause / resume / seek)", () => {
+  const full = [50, 40, 30, 0];
+  const ready = new Set([0, 50, 30]);
+  const pending = new Set([40]);
+  const abandoned = new Set<number>();
+  const stall = PLAYBACK_PENDING_STALL_MS;
+
+  it("does not stall-skip immediately after pause zeroes elapsed wait", () => {
+    expect(stalledPendingOffset(full, ready, pending, 50, stall + 60_000, stall)).toBe(40);
+    const afterPause = stalledPendingOffset(full, ready, pending, 50, 0, stall);
+    expect(afterPause).toBeNull();
+    const tick = playbackWaitTick(full, ready, pending, abandoned, 50, 0, false, stall);
+    expect(tick.step).toEqual({ kind: "wait" });
+    expect(tick.resetWaitClock).toBe(true);
+  });
+
+  it.each([1, 2, 4] as const)(
+    "stall-skips only after uninterrupted wall clock at %sx",
+    (speed) => {
+      const interval = webRadarIntervalMs(speed);
+      const pendingAtSpeed = new Set([40]);
+      const abandonedAtSpeed = new Set<number>();
+      expect(
+        playbackWaitTick(full, ready, pendingAtSpeed, abandonedAtSpeed, 50, stall - 1, false, stall)
+          .step,
+      ).toEqual({
+        kind: "wait",
+      });
+      const atStall = playbackWaitTick(
+        full,
+        ready,
+        pendingAtSpeed,
+        abandonedAtSpeed,
+        50,
+        stall,
+        false,
+        stall,
+      );
+      expect(atStall.step).toEqual({ kind: "advance", offsetMinutes: 30 });
+      expect(atStall.resetWaitClock).toBe(true);
+      pendingAtSpeed.add(40);
+      const late = playbackWaitTick(
+        full,
+        ready,
+        pendingAtSpeed,
+        abandonedAtSpeed,
+        50,
+        stall + interval - 1,
+        false,
+        stall,
+      );
+      expect(late.step).toEqual({ kind: "advance", offsetMinutes: 30 });
+    },
+  );
 });
 
 describe("playbackWaitTick + lookback enqueue", () => {

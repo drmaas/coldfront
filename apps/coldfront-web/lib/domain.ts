@@ -706,6 +706,8 @@ export function dayLabel(date: string, today: string): string {
 
 export const WEB_RADAR_INTERVAL_MS = 750;
 export const APPLET_RADAR_INTERVAL_MS = 800;
+/** Wall-clock time Play may wait on one pending offset before skipping it. */
+export const PLAYBACK_PENDING_STALL_MS = 12_000;
 export const WEB_RADAR_STEP_MINUTES = 5;
 export const APPLET_RADAR_STEP_MINUTES = 10;
 

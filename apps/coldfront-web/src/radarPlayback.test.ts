@@ -141,7 +141,7 @@ describe("playback wait clock (pause / resume / seek)", () => {
   });
 
   it.each([1, 2, 4] as const)(
-    "stall-skips only after uninterrupted %s ms wall clock",
+    "stall-skips only after uninterrupted wall clock at %sx",
     (speed) => {
       const interval = webRadarIntervalMs(speed);
       const pendingAtSpeed = new Set([40]);

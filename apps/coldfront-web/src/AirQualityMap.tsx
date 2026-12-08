@@ -42,7 +42,18 @@ const SETTLE_MS = 50;
 const FRAME_RETRY_MS = 5 * 60 * 1000;
 /** Hold one frame for an hour, then ask for the next data hour. */
 const FRAME_MAX_AGE_MS = 60 * 60 * 1000;
-const FRAME_ALPHA = 0.6;
+/**
+ * Per-band opacity. Clean air is a wash so the basemap and its labels read
+ * through; only the bands that carry a warning paint at full strength.
+ */
+const FRAME_ALPHA: Record<AqiCategoryName, number> = {
+  Good: 0.28,
+  Moderate: 0.45,
+  "Unhealthy for Sensitive Groups": 0.52,
+  Unhealthy: 0.56,
+  "Very Unhealthy": 0.58,
+  Hazardous: 0.6,
+};
 const LEGEND_CATEGORIES: AqiCategoryName[] = [
   "Good",
   "Moderate",
@@ -234,7 +245,7 @@ export function AirQualityMap({
       if (!response.ok) throw new Error(`air frame ${response.status}`);
       const frame = await readAirFrame(await response.arrayBuffer());
       frameRef.current = frame;
-      frameImageRef.current = renderFrameCanvas(frame);
+      frameImageRef.current = smoothFrameCanvas(renderFrameCanvas(frame));
       frameFetchedAtRef.current = Date.now();
       setFrameHour(frame.hourSec);
       setFrameStatusTracked("ready");
@@ -669,6 +680,12 @@ function renderFrameCanvas(frame: AirFrame): HTMLCanvasElement | null {
     swatches[bucket * 3 + 1] = g;
     swatches[bucket * 3 + 2] = b;
   }
+  const alphas = new Uint8Array(256);
+  for (let bucket = 1; bucket < 256; bucket += 1) {
+    alphas[bucket] = Math.round(
+      FRAME_ALPHA[aqiCategory(aqiForBucket(bucket, frame.aqiMax))] * 255,
+    );
+  }
   const data = image.data;
   for (let index = 0; index < frame.cells.length; index += 1) {
     const bucket = frame.cells[index];
@@ -677,9 +694,45 @@ function renderFrameCanvas(frame: AirFrame): HTMLCanvasElement | null {
     data[offset] = swatches[bucket * 3];
     data[offset + 1] = swatches[bucket * 3 + 1];
     data[offset + 2] = swatches[bucket * 3 + 2];
-    data[offset + 3] = 255;
+    data[offset + 3] = alphas[bucket];
   }
   context.putImageData(image, 0, 0);
+  return canvas;
+}
+
+/**
+ * Bilinear upscale of the painted cell grid. A GRIB cell is roughly 11 km wide
+ * and covers a whole block of pixels, so drawing the packed frame raw shows
+ * hard steps at every cell edge. One hardware-smoothed upscale turns those
+ * steps into the ramps a continuous field should have. Cells with no reading
+ * stay transparent through the interpolation, so the wash fades out at the
+ * edge of monitor coverage instead of painting colour over it.
+ */
+const FRAME_SMOOTH_SCALE = 4;
+
+function smoothFrameCanvas(source: HTMLCanvasElement | null): HTMLCanvasElement | null {
+  if (!source) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = source.width * FRAME_SMOOTH_SCALE;
+  canvas.height = source.height * FRAME_SMOOTH_SCALE;
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+/** Reused layer that rows are composed into before one composite onto the map. */
+let frameScratch: HTMLCanvasElement | null = null;
+
+function scratchLayer(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const canvas = frameScratch ?? (frameScratch = document.createElement("canvas"));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
   return canvas;
 }
 
@@ -687,6 +740,10 @@ function renderFrameCanvas(frame: AirFrame): HTMLCanvasElement | null {
  * Draw the AQI grid. Rows are evenly spaced in latitude, not in Mercator y, so
  * each row is projected on its own; one stretched drawImage would smear the
  * field by many kilometres between 20°N and 60°N.
+ *
+ * Rows land on whole device pixels and share one boundary, then the whole
+ * layer composites once. The former half-pixel overlap doubled the alpha where
+ * neighbouring rows met, which striped the field with brighter seams.
  */
 function drawAirFrame(
   context: CanvasRenderingContext2D,
@@ -737,20 +794,41 @@ function drawAirFrame(
       point.my,
     ).y;
   };
-  context.save();
-  context.globalAlpha = FRAME_ALPHA;
-  context.imageSmoothingEnabled = true;
+  const ratio = view.ratio;
+  const layerWidth = Math.max(1, Math.round(view.cssWidth * ratio));
+  const layerHeight = Math.max(1, Math.round(view.cssHeight * ratio));
+  const layer = scratchLayer(layerWidth, layerHeight);
+  const layerContext = layer?.getContext("2d");
+  if (!layer || !layerContext) return;
+  layerContext.setTransform(1, 0, 0, 1, 0, 0);
+  layerContext.clearRect(0, 0, layerWidth, layerHeight);
+  layerContext.imageSmoothingEnabled = true;
+  layerContext.imageSmoothingQuality = "high";
+  const left = Math.round(topLeft.x * ratio);
+  const right = Math.round((topLeft.x + width) * ratio);
+  if (right <= left) return;
+  const bandHeight = image.height / frame.height;
   for (let row = 0; row < frame.height; row += 1) {
     const rowNorth = frame.north - (degrees * row) / frame.height;
     const rowSouth = frame.north - (degrees * (row + 1)) / frame.height;
-    const yNorth = screenY(rowNorth);
-    const ySouth = screenY(rowSouth);
-    if (ySouth < 0 || yNorth > view.cssHeight) continue;
-    const height = ySouth - yNorth;
-    if (!(height > 0)) continue;
-    // A half pixel of overlap keeps neighbouring rows from leaving seams.
-    context.drawImage(image, 0, row, frame.width, 1, topLeft.x, yNorth, width, height + 0.5);
+    const top = Math.round(screenY(rowNorth) * ratio);
+    const bottom = Math.round(screenY(rowSouth) * ratio);
+    if (bottom <= top || bottom < 0 || top > layerHeight) continue;
+    layerContext.drawImage(
+      image,
+      0,
+      row * bandHeight,
+      image.width,
+      bandHeight,
+      left,
+      top,
+      right - left,
+      bottom - top,
+    );
   }
+  context.save();
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.drawImage(layer, 0, 0);
   context.restore();
 }
 

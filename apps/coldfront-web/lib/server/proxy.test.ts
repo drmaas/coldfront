@@ -570,6 +570,112 @@ describe("api proxy", () => {
     expect(await limited.text()).toBe("rate limit exceeded");
   });
 
+  it("serves trimmed monitor observations with a key and hides them without one", async () => {
+    expect(
+      planApi(
+        new URL("https://coldfront.local/api/air-stations?bbox=-93.5,44.5,-92.5,45.5"),
+        undefined,
+      ),
+    ).toMatchObject({ type: "response", status: 404 });
+    expect(
+      planApi(
+        new URL("https://coldfront.local/api/air-stations?bbox=1,2"),
+        undefined,
+        "air-secret",
+      ),
+    ).toMatchObject({ type: "response", status: 400 });
+
+    const plan = planApi(
+      new URL("https://coldfront.local/api/air-stations?bbox=-93.5,44.5,-92.5,45.5"),
+      undefined,
+      "air-secret",
+    );
+    expect(plan.type).toBe("upstream");
+    if (plan.type === "upstream") {
+      const target = new URL(plan.upstream.url);
+      expect(target.origin).toBe("https://www.airnowapi.org");
+      expect(target.pathname).toBe("/aq/data/");
+      expect(target.searchParams.get("BBOX")).toBe("-93.500,44.500,-92.500,45.500");
+      expect(target.searchParams.get("dataType")).toBe("A");
+      expect(target.searchParams.get("verbose")).toBe("1");
+      expect(target.searchParams.get("parameters")).toContain("PM25");
+      expect(target.searchParams.get("startDate")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/);
+      expect(target.searchParams.get("API_KEY")).toBe("air-secret");
+    }
+
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify([
+            {
+              SiteName: "A",
+              StateCode: "MN",
+              CountryCode: "US",
+              Latitude: 45,
+              Longitude: -93,
+              Parameter: "PM2.5",
+              NowcastAQI: 41,
+              UTC: "2026-12-08T03",
+            },
+            {
+              SiteName: "A",
+              StateCode: "MN",
+              CountryCode: "US",
+              Latitude: 45,
+              Longitude: -93,
+              Parameter: "OZONE",
+              NowcastAQI: 55,
+              UTC: "2026-12-08T03",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const url = "https://coldfront.fyi/api/air-stations?bbox=-93.5,44.5,-92.5,45.5";
+    const request = () =>
+      proxyApi(new Request(url, { headers: ORIGIN }), undefined, { edgeCache }, "air-secret");
+
+    const first = await request();
+    expect(first.status).toBe(200);
+    expectAirNowBrowserCache(first.headers.get("cache-control") ?? "");
+    const body = (await first.json()) as { stations: unknown };
+    expect(body.stations).toEqual([
+      {
+        name: "A",
+        state: "MN",
+        country: "US",
+        latitude: 45,
+        longitude: -93,
+        aqi: 55,
+        parameter: "Ozone",
+        observedAt: "2026-12-08T03",
+      },
+    ]);
+    expect(JSON.stringify(body)).not.toContain("air-secret");
+
+    // One slot per box and hour: the second request never touches AirNow.
+    expect((await request()).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache a failed station request", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("nope", { status: 500 })));
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const url = "https://coldfront.fyi/api/air-stations?bbox=-93.5,44.5,-92.5,45.5";
+    const request = () =>
+      proxyApi(new Request(url, { headers: ORIGIN }), undefined, { edgeCache }, "air-secret");
+    const first = await request();
+    expect(first.status).toBe(502);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    expect(await first.text()).toBe("air quality observations unavailable");
+    expect((await request()).status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();

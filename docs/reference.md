@@ -106,6 +106,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`). Successes use Worker Cache API for 1800s (coords rounded like AirNow). | `public, max-age=1800` |
 | `/api/air-frame?pollutant=` | AirNow GRIB2 grid (`files.airnowtech.org/airnow/today/current_{combined,pm25,ozone,pm10}.grib2`, no key) decoded to an AQI frame, gzipped, `application/octet-stream`. `combined` when the parameter is absent; an unknown value returns 400 `unknown air pollutant`. Cap 6 MB. One Worker Cache API slot per pollutant per data hour, served stale while a background refresh runs. Failures are `no-store`. See [AQI heatmap frame](#aqi-heatmap-frame). | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/air-now?latitude&longitude` | AirNow current observations JSON (coords rounded like Open-Meteo air). Successes use Worker Cache API for one hour. Non-OK responses are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
+| `/api/air-stations?bbox=` | AirNow `/aq/data/` monitor observations for one `west,south,east,north` box, trimmed to site name, state, country code, latitude, longitude, AQI, parameter, and observed UTC. Needs `AIRNOW_API_KEY`; without one, 404 `air quality observations unavailable`. Malformed, inverted, or too-wide boxes are 400. One Worker Cache API slot per tenth-degree box and UTC hour. | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/map/{z}/{x}/{y}.png` | MapTiler `dataviz-v4-light` PNG (`dataviz-v4-dark` when `?dark=1`). The client appends its own `?v=` tile-cache token. | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |
 
@@ -113,13 +114,19 @@ Latitude must be finite and from -90 to 90. Longitude must be finite and from -1
 
 Map tiles reject zoom above 18, or x or y outside `2 ** zoom`, with 400. With no key, `/api/map/...` returns 404 `basemap unavailable`. Cross-origin or direct off-site use without a same-site `Origin` or `Referer` returns 403 and never reaches MapTiler. Per-IP rate limits return 429 when exceeded (Wrangler rate-limit binding at the edge; counts are approximate per PoP).
 
-`/api/air-frame` and `/api/air-now` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. `/api/air-frame` needs no credential, so the heatmap renders with `AIRNOW_API_KEY` unset. Bad coordinates on `/api/air-now` return 400; without `AIRNOW_API_KEY` it returns 404 `air quality observations unavailable`.
+`/api/air-frame`, `/api/air-now`, and `/api/air-stations` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. `/api/air-frame` needs no credential, so the heatmap renders with `AIRNOW_API_KEY` unset. Bad coordinates on `/api/air-now` return 400; without `AIRNOW_API_KEY` it returns 404 `air quality observations unavailable`.
 
 Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/coldfront)` and `accept` to `application/json`, `image/png`, or `application/octet-stream`.
 
 ### AQI heatmap frame
 
 `/api/air-frame` fetches one national GRIB2 grid, decodes simple packing (data representation template 0) with its bitmap, keeps the largest value of each 4×4 block (about 10 km), and quantises each cell to one byte. It then gzips the frame (about 33 KB) and serves it with `Content-Encoding: gzip`.
+
+### AirNow monitor stations
+
+`/api/air-stations` reads AirNow's `/aq/data/` observations for one viewport: the last two UTC hours, `dataType=A` (AQI), every parameter AirNow publishes, `verbose=1`. The Worker trims each row to name, state, country, latitude, longitude, AQI (NowCast when present), parameter, and AirNow's UTC stamp, keeps the highest-AQI row per site, sorts by AQI, and caps the layer at 200. The API key stays on the Worker; neither the key nor the upstream URL reaches a client or a log.
+
+`/aq/data/` is quota limited to about 500 requests/hour/key, so the route takes one box per request and one slot per box and UTC hour; it must never run per frame or per animation step. A box wider than 80° longitude or 45° latitude is a 400 instead of a larger request. Without `AIRNOW_API_KEY` the route returns 404 and the client hides the marker layer while the heatmap keeps working.
 
 `?pollutant=combined` (the default) reads `current_combined.grib2`. `pm25`, `ozone`, and `pm10` read `current_pm25.grib2`, `current_ozone.grib2`, and `current_pm10.grib2`; those files carry the AQI for that pollutant on the same grid with the same packing. An unknown pollutant is a 400 and never reaches AirNow. The pollutant is part of the cache key, so two layers never share a slot.
 

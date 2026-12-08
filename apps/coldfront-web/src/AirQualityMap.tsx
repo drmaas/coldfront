@@ -8,6 +8,10 @@ import {
   type AirFrame,
   type AirPollutant,
 } from "../lib/airFrame";
+import {
+  parseAirStations,
+  type AirStation,
+} from "../lib/airStations";
 import { aqiCategory, aqiSwatchRgb, mapBackgroundCss, type AqiCategoryName } from "../lib/domain";
 import { aqiShortLabel } from "./aqiShortLabel";
 import {
@@ -57,6 +61,15 @@ const FRAME_ALPHA: Record<AqiCategoryName, number> = {
   "Very Unhealthy": 0.58,
   Hazardous: 0.6,
 };
+/** Ring markers, never filled: a filled marker would fight the band under it. */
+const STATION_RADIUS = 4;
+/** A click this close to a ring opens its popover. */
+const STATION_HIT_PX = 12;
+/** Markers closer than this on screen are decluttered; the highest AQI wins. */
+const STATION_DECLUTTER_PX = 10;
+/** One observation request per viewport, refreshed no more than every ten minutes. */
+const STATION_REFRESH_MS = 10 * 60 * 1000;
+
 const LEGEND_CATEGORIES: AqiCategoryName[] = [
   "Good",
   "Moderate",
@@ -96,6 +109,10 @@ export function AirQualityMap({
   const [pollutant, setPollutant] = useState<AirPollutant>("combined");
   const [shownPollutant, setShownPollutant] = useState<AirPollutant>("combined");
   const [frameNote, setFrameNote] = useState<string | null>(null);
+  const [stations, setStations] = useState<AirStation[]>([]);
+  const [stationPick, setStationPick] = useState<{ station: AirStation; x: number; y: number } | null>(
+    null,
+  );
   const [frameCoverage, setFrameCoverage] = useState(true);
   const [ready, setReady] = useState(false);
   const zoomRef = useRef(zoom);
@@ -112,6 +129,11 @@ export function AirQualityMap({
   const framesRef = useRef(new Map<AirPollutant, FrameEntry>());
   const pollutantRef = useRef(pollutant);
   pollutantRef.current = pollutant;
+  const stationsRef = useRef<AirStation[]>([]);
+  const stationHitsRef = useRef<Array<{ station: AirStation; x: number; y: number }>>([]);
+  const stationsKeyRef = useRef("");
+  const stationsFetchedAtRef = useRef(0);
+  const stationsLoadingRef = useRef(false);
   const frameStatusRef = useRef<FrameStatus>("loading");
   const frameLoadingRef = useRef(false);
   const frameFetchedAtRef = useRef(0);
@@ -181,8 +203,57 @@ export function AirQualityMap({
       frameRef.current,
       frameImageRef.current,
     );
+    drawStations(context, view);
     updatePinOverlay(view);
     setReady(true);
+  };
+
+  /** Rings for the monitors behind the heatmap, after the frame and under the pin. */
+  const drawStations = (context: CanvasRenderingContext2D, view: View) => {
+    stationHitsRef.current = [];
+    const list = stationsRef.current;
+    if (list.length === 0) return;
+    context.save();
+    context.setTransform(view.ratio, 0, 0, view.ratio, 0, 0);
+    const drawn: Array<{ x: number; y: number }> = [];
+    for (const station of list) {
+      const point = pinMercator(station.latitude, station.longitude);
+      const pos = worldToScreen(
+        latitude,
+        longitude,
+        zoomRef.current,
+        panRef.current,
+        view.cssWidth,
+        view.cssHeight,
+        point.mx,
+        point.my,
+      );
+      if (pos.x < -8 || pos.y < -8 || pos.x > view.cssWidth + 8 || pos.y > view.cssHeight + 8) {
+        continue;
+      }
+      if (
+        drawn.some(
+          (other) =>
+            Math.abs(other.x - pos.x) < STATION_DECLUTTER_PX &&
+            Math.abs(other.y - pos.y) < STATION_DECLUTTER_PX,
+        )
+      ) {
+        continue;
+      }
+      drawn.push(pos);
+      stationHitsRef.current.push({ station, x: pos.x, y: pos.y });
+      context.beginPath();
+      context.arc(pos.x, pos.y, STATION_RADIUS + 1, 0, Math.PI * 2);
+      context.strokeStyle = "rgba(255, 255, 255, 0.95)";
+      context.lineWidth = 2;
+      context.stroke();
+      context.beginPath();
+      context.arc(pos.x, pos.y, STATION_RADIUS, 0, Math.PI * 2);
+      context.strokeStyle = "rgba(23, 37, 84, 0.9)";
+      context.lineWidth = 1;
+      context.stroke();
+    }
+    context.restore();
   };
 
   const updatePinOverlay = (view: View) => {
@@ -217,6 +288,8 @@ export function AirQualityMap({
 
   const onCameraGesture = () => {
     gesturingRef.current = true;
+    // A popover pinned to screen coordinates cannot survive a camera move.
+    setStationPick(null);
     lastGesture();
     scheduleDraw();
     scheduleSettle();
@@ -248,6 +321,49 @@ export function AirQualityMap({
     paint();
     setFrameCoverage(frameInView(view, frameRef.current));
     void ensureFrame();
+    void loadStations(view);
+  };
+
+  /**
+   * One observations request per viewport. A missing key is a 404 and hides the
+   * layer; a failed request keeps the last markers rather than clearing them.
+   */
+  const loadStations = async (view: View) => {
+    if (stationsLoadingRef.current) return;
+    const bounds = viewportBounds(view);
+    if (bounds.east - bounds.west > 80 || bounds.north - bounds.south > 45) return;
+    const bbox = [bounds.west, bounds.south, bounds.east, bounds.north]
+      .map((value) => value.toFixed(3))
+      .join(",");
+    const key = [bounds.west, bounds.south, bounds.east, bounds.north]
+      .map((value) => value.toFixed(1))
+      .join(",");
+    if (key === stationsKeyRef.current && Date.now() - stationsFetchedAtRef.current < STATION_REFRESH_MS) {
+      return;
+    }
+    stationsKeyRef.current = key;
+    // Count the attempt, not only the success, so a failing route is not retried on every settle.
+    stationsFetchedAtRef.current = Date.now();
+    stationsLoadingRef.current = true;
+    try {
+      const response = await fetch(`/api/air-stations?bbox=${bbox}`);
+      if (!response.ok) {
+        if (response.status === 404) {
+          stationsRef.current = [];
+          setStations([]);
+        }
+        return;
+      }
+      const payload = (await response.json()) as { stations?: unknown };
+      const parsed = parseAirStations(payload.stations);
+      stationsRef.current = parsed;
+      setStations(parsed);
+      scheduleDraw();
+    } catch {
+      // Keep the last markers; the heatmap still works without them.
+    } finally {
+      stationsLoadingRef.current = false;
+    }
   };
 
   const showFrameEntry = (entry: FrameEntry) => {
@@ -351,6 +467,11 @@ export function AirQualityMap({
     setZoom(camera.zoom);
     setPan({ ...camera.pan });
     frameRetryAtRef.current = 0;
+    stationsKeyRef.current = "";
+    stationsRef.current = [];
+    stationsFetchedAtRef.current = 0;
+    setStations([]);
+    setStationPick(null);
     setFrameCoverage(true);
     setReady(false);
     scheduleSettle(0);
@@ -426,6 +547,31 @@ export function AirQualityMap({
     };
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return undefined;
+    const onClick = (event: MouseEvent) => {
+      if ((event.target as Element | null)?.closest?.(".air-station-popover")) return;
+      // A drag ends with a click; only a tap picks a marker.
+      if (performance.now() - lastGestureAt.current < 150) return;
+      const rect = stage.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      let nearest: { station: AirStation; x: number; y: number } | null = null;
+      let best = STATION_HIT_PX;
+      for (const hit of stationHitsRef.current) {
+        const distance = Math.hypot(hit.x - x, hit.y - y);
+        if (distance < best) {
+          best = distance;
+          nearest = hit;
+        }
+      }
+      setStationPick(nearest);
+    };
+    stage.addEventListener("click", onClick);
+    return () => stage.removeEventListener("click", onClick);
   }, []);
 
   useEffect(() => {
@@ -694,6 +840,34 @@ export function AirQualityMap({
             <circle cx="0" cy="-13" r="3.2" fill="#fff" />
           </svg>
         </div>
+        {stationPick ? (
+          <div
+            className="air-station-popover"
+            style={{ left: `${stationPick.x}px`, top: `${stationPick.y}px` }}
+          >
+            <button
+              type="button"
+              className="air-station-close"
+              aria-label="Close monitor details"
+              onClick={() => setStationPick(null)}
+            >
+              ×
+            </button>
+            <strong>{stationPick.station.name}</strong>
+            <span>
+              {[
+                stationPick.station.state,
+                `AQI ${stationPick.station.aqi}`,
+                stationPick.station.parameter,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            {stationPick.station.observedAt ? (
+              <span>{stationPick.station.observedAt} UTC</span>
+            ) : null}
+          </div>
+        ) : null}
         <div className="zoom-controls">
           <button type="button" onClick={() => zoomBy(1)} aria-label="Zoom in">
             +
@@ -756,6 +930,11 @@ export function AirQualityMap({
       </div>
       <p className="radar-caption">{caption}</p>
       {frameNote ? <p className="radar-caption air-frame-note">{frameNote}</p> : null}
+      {stations.length > 0 ? (
+        <p className="radar-caption air-station-count">
+          {stations.length} {stations.length === 1 ? "monitor" : "monitors"} reporting
+        </p>
+      ) : null}
       <p className="radar-note">
         {withBasemap
           ? "AirNow · EPA and state/local/tribal agencies · Basemap © MapTiler © OpenStreetMap contributors"

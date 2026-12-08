@@ -59,7 +59,8 @@ From the repository root, `just check` includes those steps.
 - A non-OK alerts response becomes `[]` in `loadForecast`. A forecast failure rejects the page. Alerts JSON that throws in `parseAlerts` also rejects the page.
 - A non-OK air-quality response or parse failure sets `airUnavailable` in `loadForecastForPlace` and does not reject the page.
 - A missing or failed AirNow observation (`/api/air-now`) keeps the Open-Meteo current reading and does not set `airUnavailable`. A usable observation sets headline AQI/`current` from AirNow and overlays any pollutant AirNow reports; missing pollutants (often NO2/CO/SO2) keep the Open-Meteo current values. Hourly and daily peaks stay on Open-Meteo.
-- `/api/air-frame` and `/api/air-now` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`, and share the map-tile per-IP rate limit. Without `AIRNOW_API_KEY`, `/api/air-now` returns 404 and never calls AirNow; `/api/air-frame` keeps working because the GRIB2 file is public.
+- `/api/air-stations` needs `AIRNOW_API_KEY` and spends AirNow quota (about 500 requests/hour/key). Query one viewport box per request, keep one Worker Cache API slot per box and UTC hour, and never request per frame or animation step. Trim to name, state, country, latitude, longitude, AQI, parameter, and observed time; never return the key or the upstream URL. A box wider than 80° longitude or 45° latitude is a 400. Without a key the heatmap keeps working and the marker layer stays hidden; a failed request must not blank the layer.
+- `/api/air-frame`, `/api/air-now`, and `/api/air-stations` require a same-site `Origin` or `Referer`, the same gate as `/api/map/...`, and share the map-tile per-IP rate limit. Without `AIRNOW_API_KEY`, `/api/air-now` returns 404 and never calls AirNow; `/api/air-frame` keeps working because the GRIB2 file is public.
 
 ## Example
 

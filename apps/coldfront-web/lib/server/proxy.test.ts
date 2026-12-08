@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { airArchiveKey, type AirArchiveBucket } from "../airArchive";
 import { decodeAirFrame, type AirFrame } from "../airFrame";
+import { utcDate } from "../airFrameSource";
 import { buildTestGrib2 } from "../grib2TestGrid";
 import { createInIsolateMapTileLimiter } from "./mapTileGuard";
 import {
@@ -282,7 +283,13 @@ describe("api proxy", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(
       await edgeCache.match(
-        airFrameCacheKey("https://coldfront.fyi/api/air-frame", expectedAirFrameHour(new Date()), "pm25"),
+        airFrameCacheKey(
+          "https://coldfront.fyi/api/air-frame",
+          expectedAirFrameHour(new Date()),
+          "pm25",
+          "current",
+          utcDate(new Date()),
+        ),
       ),
     ).toBeDefined();
   });
@@ -298,7 +305,13 @@ describe("api proxy", () => {
     const second = await proxyApi(new Request(url, { headers: ORIGIN }), undefined, { edgeCache });
     expect(second.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const slot = airFrameCacheKey(url, expectedAirFrameHour(new Date()));
+    const slot = airFrameCacheKey(
+      url,
+      expectedAirFrameHour(new Date()),
+      "combined",
+      "current",
+      utcDate(new Date()),
+    );
     expect(await edgeCache.match(slot)).toBeDefined();
     expect(expectedAirFrameHour(new Date())).toBe(Date.UTC(2026, 11, 7, 14) / 1000);
   });
@@ -709,6 +722,110 @@ describe("api proxy", () => {
     expect(await first.text()).toBe("air quality observations unavailable");
     expect((await request()).status).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("resolves forecast and daily-max grids by valid date", () => {
+    const now = new Date("2026-12-08T05:20:00Z");
+    const plan = (query: string) =>
+      planApi(new URL(`https://coldfront.local/api/air-frame${query}`), undefined, undefined, now);
+
+    const today = plan("?kind=forecast-today&date=2026-12-08");
+    expect(today.type).toBe("upstream");
+    if (today.type === "upstream") {
+      // Files are stamped with the day before the day they describe.
+      expect(today.upstream.url).toBe(
+        "https://files.airnowtech.org/airnow/today/US-261207-ForecastToday.grib2",
+      );
+      expect(today.kind).toBe("grib2");
+    }
+
+    const tomorrow = plan("?kind=forecast-tomorrow&date=2026-12-09");
+    expect(tomorrow.type).toBe("upstream");
+    if (tomorrow.type === "upstream") {
+      expect(tomorrow.upstream.url).toBe(
+        "https://files.airnowtech.org/airnow/today/US-261208-ForecastTomorrow.grib2",
+      );
+    }
+
+    const max = plan("?kind=daily-max&date=2026-12-06");
+    expect(max.type).toBe("upstream");
+    if (max.type === "upstream") {
+      expect(max.upstream.url).toBe(
+        "https://files.airnowtech.org/airnow/2026/20261206/US-261206-max_combined.grib2",
+      );
+      // A finished day's max grid never changes.
+      expect(max.upstream.cacheControl).toBe("public, max-age=31536000, immutable");
+    }
+
+    const maxToday = plan("?kind=daily-max&date=2026-12-08");
+    if (maxToday.type === "upstream") expectAirNowBrowserCache(maxToday.upstream.cacheControl);
+
+    // Defaults follow the kind: today for forecasts, yesterday for daily max.
+    const defaultMax = plan("?kind=daily-max");
+    if (defaultMax.type === "upstream") {
+      expect(defaultMax.upstream.url).toContain("/2026/20261207/US-261207-max_combined.grib2");
+    }
+    const defaultTomorrow = plan("?kind=forecast-tomorrow");
+    if (defaultTomorrow.type === "upstream") {
+      expect(defaultTomorrow.upstream.url).toContain("US-261208-ForecastTomorrow.grib2");
+    }
+
+    expect(plan("?kind=now")).toMatchObject({ type: "response", status: 400 });
+    expect(plan("?kind=daily-max&date=2026-02-30")).toMatchObject({
+      type: "response",
+      status: 400,
+    });
+    expect(plan("?kind=forecast-today&pollutant=pm25")).toMatchObject({
+      type: "response",
+      status: 400,
+    });
+  });
+
+  it("serves a forecast frame with its kind in the header and a missing grid as its own state", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T05:20:00Z"));
+    const requested: string[] = [];
+    const fetchMock = vi.fn((url: string) => {
+      requested.push(url);
+      return Promise.resolve(gribResponse(14));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame?kind=forecast-today&date=2026-12-08", {
+        headers: ORIGIN,
+      }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache() },
+    );
+    expect(response.status).toBe(200);
+    const frame = await readFrame(response);
+    expect(frame.kind).toBe("forecast-today");
+    expect(requested[0]).toContain("US-261207-ForecastToday.grib2");
+
+    // A finished day's max grid is immutable, not just the plan's upstream hint.
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(gribResponse(14))));
+    const max = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame?kind=daily-max&date=2026-12-06", {
+        headers: ORIGIN,
+      }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache() },
+    );
+    expect(max.status).toBe(200);
+    expect(max.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect((await readFrame(max)).kind).toBe("daily-max");
+
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("nope", { status: 404 }))));
+    const missing = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame?kind=daily-max&date=2026-12-07", {
+        headers: ORIGIN,
+      }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache() },
+    );
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("cache-control")).toBe("no-store");
+    expect(await missing.text()).toBe("grid not published");
   });
 
   it("serves an archived hour as an immutable frame and never calls upstream", async () => {

@@ -22,6 +22,8 @@ export function AirSection({
   showHeading = true,
   labelledBy = "air-heading",
   airNowMeta = null,
+  selectedMaxDate = null,
+  onSelectMaxDate,
 }: {
   quality: AirQuality | null;
   unavailable: boolean;
@@ -29,6 +31,10 @@ export function AirSection({
   showHeading?: boolean;
   labelledBy?: string;
   airNowMeta?: AirNowMeta | null;
+  /** Day whose AirNow max grid the map is showing. */
+  selectedMaxDate?: string | null;
+  /** Selects a day's max grid on the map; omitted leaves the list static. */
+  onSelectMaxDate?: (date: string) => void;
 }) {
   if (unavailable || !quality) {
     return (
@@ -113,7 +119,20 @@ export function AirSection({
               const category = aqiCategory(day.maxAqi);
               return (
                 <li key={day.date}>
-                  {formatDayLabel(day.date, anchorTime)} {day.maxAqi} {category}
+                  {onSelectMaxDate ? (
+                    <button
+                      type="button"
+                      className="air-daily-day"
+                      aria-pressed={selectedMaxDate === day.date}
+                      onClick={() => onSelectMaxDate(day.date)}
+                    >
+                      {formatDayLabel(day.date, anchorTime)} {day.maxAqi} {category}
+                    </button>
+                  ) : (
+                    <>
+                      {formatDayLabel(day.date, anchorTime)} {day.maxAqi} {category}
+                    </>
+                  )}
                 </li>
               );
             })}

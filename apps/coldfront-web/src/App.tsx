@@ -197,6 +197,7 @@ function ForecastBody({
 }) {
   const fahrenheit = units === "F";
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const [airMaxDate, setAirMaxDate] = useState<string | null>(null);
   const [view, setView] = useState<ForecastView>("weather");
   const [mapCamera, setMapCamera] = useState<Camera>(resetMapCamera);
   const { forecast, place } = data;
@@ -407,6 +408,8 @@ function ForecastBody({
               showHeading={false}
               labelledBy={FORECAST_TAB_AIR_ID}
               airNowMeta={data.airNowMeta}
+              selectedMaxDate={airMaxDate}
+              onSelectMaxDate={setAirMaxDate}
             />
           </section>
         )}
@@ -428,6 +431,7 @@ function ForecastBody({
             dark={dark}
             camera={mapCamera}
             onCameraSettle={setMapCamera}
+            maxDate={airMaxDate}
           />
         )}
       </div>

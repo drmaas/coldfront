@@ -106,6 +106,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`). Successes use Worker Cache API for 1800s (coords rounded like AirNow). | `public, max-age=1800` |
 | `/api/air-frame?pollutant=` | AirNow GRIB2 grid (`files.airnowtech.org/airnow/today/current_{combined,pm25,ozone,pm10}.grib2`, no key) decoded to an AQI frame, gzipped, `application/octet-stream`. `combined` when the parameter is absent; an unknown value returns 400 `unknown air pollutant`. Cap 6 MB. One Worker Cache API slot per pollutant per data hour, served stale while a background refresh runs. Before the upstream call it serves the newest archived hour from R2, so a cold cache never pulls the 3 MB grid twice. Failures are `no-store`. See [AQI heatmap frame](#aqi-heatmap-frame). | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/air-frame?pollutant=&hour=YYYYMMDDHH` | One archived hour from the `AIR_FRAMES` bucket. A malformed hour is 400 `hour must be YYYYMMDDHH`; an hour with no stored object is 404 `hour not archived`. Never calls AirNow. See [AQI frame archive](#aqi-frame-archive). | `public, max-age=31536000, immutable` |
+| `/api/air-frame?kind=forecast-today\|forecast-tomorrow\|daily-max&date=YYYY-MM-DD` | AirNow forecast or daily-maximum combined grid for that valid date, decoded and gzipped like the observed frame. Defaults: today for the forecasts, yesterday for the daily max. Unknown kind is 400 `unknown air frame kind`; a bad date is 400 `date must be YYYY-MM-DD`; a pollutant other than `combined` with a forecast kind is 400 `pollutant forecasts are not published`. An unpublished grid is 404 `grid not published`. | remaining UTC hour; a daily max before today is `public, max-age=31536000, immutable` |
 | `/api/air-frame/hours?pollutant=` | JSON `{ "hours": [epoch seconds, …] }` for the retained hours of one layer, oldest first. Empty array when no bucket is bound or nothing is archived yet. | `public, max-age=60` |
 | `/api/air-now?latitude&longitude` | AirNow current observations JSON (coords rounded like Open-Meteo air). Successes use Worker Cache API for one hour. Non-OK responses are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/air-stations?bbox=` | AirNow `/aq/data/` monitor observations for one `west,south,east,north` box, trimmed to site name, state, country code, latitude, longitude, AQI, parameter, and observed UTC. Needs `AIRNOW_API_KEY`; without one, 404 `air quality observations unavailable`. Malformed, inverted, or too-wide boxes are 400. One Worker Cache API slot per tenth-degree box and UTC hour. | `public, max-age=` remaining UTC hour (60–3600) |
@@ -143,12 +144,22 @@ AirNow publishes only the current grid, so a past hour exists only because Coldf
 
 `?pollutant=combined` (the default) reads `current_combined.grib2`. `pm25`, `ozone`, and `pm10` read `current_pm25.grib2`, `current_ozone.grib2`, and `current_pm10.grib2`; those files carry the AQI for that pollutant on the same grid with the same packing. An unknown pollutant is a 400 and never reaches AirNow. The pollutant is part of the cache key, so two layers never share a slot.
 
+### Forecast and daily-max grids
+
+AirNow names those files after the day they were produced, not the day they describe, so the route takes the valid date and derives the stamp:
+
+- `kind=forecast-today&date=D` reads `today/US-{D-1}-ForecastToday.grib2` (measured 2026-12-08: `US-261207-ForecastToday.grib2`, 2,081,936 bytes, valid 2026-12-08).
+- `kind=forecast-tomorrow&date=D` reads `today/US-{D-1}-ForecastTomorrow.grib2` (measured: `US-261208-ForecastTomorrow.grib2`, 1,295,484 bytes, valid 2026-12-09).
+- `kind=daily-max&date=D` reads `airnow/{YYYY}/{YYYYMMDD}/US-{YYMMDD}-max_combined.grib2` (measured: `2026/20261206/US-261206-max_combined.grib2`, 3,086,750 bytes). A day's max grid is published the following morning, so `date` defaults to yesterday and an unpublished day is 404 `grid not published`.
+
+Forecast and max grids are combined only. Their cache slots include the kind and valid date, and a finished day's max grid is immutable.
+
 Header (32 bytes, then `width × height` cells):
 
 | Offset | Type | Field |
 | --- | --- | --- |
 | 0 | 4 bytes | magic `CFAF` |
-| 4 | u8 | version, currently 2 (v1 is still read) |
+| 4 | u8 | version, currently 3 (v1 and v2 are still read) |
 | 5 | u16 | width |
 | 7 | u16 | height |
 | 9 | f32 | west |
@@ -158,7 +169,8 @@ Header (32 bytes, then `width × height` cells):
 | 25 | u16 | `aqiMax`: the AQI at bucket 255 |
 | 27 | u32 | data hour, epoch seconds floored to the hour |
 | 31 | u8 | pollutant: 1 combined, 2 PM2.5, 3 ozone, 4 PM10 |
-| 32 | bytes | one bucket per cell, row 0 = north |
+| 32 | u8 | kind: 1 current, 2 forecast today, 3 forecast tomorrow, 4 daily max |
+| 33 | bytes | one bucket per cell, row 0 = north |
 
 Bucket 0 means no data (bitmap-masked, outside coverage). Buckets 1–255 span `0…aqiMax`, so `aqiMax` stays 255 while every value fits the legend and rises only on extreme days; the client maps a bucket back with `aqiForBucket`. Values are exact while `aqiMax` is 255 and about 2 AQI per step at 500.
 

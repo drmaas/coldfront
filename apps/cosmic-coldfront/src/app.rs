@@ -693,6 +693,7 @@ impl cosmic::Application for AppModel {
                 self.playing = !self.playing;
                 if !self.playing {
                     self.deferred_shown_offset = None;
+                    self.playback_wait_started = None;
                 }
             }
             Message::CycleRadarSpeed => {
@@ -706,6 +707,7 @@ impl cosmic::Application for AppModel {
             Message::FrameSlider(index) => {
                 self.playing = false;
                 self.deferred_shown_offset = None;
+                self.playback_wait_started = None;
                 if let Some(offset) = self.frame_offset_at(index as usize) {
                     self.shown_offset = offset;
                     if self.gesturing {
@@ -823,6 +825,9 @@ impl cosmic::Application for AppModel {
                 if self.animations_enabled != Some(enabled) {
                     self.animations_enabled = Some(enabled);
                     self.playing = playing_after_motion_change(self.playing, Some(enabled));
+                    if !self.playing {
+                        self.playback_wait_started = None;
+                    }
                 }
             }
             Message::PollSettingsAnimations => {
@@ -1116,7 +1121,17 @@ impl cosmic::Application for AppModel {
                     }
                 }
                 self.frames_ready.sort_unstable();
-                if !newly_ready.is_empty() {
+                let full: Vec<u32> = self
+                    .radar_frames
+                    .iter()
+                    .map(|frame| frame.offset_minutes)
+                    .collect();
+                let ready: HashSet<u32> = self.frames_ready.iter().copied().collect();
+                let pending: HashSet<u32> = self.pending_offsets.iter().copied().collect();
+                if let Some(blocking) =
+                    wait_blocking_pending_offset(&full, &ready, &pending, self.shown_offset)
+                    && newly_ready.contains(&blocking)
+                {
                     self.playback_wait_started = None;
                 }
                 if !self.gesturing {
@@ -1159,6 +1174,7 @@ impl AppModel {
         if let Some(id) = self.popup.take() {
             self.radar_expanded = false;
             self.expanded_size = None;
+            self.playback_wait_started = None;
             return destroy_popup(id);
         }
         self.radar_expanded = false;
@@ -1190,7 +1206,11 @@ impl AppModel {
     fn select_tab(&mut self, tab: PopupTab) -> Task<cosmic::Action<Message>> {
         let leaving_expanded_radar =
             self.radar_expanded && self.active_tab == PopupTab::Radar && tab != PopupTab::Radar;
+        let leaving_radar = self.active_tab == PopupTab::Radar && tab != PopupTab::Radar;
         self.active_tab = tab;
+        if leaving_radar {
+            self.playback_wait_started = None;
+        }
         self.tab_model = if matches!(tab, PopupTab::Settings | PopupTab::Alerts | PopupTab::Air) {
             build_tab_model_none()
         } else {
@@ -1924,38 +1944,33 @@ impl AppModel {
             .iter()
             .map(|frame| frame.offset_minutes)
             .collect();
-        let ready: std::collections::HashSet<u32> = self.frames_ready.iter().copied().collect();
-        let pending: std::collections::HashSet<u32> =
-            self.pending_offsets.iter().copied().collect();
-        if let Some(stalled) = stalled_pending_offset(
+        let ready: HashSet<u32> = self.frames_ready.iter().copied().collect();
+        let pending_before: HashSet<u32> = self.pending_offsets.iter().copied().collect();
+        let mut pending = pending_before.clone();
+        let stall_ms = u64::from(PLAYBACK_PENDING_STALL_MS);
+        let step = playback_advance_tick(
+            &mut self.playback_wait_started,
+            &mut pending,
+            Instant::now(),
             &full,
             &ready,
-            &pending,
             self.shown_offset,
-            playback_waited_ms(self.playback_wait_started),
-            u64::from(PLAYBACK_PENDING_STALL_MS),
-        ) {
-            self.finish_pending(stalled);
-            self.playback_wait_started = None;
+            stall_ms,
+        );
+        for offset in pending_before {
+            if !pending.contains(&offset) {
+                self.finish_pending(offset);
+            }
         }
-        let pending: std::collections::HashSet<u32> =
-            self.pending_offsets.iter().copied().collect();
-        match next_playback_step(&full, &ready, &pending, self.shown_offset) {
+        match step {
             PlaybackStep::Wait => {
-                if self.playback_wait_started.is_none() {
-                    self.playback_wait_started = Some(Instant::now());
-                }
                 if !self.pending_offsets.is_empty() && !self.lookback_batch_inflight {
                     return self.load_lookback_batch();
                 }
                 Task::none()
             }
-            PlaybackStep::Stay => {
-                self.playback_wait_started = None;
-                Task::none()
-            }
+            PlaybackStep::Stay => Task::none(),
             PlaybackStep::Advance(next_offset) => {
-                self.playback_wait_started = None;
                 let (next_shown, deferred) =
                     playback_advance_during_gesture(self.gesturing, self.shown_offset, next_offset);
                 if let Some(offset) = deferred {
@@ -2972,25 +2987,20 @@ pub(crate) fn should_adopt_shown_offset(frames_ready: &[u32], offset_minutes: u3
 }
 
 #[must_use]
-fn playback_waited_ms(started: Option<Instant>) -> u64 {
+pub(crate) fn playback_waited_ms_at(started: Option<Instant>, now: Instant) -> u64 {
     started
-        .map(|instant| instant.elapsed().as_millis() as u64)
+        .map(|instant| now.saturating_duration_since(instant).as_millis() as u64)
         .unwrap_or(0)
 }
 
-/// After enough wall-clock wait time, return the pending offset that is blocking Play.
+/// First pending offset blocking advance from `shown_offset`, when the step is Wait.
 #[must_use]
-pub(crate) fn stalled_pending_offset(
+pub(crate) fn wait_blocking_pending_offset(
     full: &[u32],
-    ready: &std::collections::HashSet<u32>,
-    pending: &std::collections::HashSet<u32>,
+    ready: &HashSet<u32>,
+    pending: &HashSet<u32>,
     shown_offset: u32,
-    waited_ms: u64,
-    stall_ms: u64,
 ) -> Option<u32> {
-    if waited_ms < stall_ms {
-        return None;
-    }
     if next_playback_step(full, ready, pending, shown_offset) != PlaybackStep::Wait {
         return None;
     }
@@ -3011,6 +3021,58 @@ pub(crate) fn stalled_pending_offset(
         }
     }
     None
+}
+
+/// After enough wall-clock wait time, return the pending offset that is blocking Play.
+#[must_use]
+pub(crate) fn stalled_pending_offset(
+    full: &[u32],
+    ready: &HashSet<u32>,
+    pending: &HashSet<u32>,
+    shown_offset: u32,
+    waited_ms: u64,
+    stall_ms: u64,
+) -> Option<u32> {
+    if waited_ms < stall_ms {
+        return None;
+    }
+    wait_blocking_pending_offset(full, ready, pending, shown_offset)
+}
+
+/// One AdvanceRadar tick: stall skip, then wait-clock start/stop for the next step.
+#[must_use]
+pub(crate) fn playback_advance_tick(
+    wait_started: &mut Option<Instant>,
+    pending: &mut HashSet<u32>,
+    now: Instant,
+    full: &[u32],
+    ready: &HashSet<u32>,
+    shown_offset: u32,
+    stall_ms: u64,
+) -> PlaybackStep {
+    let waited = playback_waited_ms_at(*wait_started, now);
+    if let Some(stalled) =
+        stalled_pending_offset(full, ready, pending, shown_offset, waited, stall_ms)
+    {
+        pending.remove(&stalled);
+        *wait_started = None;
+    }
+    match next_playback_step(full, ready, pending, shown_offset) {
+        PlaybackStep::Wait => {
+            if wait_started.is_none() {
+                *wait_started = Some(now);
+            }
+            PlaybackStep::Wait
+        }
+        PlaybackStep::Stay => {
+            *wait_started = None;
+            PlaybackStep::Stay
+        }
+        advance @ PlaybackStep::Advance(_) => {
+            *wait_started = None;
+            advance
+        }
+    }
 }
 
 /// Drop ready offsets that fail `is_ready`, re-queueing them into `pending`.
@@ -3039,6 +3101,7 @@ fn popup_live_settings() -> LiveSettings {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::time::{Duration, Instant};
 
     use coldfront_core::{RadarSpeed, PLAYBACK_PENDING_STALL_MS, applet_radar_interval_ms};
@@ -3048,10 +3111,10 @@ mod tests {
     use super::{
         GESTURE_FRAME, MAP_SETTLE, PlaybackStep,
         allow_radar_zoom_fallbacks, apply_air_failed, apply_air_ready, cache_absorb_allowed,
-        format_panel_temperature, merge_lookback_offsets, next_playback_step,
-        playback_advance_during_gesture, popup_live_settings, prefetch_absorb_allowed,
-        relief_orbit_paint_due, revalidate_ready_offsets, should_adopt_shown_offset,
-        stalled_pending_offset,
+        format_panel_temperature,         merge_lookback_offsets, next_playback_step, playback_advance_during_gesture,
+        playback_advance_tick, playback_waited_ms_at, popup_live_settings,
+        prefetch_absorb_allowed, relief_orbit_paint_due, revalidate_ready_offsets,
+        should_adopt_shown_offset, stalled_pending_offset, wait_blocking_pending_offset,
     };
 
     #[test]
@@ -3208,6 +3271,163 @@ mod tests {
             next_playback_step(&full, &ready, &pending, 50),
             PlaybackStep::Advance(30)
         );
+    }
+
+    #[test]
+    fn wait_blocking_pending_offset_matches_stall_target() {
+        let full = [50, 40, 30, 0];
+        let ready = HashSet::from([0, 50, 30]);
+        let pending = HashSet::from([40]);
+        assert_eq!(
+            wait_blocking_pending_offset(&full, &ready, &pending, 50),
+            Some(40)
+        );
+        assert_eq!(
+            stalled_pending_offset(
+                &full,
+                &ready,
+                &pending,
+                50,
+                u64::from(PLAYBACK_PENDING_STALL_MS),
+                u64::from(PLAYBACK_PENDING_STALL_MS),
+            ),
+            Some(40)
+        );
+    }
+
+    #[test]
+    fn pause_clears_wait_clock_so_resume_does_not_stall_skip() {
+        let full = [50, 40, 30, 0];
+        let ready = HashSet::from([0, 50, 30]);
+        let mut pending = HashSet::from([40]);
+        let stall_ms = u64::from(PLAYBACK_PENDING_STALL_MS);
+        let t0 = Instant::now();
+        let t_stall = t0 + Duration::from_millis(stall_ms);
+        let mut wait_started = Some(t0);
+        assert_eq!(
+            playback_advance_tick(
+                &mut wait_started,
+                &mut pending,
+                t_stall,
+                &full,
+                &ready,
+                50,
+                stall_ms,
+            ),
+            PlaybackStep::Advance(30)
+        );
+        pending.insert(40);
+        wait_started = None;
+        let t_after_pause = t_stall + Duration::from_secs(60);
+        assert_eq!(
+            playback_advance_tick(
+                &mut wait_started,
+                &mut pending,
+                t_after_pause,
+                &full,
+                &ready,
+                50,
+                stall_ms,
+            ),
+            PlaybackStep::Wait
+        );
+        assert!(wait_started.is_some());
+    }
+
+    #[test]
+    fn seek_resets_wait_clock() {
+        let t0 = Instant::now();
+        let wait_started = Some(t0);
+        let elapsed = playback_waited_ms_at(wait_started, t0 + Duration::from_secs(30));
+        assert_eq!(elapsed, 30_000);
+        assert_eq!(
+            playback_waited_ms_at(None, t0 + Duration::from_secs(30)),
+            0
+        );
+    }
+
+    #[test]
+    fn playback_advance_tick_stalls_after_uninterrupted_budget() {
+        let full = [50, 40, 30, 0];
+        let ready = HashSet::from([0, 50, 30]);
+        let pending_seed = HashSet::from([40]);
+        let stall_ms = u64::from(PLAYBACK_PENDING_STALL_MS);
+        let t0 = Instant::now();
+        for speed in [RadarSpeed::X1, RadarSpeed::X2, RadarSpeed::X4] {
+            let interval = Duration::from_millis(u64::from(applet_radar_interval_ms(speed)));
+            let mut wait_started: Option<Instant> = None;
+            let mut pending = pending_seed.clone();
+            assert_eq!(
+                playback_advance_tick(
+                    &mut wait_started,
+                    &mut pending,
+                    t0,
+                    &full,
+                    &ready,
+                    50,
+                    stall_ms,
+                ),
+                PlaybackStep::Wait,
+                "speed {speed:?} first tick"
+            );
+            let before_stall = t0 + Duration::from_millis(stall_ms - 1);
+            assert_eq!(
+                playback_advance_tick(
+                    &mut wait_started,
+                    &mut pending,
+                    before_stall,
+                    &full,
+                    &ready,
+                    50,
+                    stall_ms,
+                ),
+                PlaybackStep::Wait,
+                "speed {speed:?} before stall"
+            );
+            let at_stall = t0 + Duration::from_millis(stall_ms);
+            assert_eq!(
+                playback_advance_tick(
+                    &mut wait_started,
+                    &mut pending,
+                    at_stall,
+                    &full,
+                    &ready,
+                    50,
+                    stall_ms,
+                ),
+                PlaybackStep::Advance(30),
+                "speed {speed:?} at stall"
+            );
+            pending.insert(40);
+            wait_started = Some(t0);
+            let late = t0 + Duration::from_millis(stall_ms + interval.as_millis() as u64 - 1);
+            assert_eq!(
+                playback_advance_tick(
+                    &mut wait_started,
+                    &mut pending,
+                    late,
+                    &full,
+                    &ready,
+                    50,
+                    stall_ms,
+                ),
+                PlaybackStep::Advance(30),
+                "speed {speed:?} late tick"
+            );
+        }
+    }
+
+    #[test]
+    fn lookback_ready_does_not_clear_wait_unless_blocking_offset() {
+        let full = [50, 40, 30, 0];
+        let ready = HashSet::from([0, 50]);
+        let pending = HashSet::from([40, 30]);
+        assert_eq!(
+            wait_blocking_pending_offset(&full, &ready, &pending, 50),
+            Some(40)
+        );
+        let unrelated = [30u32];
+        assert!(!unrelated.contains(&40));
     }
 
     #[test]

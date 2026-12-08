@@ -124,6 +124,62 @@ describe("stalledPendingOffset", () => {
   });
 });
 
+describe("playback wait clock (pause / resume / seek)", () => {
+  const full = [50, 40, 30, 0];
+  const ready = new Set([0, 50, 30]);
+  const pending = new Set([40]);
+  const abandoned = new Set<number>();
+  const stall = PLAYBACK_PENDING_STALL_MS;
+
+  it("does not stall-skip immediately after pause zeroes elapsed wait", () => {
+    expect(stalledPendingOffset(full, ready, pending, 50, stall + 60_000, stall)).toBe(40);
+    const afterPause = stalledPendingOffset(full, ready, pending, 50, 0, stall);
+    expect(afterPause).toBeNull();
+    const tick = playbackWaitTick(full, ready, pending, abandoned, 50, 0, false, stall);
+    expect(tick.step).toEqual({ kind: "wait" });
+    expect(tick.resetWaitClock).toBe(true);
+  });
+
+  it.each([1, 2, 4] as const)(
+    "stall-skips only after uninterrupted %s ms wall clock",
+    (speed) => {
+      const interval = webRadarIntervalMs(speed);
+      const pendingAtSpeed = new Set([40]);
+      const abandonedAtSpeed = new Set<number>();
+      expect(
+        playbackWaitTick(full, ready, pendingAtSpeed, abandonedAtSpeed, 50, stall - 1, false, stall)
+          .step,
+      ).toEqual({
+        kind: "wait",
+      });
+      const atStall = playbackWaitTick(
+        full,
+        ready,
+        pendingAtSpeed,
+        abandonedAtSpeed,
+        50,
+        stall,
+        false,
+        stall,
+      );
+      expect(atStall.step).toEqual({ kind: "advance", offsetMinutes: 30 });
+      expect(atStall.resetWaitClock).toBe(true);
+      pendingAtSpeed.add(40);
+      const late = playbackWaitTick(
+        full,
+        ready,
+        pendingAtSpeed,
+        abandonedAtSpeed,
+        50,
+        stall + interval - 1,
+        false,
+        stall,
+      );
+      expect(late.step).toEqual({ kind: "advance", offsetMinutes: 30 });
+    },
+  );
+});
+
 describe("playbackWaitTick + lookback enqueue", () => {
   it("skips two consecutive pending frames without lookback re-queueing them", () => {
     // Same path RadarMap uses: stall wait tick, then lookback kick enqueue.

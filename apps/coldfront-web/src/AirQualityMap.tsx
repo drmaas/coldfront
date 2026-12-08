@@ -42,6 +42,7 @@ import {
   airArchiveSliderAriaValueText,
   airStationListButtonLabel,
   restoreStationDetailFocus,
+  shouldRestoreStationDetailFocus,
 } from "./airStationA11y";
 import { airStationSiteKey, stationHitsForView } from "./airStationMap";
 import { pinCssAt } from "./radarPin";
@@ -303,14 +304,15 @@ export function AirQualityMap({
   const closeStationDetail = useCallback((options?: { restoreFocus?: boolean }) => {
     const restoreFocus = options?.restoreFocus ?? false;
     const trigger = stationDetailTriggerRef.current;
-    setStationDetail(null);
-    stationDetailTriggerRef.current = null;
-    if (restoreFocus) {
+    const dialog = stationDialogRef.current;
+    if (shouldRestoreStationDetailFocus(restoreFocus, dialog, document.activeElement)) {
       restoreStationDetailFocus(trigger, {
         listSummary: monitorsSummaryRef.current,
         mapStage: stageRef.current,
       });
     }
+    setStationDetail(null);
+    stationDetailTriggerRef.current = null;
   }, []);
 
   const openStationDetail = useCallback(
@@ -1174,8 +1176,15 @@ export function AirQualityMap({
         </div>
       ) : null}
       {stations.length > 0 ? (
-        <details className="air-monitors">
-          <summary ref={monitorsSummaryRef} className="air-monitors-summary" tabIndex={-1}>
+        <details
+          className="air-monitors"
+          onToggle={(event) => {
+            if (!event.currentTarget.open) {
+              closeStationDetail({ restoreFocus: true });
+            }
+          }}
+        >
+          <summary ref={monitorsSummaryRef} className="air-monitors-summary">
             Monitors in view ({monitorsInView.length})
           </summary>
           <ul className="air-monitors-list">

@@ -8,6 +8,7 @@ import {
   airArchiveSliderAriaValueText,
   airStationListButtonLabel,
   restoreStationDetailFocus,
+  shouldRestoreStationDetailFocus,
 } from "./airStationA11y";
 import type { AirStation } from "../lib/airStations";
 
@@ -40,6 +41,15 @@ describe("airStationA11y helpers", () => {
     expect(airArchiveSliderAriaValueText(hour, [hour])).toContain("14:00 UTC");
   });
 
+  it("requires focus restore when the dialog still owns focus", () => {
+    const close = {} as Element;
+    const dialog = {
+      contains: (node: Node | null) => node === close,
+    } as unknown as HTMLElement;
+    expect(shouldRestoreStationDetailFocus(false, dialog, close)).toBe(true);
+    expect(shouldRestoreStationDetailFocus(false, dialog, null)).toBe(false);
+  });
+
   it("restores focus to fallbacks when the trigger node unmounted", () => {
     let focused: string | null = null;
     const summary = {
@@ -67,6 +77,8 @@ describe("AirQualityMap markup", () => {
     expect(mapSource).toContain("air-station-popover air-station-dialog air-station-dialog-inline");
     expect(mapSource).toContain('restoreFocus: true');
     expect(mapSource).toContain("dialog.addEventListener(\"keydown\"");
+    expect(mapSource).not.toContain("air-monitors-summary\" tabIndex={-1}");
+    expect(mapSource).toContain("onToggle={(event) =>");
     expect(AIR_STATION_DIALOG_TITLE_ID).toBe("air-station-dialog-title");
     expect(AIR_STATION_DIALOG_DESC_ID).toBe("air-station-dialog-desc");
     expect(mapSource).toContain("Monitors in view");

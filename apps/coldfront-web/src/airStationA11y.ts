@@ -11,6 +11,16 @@ export type StationDetailFocusFallbacks = {
   mapStage: HTMLElement | null;
 };
 
+/** True when dismissal should move focus before unmounting the dialog. */
+export function shouldRestoreStationDetailFocus(
+  restoreFocus: boolean,
+  dialog: HTMLElement | null,
+  activeElement: Element | null,
+): boolean {
+  if (restoreFocus) return true;
+  return dialog !== null && activeElement !== null && dialog.contains(activeElement);
+}
+
 /** After Escape or Close: trigger first, then list summary, then the map stage. */
 export function restoreStationDetailFocus(
   trigger: HTMLElement | null,

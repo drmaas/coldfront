@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const fixtures = resolve(repoRoot, "fixtures");
@@ -48,6 +48,14 @@ async function mockForecastApi(route: Route) {
   return route.continue();
 }
 
+async function tabUntilFocused(page: Page, target: Locator) {
+  for (let guard = 0; guard < 50; guard += 1) {
+    if (await target.evaluate((node) => node === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  throw new Error("Tab did not reach the expected control");
+}
+
 async function openAirMap(page: Page) {
   await page.route("**/api/**", mockForecastApi);
   await page.goto("/55115", { waitUntil: "networkidle" });
@@ -56,31 +64,38 @@ async function openAirMap(page: Page) {
     state: "visible",
     timeout: 30_000,
   });
-  const monitors = page.locator(".air-monitors");
-  await monitors.waitFor({ state: "visible", timeout: 30_000 });
-  await monitors.locator(".air-monitors-summary").click();
+  await page.locator(".air-monitors").waitFor({ state: "visible", timeout: 30_000 });
+}
+
+async function expandMonitorsListViaKeyboard(page: Page) {
+  const summary = page.locator(".air-monitors-summary");
+  await tabUntilFocused(page, summary);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".air-monitor-row").first()).toBeVisible();
+}
+
+function dispatchMapWheel(page: Page) {
+  return page.evaluate(() => {
+    const stage = document.querySelector(".radar-card .radar-stage");
+    stage?.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }),
+    );
+  });
 }
 
 test.describe("AirNow monitor accessibility", () => {
-  test("Tab reaches the monitor list; Enter opens details; Escape returns focus", async ({
+  test("Tab reaches the monitors summary, opens the list, and Enter opens details", async ({
     page,
   }) => {
     await openAirMap(page);
 
-    await page.keyboard.press("Tab");
-    let guard = 0;
-    while (guard < 40) {
-      const onMonitor = await page
-        .locator(".air-monitor-row")
-        .first()
-        .evaluate((node) => node === document.activeElement);
-      if (onMonitor) break;
-      await page.keyboard.press("Tab");
-      guard += 1;
-    }
-    const firstMonitor = page.locator(".air-monitor-row").first();
-    await expect(firstMonitor).toBeFocused();
+    const summary = page.locator(".air-monitors-summary");
+    await tabUntilFocused(page, summary);
+    await page.keyboard.press("Space");
+    await expect(page.locator(".air-monitor-row").first()).toBeVisible();
 
+    const firstMonitor = page.locator(".air-monitor-row").first();
+    await tabUntilFocused(page, firstMonitor);
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: /St\. Paul/i });
     await expect(dialog).toBeVisible();
@@ -91,8 +106,42 @@ test.describe("AirNow monitor accessibility", () => {
     await expect(firstMonitor).toBeFocused();
   });
 
+  test("map gesture restores focus when Close had focus inside the dialog", async ({ page }) => {
+    await openAirMap(page);
+    await expandMonitorsListViaKeyboard(page);
+    const firstMonitor = page.locator(".air-monitor-row").first();
+    await firstMonitor.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("button", { name: "Close monitor details" })).toBeFocused();
+    await dispatchMapWheel(page);
+    await expect(dialog).toHaveCount(0);
+    const onListControl = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return false;
+      return (
+        el.classList.contains("air-monitor-row") ||
+        el.classList.contains("air-monitors-summary")
+      );
+    });
+    expect(onListControl).toBe(true);
+  });
+
+  test("collapsing the monitors list closes details and restores focus", async ({ page }) => {
+    await openAirMap(page);
+    await expandMonitorsListViaKeyboard(page);
+    const firstMonitor = page.locator(".air-monitor-row").first();
+    await firstMonitor.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    const summary = page.locator(".air-monitors-summary");
+    await summary.click();
+    await expect(page.locator(".air-monitor-row").first()).toBeHidden();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(summary).toBeFocused();
+  });
+
   test("Escape closes the dialog only when focus is inside it", async ({ page }) => {
     await openAirMap(page);
+    await expandMonitorsListViaKeyboard(page);
     const location = page.getByRole("combobox");
     await location.focus();
     await page.locator(".air-monitor-row").first().click();
@@ -110,18 +159,14 @@ test.describe("AirNow monitor accessibility", () => {
     page,
   }) => {
     await openAirMap(page);
+    await expandMonitorsListViaKeyboard(page);
     const location = page.getByRole("combobox");
     await page.locator(".air-monitor-row").first().click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await location.focus();
     await expect(location).toBeFocused();
-    await page.evaluate(() => {
-      const stage = document.querySelector(".radar-card .radar-stage");
-      stage?.dispatchEvent(
-        new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }),
-      );
-    });
+    await dispatchMapWheel(page);
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(location).toBeFocused();
   });
@@ -148,6 +193,7 @@ test.describe("AirNow monitor accessibility", () => {
 
   test("passes axe on the open monitor list and details dialog", async ({ page }) => {
     await openAirMap(page);
+    await expandMonitorsListViaKeyboard(page);
     await page.locator(".air-monitor-row").first().click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();

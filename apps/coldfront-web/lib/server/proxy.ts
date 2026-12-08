@@ -14,6 +14,12 @@ import {
   type StationsBbox,
 } from "../airStations";
 import {
+  airArchiveKey,
+  listAirArchiveHours,
+  parseAirArchiveHour,
+  type AirArchiveBucket,
+} from "../airArchive";
+import {
   AIR_FRAME_STRIDE,
   buildAirFrame,
   encodeAirFrame,
@@ -72,6 +78,16 @@ export function airFramePollutant(url: URL): AirPollutant | null {
   const value = raw.trim();
   return isAirPollutant(value) ? value : null;
 }
+
+/**
+ * `?hour=YYYYMMDDHH` names an archived hour; null means the live frame and
+ * `invalid` means the parameter is present but is not a real UTC hour.
+ */
+export function airFrameArchiveHour(url: URL): number | null | "invalid" {
+  const raw = url.searchParams.get("hour");
+  if (raw === null) return null;
+  return parseAirArchiveHour(raw) ?? "invalid";
+}
 /** Cap before decode. The live file is about 3.1 MB. */
 export const AIR_FRAME_MAX_BYTES = GRIB2_MAX_MESSAGE_BYTES;
 /**
@@ -85,9 +101,18 @@ const AIR_FRAME_SLOT_MS = 3_600_000;
 export const AIR_FRAME_REFRESH_MIN_MS = 5 * 60_000;
 /** Internal cache header: the frame's own data hour. Never sent to clients. */
 const AIR_FRAME_HOUR_HEADER = "x-coldfront-air-hour";
+/** An archived hour never changes, so it can cache for a year. */
+export const AIR_FRAME_ARCHIVE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+/** The retained hour list grows hourly; a minute of caching is enough. */
+export const AIR_ARCHIVE_HOURS_CACHE_CONTROL = "public, max-age=60";
 
 const MAP_TILE_PATH = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/;
-const AIR_SAME_SITE_PATHS = new Set(["/api/air-frame", "/api/air-now", "/api/air-stations"]);
+const AIR_SAME_SITE_PATHS = new Set([
+  "/api/air-frame",
+  "/api/air-frame/hours",
+  "/api/air-now",
+  "/api/air-stations",
+]);
 /** Worker Cache API routes: AirNow observations plus Open-Meteo air quality. */
 const EDGE_CACHE_PATHS = new Set(["/api/air-now", "/api/air-quality"]);
 
@@ -104,6 +129,8 @@ export interface ProxyContext {
   edgeCache?: EdgeCache;
   /** Cloudflare `ctx.waitUntil`, used to refresh a frame behind a served copy. */
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** `AIR_FRAMES` bucket holding archived hours. Absent means no history. */
+  airFrames?: AirArchiveBucket;
 }
 
 /** Open-Meteo geocode upstream timeout passed to `AbortSignal.timeout`. */
@@ -129,7 +156,8 @@ export type UpstreamKind = "json" | "png" | "grib2" | "stations";
 export type ApiPlan =
   | { type: "ignore" }
   | { type: "response"; status: number; body: string; contentType: string }
-  | { type: "upstream"; upstream: Upstream; kind: UpstreamKind };
+  | { type: "upstream"; upstream: Upstream; kind: UpstreamKind }
+  | { type: "air-frame-hours" };
 
 export function planApi(
   url: URL,
@@ -192,10 +220,17 @@ export function planApi(
     target.searchParams.set("forecast_days", "5");
     return upstream(target.toString(), "public, max-age=1800", "json");
   }
+  if (path === "/api/air-frame/hours") {
+    const pollutant = airFramePollutant(url);
+    if (!pollutant) return text(400, "unknown air pollutant");
+    return { type: "air-frame-hours" };
+  }
   if (path === "/api/air-frame") {
     // The GRIB2 grids are public files: no API key, so the heatmap works without one.
     const pollutant = airFramePollutant(url);
     if (!pollutant) return text(400, "unknown air pollutant");
+    // An archived hour is validated before any bucket or upstream call.
+    if (airFrameArchiveHour(url) === "invalid") return text(400, "hour must be YYYYMMDDHH");
     return upstream(AIR_FRAME_UPSTREAMS[pollutant], airNowBrowserCacheControl(), "grib2");
   }
   if (path === "/api/air-stations") {
@@ -259,6 +294,9 @@ export async function proxyApi(
   }
   const plan = planApi(requestUrl, maptilerKey, airnowKey);
   if (plan.type === "ignore") return new Response("not found", { status: 404 });
+  if (plan.type === "air-frame-hours") {
+    return serveAirFrameHours(requestUrl, context);
+  }
   if (plan.type === "response") {
     return new Response(plan.body, {
       status: plan.status,
@@ -445,6 +483,10 @@ export async function serveAirFrame(
   now: Date = new Date(),
   pollutant: AirPollutant = "combined",
 ): Promise<Response> {
+  const archiveHour = airFrameArchiveHour(requestUrl);
+  if (archiveHour === "invalid") return airFrameHourInvalid();
+  if (archiveHour !== null) return serveArchivedAirFrame(archiveHour, pollutant, context);
+
   const edgeCache = resolveEdgeCache(context);
   const slot = expectedAirFrameHour(now);
   if (edgeCache) {
@@ -459,20 +501,101 @@ export async function serveAirFrame(
       return publicAirFrame(hit);
     }
   }
+  // Read-through: the archived newest hour is small and shared by every PoP, so
+  // a cold cache never has to pull the 3 MB grid again. Two keys at most.
+  const archive = resolveAirFrames(context);
+  if (archive) {
+    const step = AIR_FRAME_SLOT_MS / 1000;
+    for (const hour of [slot, slot - step]) {
+      const archived = await readArchivedAirFrame(
+        archive,
+        pollutant,
+        hour,
+        airNowBrowserCacheControl(now),
+      );
+      if (archived) return archived;
+    }
+  }
   try {
-    const built = await buildAirFrameBody(upstreamUrl, pollutant);
+    const built = await buildAirFrameFromUpstream(upstreamUrl, pollutant);
     return await storeAirFrame(requestUrl, context, built, now, pollutant);
   } catch {
     return airFrameUnavailable();
   }
 }
 
-interface BuiltAirFrame {
+/**
+ * Serve one archived hour. Frames are immutable once written, so a hit caches
+ * for a year. A missing hour is a distinct 404 so the client can say the hour
+ * is not archived instead of calling the map unavailable.
+ */
+export async function serveArchivedAirFrame(
+  hourSec: number,
+  pollutant: AirPollutant = "combined",
+  context?: ProxyContext,
+): Promise<Response> {
+  const archive = resolveAirFrames(context);
+  if (!archive) return airFrameNotArchived();
+  const response = await readArchivedAirFrame(
+    archive,
+    pollutant,
+    hourSec,
+    AIR_FRAME_ARCHIVE_CACHE_CONTROL,
+  );
+  return response ?? airFrameNotArchived();
+}
+
+async function readArchivedAirFrame(
+  archive: AirArchiveBucket,
+  pollutant: AirPollutant,
+  hourSec: number,
+  cacheControl: string,
+): Promise<Response | null> {
+  let object: { arrayBuffer(): Promise<ArrayBuffer> } | null;
+  try {
+    object = await archive.get(airArchiveKey(pollutant, hourSec));
+  } catch {
+    // A bucket error must not turn into a map outage; fall back to the live grid.
+    return null;
+  }
+  if (!object) return null;
+  return new Response(await object.arrayBuffer(), {
+    status: 200,
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-encoding": "gzip",
+      "cache-control": cacheControl,
+      vary: "Origin",
+    },
+  });
+}
+
+/** Retained hours for one layer, oldest first, for the client timeline. */
+export async function serveAirFrameHours(
+  requestUrl: URL,
+  context?: ProxyContext,
+): Promise<Response> {
+  const pollutant = airFramePollutant(requestUrl);
+  if (!pollutant) return airFrameUnknownPollutant();
+  const archive = resolveAirFrames(context);
+  const hours = archive ? await listAirArchiveHours(archive, pollutant) : [];
+  return new Response(JSON.stringify({ hours }), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": AIR_ARCHIVE_HOURS_CACHE_CONTROL,
+      vary: "Origin",
+    },
+  });
+}
+
+export interface BuiltAirFrame {
   compressed: ArrayBuffer;
   hourSec: number;
 }
 
-async function buildAirFrameBody(
+/** Fetch one AirNow grid and build its gzipped frame. Shared with the cron writer. */
+export async function buildAirFrameFromUpstream(
   upstreamUrl: string,
   pollutant: AirPollutant = "combined",
 ): Promise<BuiltAirFrame> {
@@ -552,7 +675,7 @@ function requestAirFrameRefresh(
   if (now.getTime() - last < AIR_FRAME_REFRESH_MIN_MS) return;
   frameRefreshAt.set(throttleKey, now.getTime());
   const task = (async () => {
-    const built = await buildAirFrameBody(upstreamUrl, pollutant);
+    const built = await buildAirFrameFromUpstream(upstreamUrl, pollutant);
     await storeAirFrame(requestUrl, context, built, new Date(), pollutant);
   })().catch(() => {
     // Keep serving the stale frame; the next request retries after the throttle.
@@ -590,6 +713,27 @@ function airFrameUnavailable(): Response {
   });
 }
 
+function airFrameNotArchived(): Response {
+  return new Response("hour not archived", {
+    status: 404,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function airFrameHourInvalid(): Response {
+  return new Response("hour must be YYYYMMDDHH", {
+    status: 400,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function airFrameUnknownPollutant(): Response {
+  return new Response("unknown air pollutant", {
+    status: 400,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 /** In-memory Cache API stand-in for tests and runtimes without `caches.default`. */
 export function createMemoryEdgeCache(): EdgeCache {
   const store = new Map<string, Response>();
@@ -602,6 +746,10 @@ export function createMemoryEdgeCache(): EdgeCache {
       store.set(request.url, response.clone());
     },
   };
+}
+
+function resolveAirFrames(context?: ProxyContext): AirArchiveBucket | null {
+  return context?.airFrames ?? null;
 }
 
 function resolveEdgeCache(context?: ProxyContext): EdgeCache | null {

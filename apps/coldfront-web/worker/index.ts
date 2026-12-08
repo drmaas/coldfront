@@ -1,4 +1,5 @@
 import { createInIsolateMapTileLimiter } from "../lib/server/mapTileGuard";
+import { archiveAirFrame } from "../lib/server/airArchive";
 import { proxyApi, type ProxyContext } from "../lib/server/proxy";
 
 /** Must stay unique within the Cloudflare account (see wrangler `ratelimits`). */
@@ -29,6 +30,29 @@ export default {
       return new Response("upstream failed", { status: 502 });
     }
   },
+
+  /**
+   * Archive the newest AQI frame every ten minutes. One upstream read per data
+   * hour; a repeat run for a stored hour costs one `head`.
+   */
+  async scheduled(_controller, env, ctx): Promise<void> {
+    const bucket = airFrames(env);
+    if (!bucket) {
+      console.error(JSON.stringify({ message: "air frame archive skipped", reason: "no binding" }));
+      return;
+    }
+    ctx.waitUntil(
+      archiveAirFrame(bucket).catch((error: unknown) => {
+        // A failed run is retried by the next tick; the live map is unaffected.
+        console.error(
+          JSON.stringify({
+            message: "air frame archive failed",
+            error: error instanceof Error ? error.message : "unknown",
+          }),
+        );
+      }),
+    );
+  },
 } satisfies ExportedHandler<Env>;
 
 function maptilerKey(env: Env): string | undefined {
@@ -44,10 +68,15 @@ function airnowKey(env: Env): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
+function airFrames(env: Env) {
+  return (env as Env & { AIR_FRAMES?: R2Bucket }).AIR_FRAMES;
+}
+
 function proxyContext(env: Env, ctx: ExecutionContext): ProxyContext {
   const limiter = (env as Env & { MAP_TILE_RATE_LIMITER?: RateLimit }).MAP_TILE_RATE_LIMITER;
   return {
     waitUntil: (promise) => ctx.waitUntil(promise),
+    airFrames: airFrames(env),
     mapTileRateLimit: limiter
       ? async (key) => {
           const { success } = await limiter.limit({ key });

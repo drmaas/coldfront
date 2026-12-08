@@ -7,6 +7,18 @@
   "compatibility_flags": ["legacy_module_registry"],
   "main": "./worker/index.ts",
   "upload_source_maps": true,
+  // Archived AQI frames: one object per data hour, keyed frames/combined/YYYYMMDDHH.
+  // Retention is the Worker's prune pass (7 days), not a bucket lifecycle rule.
+  "r2_buckets": [
+    {
+      "binding": "AIR_FRAMES",
+      "bucket_name": "coldfront-air-frames"
+    }
+  ],
+  // Every ten minutes: the newest AirNow grid is archived once per data hour.
+  "triggers": {
+    "crons": ["*/10 * * * *"]
+  },
   "assets": {
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]

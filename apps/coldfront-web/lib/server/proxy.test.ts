@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { airArchiveKey, type AirArchiveBucket } from "../airArchive";
 import { decodeAirFrame, type AirFrame } from "../airFrame";
 import { buildTestGrib2 } from "../grib2TestGrid";
 import { createInIsolateMapTileLimiter } from "./mapTileGuard";
 import {
+  AIR_FRAME_ARCHIVE_CACHE_CONTROL,
   airFrameCacheKey,
   airNowBrowserCacheControl,
   airNowBrowserMaxAgeSec,
@@ -55,6 +57,39 @@ async function readFrame(response: Response): Promise<AirFrame> {
 function mapTileRequest(url: string, init?: RequestInit): Request {
   return new Request(url, init);
 }
+
+interface MemoryArchive extends AirArchiveBucket {
+  store: Map<string, Uint8Array>;
+}
+
+function memoryArchive(entries: Record<string, Uint8Array> = {}): MemoryArchive {
+  const store = new Map<string, Uint8Array>(Object.entries(entries));
+  return {
+    store,
+    head: async (key) => (store.has(key) ? {} : null),
+    get: async (key) => {
+      const value = store.get(key);
+      return value ? { arrayBuffer: async () => value.buffer.slice(0) as ArrayBuffer } : null;
+    },
+    put: async (key, value) => {
+      store.set(key, value instanceof Uint8Array ? value : new Uint8Array(value));
+    },
+    delete: async (key) => {
+      for (const name of Array.isArray(key) ? key : [key]) store.delete(name);
+    },
+    list: async (options) => {
+      const prefix = options?.prefix ?? "";
+      return {
+        objects: [...store.keys()]
+          .filter((key) => key.startsWith(prefix))
+          .map((key) => ({ key })),
+      };
+    },
+  };
+}
+
+const ARCHIVED_HOUR = Date.UTC(2026, 11, 8, 12) / 1000;
+const ARCHIVED_BYTES = new Uint8Array([0x1f, 0x8b, 8, 0, 0, 0]);
 
 describe("api proxy", () => {
   it("refuses to publish a MapTiler key and degrades without one", () => {
@@ -674,6 +709,105 @@ describe("api proxy", () => {
     expect(await first.text()).toBe("air quality observations unavailable");
     expect((await request()).status).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves an archived hour as an immutable frame and never calls upstream", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const archive = memoryArchive({
+      [airArchiveKey("combined", ARCHIVED_HOUR)]: ARCHIVED_BYTES,
+    });
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame?hour=2026120812", { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache(), airFrames: archive },
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-encoding")).toBe("gzip");
+    expect(response.headers.get("cache-control")).toBe(AIR_FRAME_ARCHIVE_CACHE_CONTROL);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(ARCHIVED_BYTES);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a missing archived hour apart from a map outage", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame?hour=2026120812", { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache(), airFrames: memoryArchive() },
+    );
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toBe("hour not archived");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a malformed hour before reading the bucket or upstream", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame?hour=2026-12-08", { headers: ORIGIN }),
+      undefined,
+      { airFrames: memoryArchive() },
+    );
+    expect(response.status).toBe(400);
+    expect(await response.text()).toBe("hour must be YYYYMMDDHH");
+    expect(
+      planApi(new URL("https://coldfront.local/api/air-frame?hour=2026120812"), undefined),
+    ).toMatchObject({ type: "upstream", kind: "grib2" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("lists retained hours for one layer and stays empty without a bucket", async () => {
+    const archive = memoryArchive({
+      [airArchiveKey("combined", ARCHIVED_HOUR)]: ARCHIVED_BYTES,
+      [airArchiveKey("combined", ARCHIVED_HOUR + 3600)]: ARCHIVED_BYTES,
+      [airArchiveKey("pm25", ARCHIVED_HOUR)]: ARCHIVED_BYTES,
+    });
+    const listed = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame/hours?pollutant=combined", {
+        headers: ORIGIN,
+      }),
+      undefined,
+      { airFrames: archive },
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.headers.get("cache-control")).toBe("public, max-age=60");
+    expect(await listed.json()).toEqual({ hours: [ARCHIVED_HOUR, ARCHIVED_HOUR + 3600] });
+
+    const empty = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame/hours", { headers: ORIGIN }),
+      undefined,
+    );
+    expect(await empty.json()).toEqual({ hours: [] });
+
+    const bad = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame/hours?pollutant=co", { headers: ORIGIN }),
+      undefined,
+      { airFrames: archive },
+    );
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).toBe("unknown air pollutant");
+  });
+
+  it("reads the archived newest hour before pulling the live grid", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T15:29:00Z"));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const archive = memoryArchive({
+      [airArchiveKey("combined", expectedAirFrameHour(new Date()))]: ARCHIVED_BYTES,
+    });
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame", { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache(), airFrames: archive },
+    );
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(ARCHIVED_BYTES);
+    expectAirNowBrowserCache(response.headers.get("cache-control") ?? "");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   afterEach(() => {

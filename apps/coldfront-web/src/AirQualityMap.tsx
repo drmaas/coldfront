@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { airArchiveHourLabel, airArchiveStamp } from "../lib/airArchive";
 import {
   airFrameHourLabel,
   airPollutantLabel,
@@ -109,6 +110,11 @@ export function AirQualityMap({
   const [pollutant, setPollutant] = useState<AirPollutant>("combined");
   const [shownPollutant, setShownPollutant] = useState<AirPollutant>("combined");
   const [frameNote, setFrameNote] = useState<string | null>(null);
+  /** Archived hours, oldest first. Empty hides the timeline (nothing archived yet). */
+  const [archiveHours, setArchiveHours] = useState<number[]>([]);
+  /** The archived hour on screen; null means the live frame. */
+  const [shownHour, setShownHour] = useState<number | null>(null);
+  const shownHourRef = useRef<number | null>(null);
   const [stations, setStations] = useState<AirStation[]>([]);
   const [stationPick, setStationPick] = useState<{ station: AirStation; x: number; y: number } | null>(
     null,
@@ -126,7 +132,7 @@ export function AirQualityMap({
   const drawRaf = useRef(0);
   const frameRef = useRef<AirFrame | null>(null);
   const frameImageRef = useRef<HTMLCanvasElement | null>(null);
-  const framesRef = useRef(new Map<AirPollutant, FrameEntry>());
+  const framesRef = useRef(new Map<string, FrameEntry>());
   const pollutantRef = useRef(pollutant);
   pollutantRef.current = pollutant;
   const stationsRef = useRef<AirStation[]>([]);
@@ -366,20 +372,34 @@ export function AirQualityMap({
     }
   };
 
-  const showFrameEntry = (entry: FrameEntry) => {
+  const showFrameEntry = (entry: FrameEntry, hourSec: number | null = null) => {
     frameRef.current = entry.frame;
     frameImageRef.current = entry.image;
     frameFetchedAtRef.current = entry.fetchedAt;
     setFrameHour(entry.frame.hourSec);
     setShownPollutant(entry.frame.pollutant);
+    shownHourRef.current = hourSec;
+    setShownHour(hourSec);
     setFrameStatusTracked("ready");
     scheduleDraw();
   };
 
-  /** One frame serves the whole national grid, so each layer is fetched once an hour. */
-  const fetchFrameEntry = async (wanted: AirPollutant): Promise<FrameEntry | null> => {
+  /**
+   * One frame serves the whole national grid, so each layer is fetched once an
+   * hour. An archived hour is immutable and kept under its own key.
+   */
+  const fetchFrameEntry = async (
+    wanted: AirPollutant,
+    hourSec: number | null = null,
+  ): Promise<FrameEntry | "missing" | null> => {
+    const query =
+      hourSec === null
+        ? `?pollutant=${wanted}`
+        : `?pollutant=${wanted}&hour=${airArchiveStamp(hourSec)}`;
     try {
-      const response = await fetch(`/api/air-frame?pollutant=${wanted}`);
+      const response = await fetch(`/api/air-frame${query}`);
+      // A missing archived hour is its own state, not a map outage.
+      if (response.status === 404) return "missing";
       if (!response.ok) throw new Error(`air frame ${response.status}`);
       const frame = await readAirFrame(await response.arrayBuffer());
       const entry: FrameEntry = {
@@ -387,17 +407,37 @@ export function AirQualityMap({
         image: smoothFrameCanvas(renderFrameCanvas(frame)),
         fetchedAt: Date.now(),
       };
-      framesRef.current.set(wanted, entry);
+      framesRef.current.set(frameKey(wanted, hourSec), entry);
       return entry;
     } catch {
       return null;
     }
   };
 
+  /** Retained hours come from the archive index; without one the timeline stays hidden. */
+  const loadArchiveHours = async (wanted: AirPollutant) => {
+    try {
+      const response = await fetch(`/api/air-frame/hours?pollutant=${wanted}`);
+      if (!response.ok) return;
+      const payload = (await response.json()) as { hours?: unknown };
+      if (pollutantRef.current !== wanted) return;
+      const hours = Array.isArray(payload.hours)
+        ? payload.hours
+            .filter((value): value is number => typeof value === "number" && Number.isFinite(value))
+            .sort((a, b) => a - b)
+        : [];
+      setArchiveHours(hours);
+    } catch {
+      // Keep the live frame; a missing index only means no timeline.
+    }
+  };
+
   const ensureFrame = async () => {
     if (frameLoadingRef.current) return;
+    // A camera settle must not pull a reader back to the live frame mid-scrub.
+    if (shownHourRef.current !== null) return;
     const wanted = pollutantRef.current;
-    const cached = framesRef.current.get(wanted);
+    const cached = framesRef.current.get(frameKey(wanted, null));
     if (cached && Date.now() - cached.fetchedAt < FRAME_MAX_AGE_MS) {
       if (frameRef.current !== cached.frame) showFrameEntry(cached);
       return;
@@ -405,8 +445,8 @@ export function AirQualityMap({
     if (!frameRef.current && performance.now() < frameRetryAtRef.current) return;
     frameLoadingRef.current = true;
     try {
-      const entry = await fetchFrameEntry(wanted);
-      if (!entry) {
+      const entry = await fetchFrameEntry(wanted, null);
+      if (!entry || entry === "missing") {
         frameRetryAtRef.current = performance.now() + FRAME_RETRY_MS;
         if (!frameRef.current) setFrameStatusTracked("unavailable");
         return;
@@ -415,6 +455,36 @@ export function AirQualityMap({
     } finally {
       frameLoadingRef.current = false;
     }
+  };
+
+  /**
+   * Show one archived hour, or the live frame again with `null`.
+   * A missing hour keeps the frame on screen and says so; it is never reported
+   * as the map being unavailable.
+   */
+  const selectHour = async (hourSec: number | null) => {
+    const wanted = pollutantRef.current;
+    setFrameNote(null);
+    const cached = framesRef.current.get(frameKey(wanted, hourSec));
+    if (cached) {
+      showFrameEntry(cached, hourSec);
+      return;
+    }
+    const result = await fetchFrameEntry(wanted, hourSec);
+    if (pollutantRef.current !== wanted) return;
+    if (result && result !== "missing") {
+      showFrameEntry(result, hourSec);
+      return;
+    }
+    if (result === "missing") {
+      setFrameNote(
+        hourSec === null
+          ? "The live grid is not archived · showing the last frame"
+          : `${airArchiveHourLabel(hourSec)} is not archived · showing the last frame`,
+      );
+      return;
+    }
+    setFrameNote("Could not load that hour · showing the last frame");
   };
 
   /**
@@ -427,14 +497,17 @@ export function AirQualityMap({
     setPollutant(next);
     pollutantRef.current = next;
     setFrameNote(null);
-    const cached = framesRef.current.get(next);
+    shownHourRef.current = null;
+    setShownHour(null);
+    void loadArchiveHours(next);
+    const cached = framesRef.current.get(frameKey(next, null));
     if (cached && Date.now() - cached.fetchedAt < FRAME_MAX_AGE_MS) {
       showFrameEntry(cached);
       return;
     }
-    const entry = await fetchFrameEntry(next);
+    const entry = await fetchFrameEntry(next, null);
     if (pollutantRef.current !== next) return;
-    if (entry) {
+    if (entry && entry !== "missing") {
       showFrameEntry(entry);
       return;
     }
@@ -442,7 +515,7 @@ export function AirQualityMap({
       const label = airPollutantLabel(next);
       setPollutant("combined");
       pollutantRef.current = "combined";
-      const combined = framesRef.current.get("combined");
+      const combined = framesRef.current.get(frameKey("combined", null));
       if (combined) {
         showFrameEntry(combined);
         setFrameNote(`${label} grid unavailable · showing combined`);
@@ -474,6 +547,8 @@ export function AirQualityMap({
     setStationPick(null);
     setFrameCoverage(true);
     setReady(false);
+    shownHourRef.current = null;
+    setShownHour(null);
     scheduleSettle(0);
     return () => {
       settleGen.current += 1;
@@ -504,7 +579,9 @@ export function AirQualityMap({
     if (connection?.saveData) return undefined;
     let cancelled = false;
     const start = () => {
-      if (!cancelled) void ensureFrame();
+      if (cancelled) return;
+      void loadArchiveHours(pollutantRef.current);
+      void ensureFrame();
     };
     let cancel: () => void;
     if (typeof window.requestIdleCallback === "function") {
@@ -913,6 +990,26 @@ export function AirQualityMap({
           </button>
         ))}
       </div>
+      {archiveHours.length > 0 ? (
+        <div className="air-hours" role="group" aria-label="Archived AQI hours">
+          <input
+            type="range"
+            min={0}
+            max={archiveHours.length}
+            value={
+              shownHour === null
+                ? archiveHours.length
+                : Math.max(0, archiveHours.indexOf(shownHour))
+            }
+            aria-label="Archived AQI hour"
+            onChange={(event) => {
+              const index = Number(event.target.value);
+              void selectHour(index >= archiveHours.length ? null : archiveHours[index]);
+            }}
+          />
+          <span>{shownHour === null ? "Now" : airArchiveHourLabel(shownHour)}</span>
+        </div>
+      ) : null}
       <div className="air-map-legend" aria-label="AQI categories">
         {LEGEND_CATEGORIES.map((category) => {
           const [r, g, b] = aqiSwatchRgb(category);
@@ -942,6 +1039,11 @@ export function AirQualityMap({
       </p>
     </section>
   );
+}
+
+/** One cached layer per pollutant and hour; `null` is the live frame. */
+function frameKey(pollutant: AirPollutant, hourSec: number | null): string {
+  return `${pollutant}|${hourSec ?? 0}`;
 }
 
 /** Painted AQI tiles, one byte per cell, mapped through the shared legend palette. */

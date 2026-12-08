@@ -151,7 +151,7 @@ Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatib
 4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page. A non-OK air-quality response or JSON that fails `parseAirQuality` marks the air section unavailable and leaves the forecast on screen. A usable AirNow observation replaces only `air.current`; a missing key, empty list, or failed observation keeps the Open-Meteo current.
 5. `basemap` is `maptiler` only when `/api/config` says `maptiler`. Otherwise it is `none`.
 
-The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads one AQI frame from `/api/air-frame` and paints it under the pin, with the caption showing the frame's data hour.
+The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads one AQI frame from `/api/air-frame` and paints it under the pin, with the caption showing the frame's data hour. The frame is upscaled four times with bilinear smoothing and each AQI band carries its own opacity, so clean air reads as a wash over the basemap while the warning bands stay strong; cells without a reading stay transparent and fade out at the edge of coverage.
 
 ## Radar
 

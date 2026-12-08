@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { airArchiveHourLabel, airArchiveStamp } from "../lib/airArchive";
 import {
   airFrameHourLabel,
@@ -36,6 +36,12 @@ import {
   pointerSpan,
   RADAR_STAGE_GESTURE,
 } from "./radarGestures";
+import {
+  AIR_STATION_DIALOG_TITLE_ID,
+  airArchiveSliderAriaValueText,
+  airStationListButtonLabel,
+} from "./airStationA11y";
+import { airStationSiteKey, stationHitsForView } from "./airStationMap";
 import { pinCssAt } from "./radarPin";
 import { drawPlacedTiles, fetchViewTiles, placeCachedTiles } from "./radarTiles";
 
@@ -72,8 +78,6 @@ const FRAME_ALPHA: Record<AqiCategoryName, number> = {
 const STATION_RADIUS = 4;
 /** A click this close to a ring opens its popover. */
 const STATION_HIT_PX = 12;
-/** Markers closer than this on screen are decluttered; the highest AQI wins. */
-const STATION_DECLUTTER_PX = 10;
 /** One observation request per viewport, refreshed no more than every ten minutes. */
 const STATION_REFRESH_MS = 10 * 60 * 1000;
 
@@ -126,9 +130,14 @@ export function AirQualityMap({
   const [shownHour, setShownHour] = useState<number | null>(null);
   const shownHourRef = useRef<number | null>(null);
   const [stations, setStations] = useState<AirStation[]>([]);
-  const [stationPick, setStationPick] = useState<{ station: AirStation; x: number; y: number } | null>(
-    null,
-  );
+  const [stationDetail, setStationDetail] = useState<{
+    station: AirStation;
+    x: number | null;
+    y: number | null;
+  } | null>(null);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const stationDetailTriggerRef = useRef<HTMLElement | null>(null);
+  const stationDialogCloseRef = useRef<HTMLButtonElement>(null);
   const [frameCoverage, setFrameCoverage] = useState(true);
   const [ready, setReady] = useState(false);
   const zoomRef = useRef(zoom);
@@ -229,45 +238,27 @@ export function AirQualityMap({
 
   /** Rings for the monitors behind the heatmap, after the frame and under the pin. */
   const drawStations = (context: CanvasRenderingContext2D, view: View) => {
-    stationHitsRef.current = [];
-    const list = stationsRef.current;
-    if (list.length === 0) return;
+    const hits = stationHitsForView(
+      stationsRef.current,
+      latitude,
+      longitude,
+      zoomRef.current,
+      panRef.current,
+      view.cssWidth,
+      view.cssHeight,
+    );
+    stationHitsRef.current = hits;
+    if (hits.length === 0) return;
     context.save();
     context.setTransform(view.ratio, 0, 0, view.ratio, 0, 0);
-    const drawn: Array<{ x: number; y: number }> = [];
-    for (const station of list) {
-      const point = pinMercator(station.latitude, station.longitude);
-      const pos = worldToScreen(
-        latitude,
-        longitude,
-        zoomRef.current,
-        panRef.current,
-        view.cssWidth,
-        view.cssHeight,
-        point.mx,
-        point.my,
-      );
-      if (pos.x < -8 || pos.y < -8 || pos.x > view.cssWidth + 8 || pos.y > view.cssHeight + 8) {
-        continue;
-      }
-      if (
-        drawn.some(
-          (other) =>
-            Math.abs(other.x - pos.x) < STATION_DECLUTTER_PX &&
-            Math.abs(other.y - pos.y) < STATION_DECLUTTER_PX,
-        )
-      ) {
-        continue;
-      }
-      drawn.push(pos);
-      stationHitsRef.current.push({ station, x: pos.x, y: pos.y });
+    for (const hit of hits) {
       context.beginPath();
-      context.arc(pos.x, pos.y, STATION_RADIUS + 1, 0, Math.PI * 2);
+      context.arc(hit.x, hit.y, STATION_RADIUS + 1, 0, Math.PI * 2);
       context.strokeStyle = "rgba(255, 255, 255, 0.95)";
       context.lineWidth = 2;
       context.stroke();
       context.beginPath();
-      context.arc(pos.x, pos.y, STATION_RADIUS, 0, Math.PI * 2);
+      context.arc(hit.x, hit.y, STATION_RADIUS, 0, Math.PI * 2);
       context.strokeStyle = "rgba(23, 37, 84, 0.9)";
       context.lineWidth = 1;
       context.stroke();
@@ -305,10 +296,34 @@ export function AirQualityMap({
     }, ms);
   };
 
+  const closeStationDetail = useCallback(() => {
+    const trigger = stationDetailTriggerRef.current;
+    setStationDetail(null);
+    stationDetailTriggerRef.current = null;
+    if (trigger && trigger.isConnected) {
+      trigger.focus();
+    }
+  }, []);
+
+  const openStationDetail = useCallback(
+    (
+      station: AirStation,
+      options: { x?: number; y?: number; trigger?: HTMLElement | null } = {},
+    ) => {
+      stationDetailTriggerRef.current = options.trigger ?? null;
+      setStationDetail({
+        station,
+        x: options.x ?? null,
+        y: options.y ?? null,
+      });
+    },
+    [],
+  );
+
   const onCameraGesture = () => {
     gesturingRef.current = true;
     // A popover pinned to screen coordinates cannot survive a camera move.
-    setStationPick(null);
+    closeStationDetail();
     lastGesture();
     scheduleDraw();
     scheduleSettle();
@@ -612,7 +627,7 @@ export function AirQualityMap({
     stationsRef.current = [];
     stationsFetchedAtRef.current = 0;
     setStations([]);
-    setStationPick(null);
+    closeStationDetail();
     setFrameCoverage(true);
     setReady(false);
     shownHourRef.current = null;
@@ -673,8 +688,12 @@ export function AirQualityMap({
     let timer = 0;
     const observer = new ResizeObserver(() => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setSizeTick((tick) => tick + 1), 100);
+      timer = window.setTimeout(() => {
+        setStageSize({ width: stage.clientWidth, height: stage.clientHeight });
+        setSizeTick((tick) => tick + 1);
+      }, 100);
     });
+    setStageSize({ width: stage.clientWidth, height: stage.clientHeight });
     observer.observe(stage);
     return () => {
       window.clearTimeout(timer);
@@ -698,7 +717,7 @@ export function AirQualityMap({
     const stage = stageRef.current;
     if (!stage) return undefined;
     const onClick = (event: MouseEvent) => {
-      if ((event.target as Element | null)?.closest?.(".air-station-popover")) return;
+      if ((event.target as Element | null)?.closest?.(".air-station-dialog")) return;
       // A drag ends with a click; only a tap picks a marker.
       if (performance.now() - lastGestureAt.current < 150) return;
       const rect = stage.getBoundingClientRect();
@@ -713,11 +732,15 @@ export function AirQualityMap({
           nearest = hit;
         }
       }
-      setStationPick(nearest);
+      if (nearest) {
+        openStationDetail(nearest.station, { x: nearest.x, y: nearest.y, trigger: stage });
+      } else {
+        closeStationDetail();
+      }
     };
     stage.addEventListener("click", onClick);
     return () => stage.removeEventListener("click", onClick);
-  }, []);
+  }, [closeStationDetail, openStationDetail]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -965,11 +988,74 @@ export function AirQualityMap({
             ? `AirNow AQI · ${kindPrefix}${shownLabel} · ${airFrameHourLabel(frameHour)}`
             : `AirNow AQI · ${kindPrefix}${shownLabel}`;
 
+  const monitorsInView = useMemo(
+    () =>
+      stationHitsForView(
+        stations,
+        latitude,
+        longitude,
+        zoom,
+        pan,
+        stageSize.width,
+        stageSize.height,
+      ).map((hit) => hit.station),
+    [stations, latitude, longitude, zoom, pan, stageSize.width, stageSize.height],
+  );
+
+  const archiveSliderValueText = airArchiveSliderAriaValueText(shownHour, archiveHours);
+
+  useEffect(() => {
+    if (!stationDetail) return undefined;
+    stationDialogCloseRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      closeStationDetail();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [stationDetail, closeStationDetail]);
+
+  const renderStationDialog = (positioned: boolean) => {
+    if (!stationDetail) return null;
+    const { station, x, y } = stationDetail;
+    const onMap = positioned && x !== null && y !== null;
+    const inList = !positioned && x === null && y === null;
+    if (!onMap && !inList) return null;
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={AIR_STATION_DIALOG_TITLE_ID}
+        className={
+          onMap ? "air-station-popover air-station-dialog" : "air-station-dialog air-station-dialog-inline"
+        }
+        style={onMap ? { left: `${x}px`, top: `${y}px` } : undefined}
+      >
+        <button
+          ref={stationDialogCloseRef}
+          type="button"
+          className="air-station-close"
+          aria-label="Close monitor details"
+          onClick={closeStationDetail}
+        >
+          ×
+        </button>
+        <strong id={AIR_STATION_DIALOG_TITLE_ID}>{station.name}</strong>
+        <span>
+          {[station.state, `AQI ${station.aqi}`, station.parameter].filter(Boolean).join(" · ")}
+        </span>
+        {station.observedAt ? <span>{station.observedAt} UTC</span> : null}
+      </div>
+    );
+  };
+
   return (
     <section ref={cardRef} className="radar-card" aria-label="Air quality map">
       <div
         ref={stageRef}
         className="radar-stage"
+        tabIndex={-1}
         style={{
           touchAction: RADAR_STAGE_GESTURE.touchAction,
           overscrollBehavior: RADAR_STAGE_GESTURE.overscrollBehavior,
@@ -989,34 +1075,7 @@ export function AirQualityMap({
             <circle cx="0" cy="-13" r="3.2" fill="#fff" />
           </svg>
         </div>
-        {stationPick ? (
-          <div
-            className="air-station-popover"
-            style={{ left: `${stationPick.x}px`, top: `${stationPick.y}px` }}
-          >
-            <button
-              type="button"
-              className="air-station-close"
-              aria-label="Close monitor details"
-              onClick={() => setStationPick(null)}
-            >
-              ×
-            </button>
-            <strong>{stationPick.station.name}</strong>
-            <span>
-              {[
-                stationPick.station.state,
-                `AQI ${stationPick.station.aqi}`,
-                stationPick.station.parameter,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
-            {stationPick.station.observedAt ? (
-              <span>{stationPick.station.observedAt} UTC</span>
-            ) : null}
-          </div>
-        ) : null}
+        {renderStationDialog(true)}
         <div className="zoom-controls">
           <button type="button" onClick={() => zoomBy(1)} aria-label="Zoom in">
             +
@@ -1089,6 +1148,7 @@ export function AirQualityMap({
                 : Math.max(0, archiveHours.indexOf(shownHour))
             }
             aria-label="Archived AQI hour"
+            aria-valuetext={archiveSliderValueText}
             onChange={(event) => {
               const index = Number(event.target.value);
               void selectHour(index >= archiveHours.length ? null : archiveHours[index]);
@@ -1096,6 +1156,29 @@ export function AirQualityMap({
           />
           <span>{shownHour === null ? "Now" : airArchiveHourLabel(shownHour)}</span>
         </div>
+      ) : null}
+      {stations.length > 0 ? (
+        <details className="air-monitors">
+          <summary className="air-monitors-summary">
+            Monitors in view ({monitorsInView.length})
+          </summary>
+          <ul className="air-monitors-list">
+            {monitorsInView.map((station) => (
+              <li key={airStationSiteKey(station)}>
+                <button
+                  type="button"
+                  className="air-monitor-row"
+                  onClick={(event) => {
+                    openStationDetail(station, { trigger: event.currentTarget });
+                  }}
+                >
+                  {airStationListButtonLabel(station)}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {renderStationDialog(false)}
+        </details>
       ) : null}
       <div className="air-map-legend" aria-label="AQI categories">
         {LEGEND_CATEGORIES.map((category) => {
@@ -1114,11 +1197,6 @@ export function AirQualityMap({
       </div>
       <p className="radar-caption">{caption}</p>
       {frameNote ? <p className="radar-caption air-frame-note">{frameNote}</p> : null}
-      {stations.length > 0 ? (
-        <p className="radar-caption air-station-count">
-          {stations.length} {stations.length === 1 ? "monitor" : "monitors"} reporting
-        </p>
-      ) : null}
       <p className="radar-note">
         {withBasemap
           ? "AirNow · EPA and state/local/tribal agencies · Basemap © MapTiler © OpenStreetMap contributors"

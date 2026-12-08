@@ -464,6 +464,22 @@ a { color: inherit; text-decoration: none; }
   font-size: 12px;
   color: var(--muted-strong);
 }
+.air-frame-sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.air-frame-sources button {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted-strong);
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.air-frame-sources button[aria-pressed="true"] {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--surface);
+}
+.air-frame-note { color: var(--muted-strong); }
 .air-map-legend-item { display: inline-flex; align-items: center; gap: 6px; }
 .air-map-legend-swatch { width: 10px; height: 10px; flex: none; }
 .air-map-legend-label { white-space: nowrap; }

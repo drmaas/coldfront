@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   airFrameHourLabel,
+  airPollutantLabel,
+  AIR_POLLUTANTS,
   aqiForBucket,
   readAirFrame,
   type AirFrame,
+  type AirPollutant,
 } from "../lib/airFrame";
 import { aqiCategory, aqiSwatchRgb, mapBackgroundCss, type AqiCategoryName } from "../lib/domain";
 import { aqiShortLabel } from "./aqiShortLabel";
@@ -65,6 +68,13 @@ const LEGEND_CATEGORIES: AqiCategoryName[] = [
 
 type FrameStatus = "loading" | "ready" | "unavailable";
 
+/** One fetched layer, kept so switching back to a pollutant does not refetch it. */
+type FrameEntry = {
+  frame: AirFrame;
+  image: HTMLCanvasElement | null;
+  fetchedAt: number;
+};
+
 export function AirQualityMap({
   latitude,
   longitude,
@@ -83,6 +93,9 @@ export function AirQualityMap({
   const [sizeTick, setSizeTick] = useState(0);
   const [frameStatus, setFrameStatus] = useState<FrameStatus>("loading");
   const [frameHour, setFrameHour] = useState<number | null>(null);
+  const [pollutant, setPollutant] = useState<AirPollutant>("combined");
+  const [shownPollutant, setShownPollutant] = useState<AirPollutant>("combined");
+  const [frameNote, setFrameNote] = useState<string | null>(null);
   const [frameCoverage, setFrameCoverage] = useState(true);
   const [ready, setReady] = useState(false);
   const zoomRef = useRef(zoom);
@@ -96,6 +109,9 @@ export function AirQualityMap({
   const drawRaf = useRef(0);
   const frameRef = useRef<AirFrame | null>(null);
   const frameImageRef = useRef<HTMLCanvasElement | null>(null);
+  const framesRef = useRef(new Map<AirPollutant, FrameEntry>());
+  const pollutantRef = useRef(pollutant);
+  pollutantRef.current = pollutant;
   const frameStatusRef = useRef<FrameStatus>("loading");
   const frameLoadingRef = useRef(false);
   const frameFetchedAtRef = useRef(0);
@@ -234,27 +250,95 @@ export function AirQualityMap({
     void ensureFrame();
   };
 
-  /** One frame serves the whole national grid, so it is fetched once an hour. */
+  const showFrameEntry = (entry: FrameEntry) => {
+    frameRef.current = entry.frame;
+    frameImageRef.current = entry.image;
+    frameFetchedAtRef.current = entry.fetchedAt;
+    setFrameHour(entry.frame.hourSec);
+    setShownPollutant(entry.frame.pollutant);
+    setFrameStatusTracked("ready");
+    scheduleDraw();
+  };
+
+  /** One frame serves the whole national grid, so each layer is fetched once an hour. */
+  const fetchFrameEntry = async (wanted: AirPollutant): Promise<FrameEntry | null> => {
+    try {
+      const response = await fetch(`/api/air-frame?pollutant=${wanted}`);
+      if (!response.ok) throw new Error(`air frame ${response.status}`);
+      const frame = await readAirFrame(await response.arrayBuffer());
+      const entry: FrameEntry = {
+        frame,
+        image: smoothFrameCanvas(renderFrameCanvas(frame)),
+        fetchedAt: Date.now(),
+      };
+      framesRef.current.set(wanted, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  };
+
   const ensureFrame = async () => {
     if (frameLoadingRef.current) return;
-    if (frameRef.current && Date.now() - frameFetchedAtRef.current < FRAME_MAX_AGE_MS) return;
+    const wanted = pollutantRef.current;
+    const cached = framesRef.current.get(wanted);
+    if (cached && Date.now() - cached.fetchedAt < FRAME_MAX_AGE_MS) {
+      if (frameRef.current !== cached.frame) showFrameEntry(cached);
+      return;
+    }
     if (!frameRef.current && performance.now() < frameRetryAtRef.current) return;
     frameLoadingRef.current = true;
     try {
-      const response = await fetch("/api/air-frame");
-      if (!response.ok) throw new Error(`air frame ${response.status}`);
-      const frame = await readAirFrame(await response.arrayBuffer());
-      frameRef.current = frame;
-      frameImageRef.current = smoothFrameCanvas(renderFrameCanvas(frame));
-      frameFetchedAtRef.current = Date.now();
-      setFrameHour(frame.hourSec);
-      setFrameStatusTracked("ready");
-      scheduleDraw();
-    } catch {
-      frameRetryAtRef.current = performance.now() + FRAME_RETRY_MS;
-      if (!frameRef.current) setFrameStatusTracked("unavailable");
+      const entry = await fetchFrameEntry(wanted);
+      if (!entry) {
+        frameRetryAtRef.current = performance.now() + FRAME_RETRY_MS;
+        if (!frameRef.current) setFrameStatusTracked("unavailable");
+        return;
+      }
+      if (pollutantRef.current === wanted) showFrameEntry(entry);
     } finally {
       frameLoadingRef.current = false;
+    }
+  };
+
+  /**
+   * A failed pollutant never blanks a usable layer: the selector falls back to
+   * the combined grid with a visible note. A failed combined frame keeps the
+   * last frame on screen.
+   */
+  const selectPollutant = async (next: AirPollutant) => {
+    if (next === pollutantRef.current) return;
+    setPollutant(next);
+    pollutantRef.current = next;
+    setFrameNote(null);
+    const cached = framesRef.current.get(next);
+    if (cached && Date.now() - cached.fetchedAt < FRAME_MAX_AGE_MS) {
+      showFrameEntry(cached);
+      return;
+    }
+    const entry = await fetchFrameEntry(next);
+    if (pollutantRef.current !== next) return;
+    if (entry) {
+      showFrameEntry(entry);
+      return;
+    }
+    if (next !== "combined") {
+      const label = airPollutantLabel(next);
+      setPollutant("combined");
+      pollutantRef.current = "combined";
+      const combined = framesRef.current.get("combined");
+      if (combined) {
+        showFrameEntry(combined);
+        setFrameNote(`${label} grid unavailable · showing combined`);
+      } else {
+        setFrameNote(`${label} grid unavailable · showing the last frame`);
+      }
+      return;
+    }
+    if (frameRef.current) {
+      setFrameNote("Combined grid unavailable · showing the last frame");
+    } else {
+      setFrameStatusTracked("unavailable");
     }
   };
 
@@ -574,6 +658,7 @@ export function AirQualityMap({
   }
 
   const loadingOverlay = !ready ? "Loading air quality map…" : null;
+  const shownLabel = airPollutantLabel(shownPollutant);
   const caption =
     frameStatus === "unavailable"
       ? "Air quality map unavailable"
@@ -582,8 +667,8 @@ export function AirQualityMap({
         : !frameCoverage
           ? "No AQI coverage in this view"
           : frameHour !== null
-            ? `AirNow AQI · ${airFrameHourLabel(frameHour)}`
-            : "AirNow AQI";
+            ? `AirNow AQI · ${shownLabel} · ${airFrameHourLabel(frameHour)}`
+            : `AirNow AQI · ${shownLabel}`;
 
   return (
     <section ref={cardRef} className="radar-card" aria-label="Air quality map">
@@ -640,6 +725,20 @@ export function AirQualityMap({
           </button>
         </div>
       </div>
+      <div className="air-frame-sources" role="group" aria-label="AQI layer">
+        {AIR_POLLUTANTS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={pollutant === option}
+            onClick={() => {
+              void selectPollutant(option);
+            }}
+          >
+            {airPollutantLabel(option)}
+          </button>
+        ))}
+      </div>
       <div className="air-map-legend" aria-label="AQI categories">
         {LEGEND_CATEGORIES.map((category) => {
           const [r, g, b] = aqiSwatchRgb(category);
@@ -656,6 +755,7 @@ export function AirQualityMap({
         })}
       </div>
       <p className="radar-caption">{caption}</p>
+      {frameNote ? <p className="radar-caption air-frame-note">{frameNote}</p> : null}
       <p className="radar-note">
         {withBasemap
           ? "AirNow · EPA and state/local/tribal agencies · Basemap © MapTiler © OpenStreetMap contributors"

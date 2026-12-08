@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   airFrameHourLabel,
+  airPollutantLabel,
   AIR_FRAME_HEADER_BYTES,
   AIR_FRAME_MAGIC,
+  AIR_FRAME_V1_HEADER_BYTES,
   AIR_FRAME_VERSION,
+  AIR_POLLUTANTS,
   aqiForBucket,
   buildAirFrame,
   decodeAirFrame,
@@ -28,6 +31,7 @@ function frame(overrides: Partial<AirFrame> = {}): AirFrame {
     north: 45.5,
     aqiMax: 255,
     hourSec: Date.UTC(2026, 11, 7, 14) / 1000,
+    pollutant: "combined",
     cells: new Uint8Array([0, 1, 50, 120, 200, 255]),
     ...overrides,
   };
@@ -45,7 +49,33 @@ describe("airFrame", () => {
     expect(parsed.north).toBeCloseTo(45.5, 4);
     expect(parsed.aqiMax).toBe(255);
     expect(parsed.hourSec).toBe(original.hourSec);
+    expect(parsed.pollutant).toBe("combined");
     expect([...parsed.cells]).toEqual([...original.cells]);
+  });
+
+  it("keeps the pollutant through the header and still reads a v1 frame", () => {
+    const ozone = frame({ pollutant: "ozone" });
+    expect(decodeAirFrame(encodeAirFrame(ozone)).pollutant).toBe("ozone");
+
+    // A v1 body has no pollutant byte and always means the combined grid.
+    const v2 = encodeAirFrame(frame({ pollutant: "pm10" }));
+    const v1 = new Uint8Array(v2.byteLength - 1);
+    v1.set(v2.subarray(0, AIR_FRAME_V1_HEADER_BYTES));
+    v1.set(v2.subarray(AIR_FRAME_HEADER_BYTES), AIR_FRAME_V1_HEADER_BYTES);
+    v1[4] = 1;
+    const parsed = decodeAirFrame(v1);
+    expect(parsed.pollutant).toBe("combined");
+    expect(parsed.width).toBe(frame().width);
+    expect([...parsed.cells]).toEqual([...frame().cells]);
+  });
+
+  it("rejects a v2 frame whose pollutant code is not known", () => {
+    const bytes = encodeAirFrame(frame());
+    bytes[31] = 0;
+    expect(() => decodeAirFrame(bytes)).toThrow();
+    expect(airPollutantLabel("combined")).toBe("Combined");
+    expect(airPollutantLabel("pm25")).toBe("PM2.5");
+    expect(AIR_POLLUTANTS).toEqual(["combined", "pm25", "ozone", "pm10"]);
   });
 
   it("keeps buckets exact while the field fits the legend", () => {

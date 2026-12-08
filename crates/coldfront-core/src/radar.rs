@@ -344,7 +344,7 @@ pub fn format_radar_clock(instant: Timestamp, time_zone: Option<&str>) -> String
         .filter(|name| !name.is_empty())
         .and_then(|name| jiff::tz::TimeZone::get(name).ok())
         .unwrap_or_else(jiff::tz::TimeZone::system);
-    let zoned = instant.to_zoned(zone);
+    let zoned = instant.to_zoned_datetime(zone);
     let hour24 = i32::from(zoned.hour());
     let minute = zoned.minute();
     let suffix = if hour24 >= 12 { "PM" } else { "AM" };

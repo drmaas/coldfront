@@ -561,8 +561,10 @@ export async function serveAirFrame(
     }
   }
   // Read-through: the archived newest hour is small and shared by every PoP, so
-  // a cold cache never has to pull the 3 MB grid again. Two keys at most.
-  const archive = resolveAirFrames(context);
+  // a cold cache never has to pull the 3 MB grid again. Two keys at most. The
+  // cron archives observed frames only, so a forecast or max request must skip
+  // this: reading it would serve the current grid as if it were the forecast.
+  const archive = kind === "current" ? resolveAirFrames(context) : null;
   if (archive) {
     const step = AIR_FRAME_SLOT_MS / 1000;
     for (const hour of [slot, slot - step]) {

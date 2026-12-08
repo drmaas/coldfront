@@ -927,6 +927,34 @@ describe("api proxy", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("never serves the archived observed frame for a forecast grid", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T15:29:00Z"));
+    // The archive holds the observed grid at the predicted hour. A forecast
+    // request must not read it, or the map would show today's AQI as a forecast.
+    const archive = memoryArchive({
+      [airArchiveKey("combined", expectedAirFrameHour(new Date()))]: ARCHIVED_BYTES,
+    });
+    const requested: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        requested.push(url);
+        return Promise.resolve(gribResponse(21));
+      }),
+    );
+    const response = await proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame?kind=forecast-today", { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache(), airFrames: archive },
+    );
+    expect(response.status).toBe(200);
+    const frame = await readFrame(response.clone());
+    expect(frame.kind).toBe("forecast-today");
+    expect(new Uint8Array(await response.arrayBuffer())).not.toEqual(ARCHIVED_BYTES);
+    expect(requested[0]).toContain("US-261207-ForecastToday.grib2");
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();

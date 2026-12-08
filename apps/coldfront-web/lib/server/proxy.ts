@@ -4,6 +4,16 @@
  */
 
 import {
+  AIR_STATIONS_LOOKBACK_HOURS,
+  AIR_STATIONS_PARAMETERS,
+  airStationsCacheKey,
+  parseAirStations,
+  parseStationsBbox,
+  stationsBboxParam,
+  type AirStation,
+  type StationsBbox,
+} from "../airStations";
+import {
   AIR_FRAME_STRIDE,
   buildAirFrame,
   encodeAirFrame,
@@ -77,7 +87,7 @@ export const AIR_FRAME_REFRESH_MIN_MS = 5 * 60_000;
 const AIR_FRAME_HOUR_HEADER = "x-coldfront-air-hour";
 
 const MAP_TILE_PATH = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/;
-const AIR_SAME_SITE_PATHS = new Set(["/api/air-frame", "/api/air-now"]);
+const AIR_SAME_SITE_PATHS = new Set(["/api/air-frame", "/api/air-now", "/api/air-stations"]);
 /** Worker Cache API routes: AirNow observations plus Open-Meteo air quality. */
 const EDGE_CACHE_PATHS = new Set(["/api/air-now", "/api/air-quality"]);
 
@@ -114,7 +124,7 @@ export interface Upstream {
   cacheControl: string;
 }
 
-export type UpstreamKind = "json" | "png" | "grib2";
+export type UpstreamKind = "json" | "png" | "grib2" | "stations";
 
 export type ApiPlan =
   | { type: "ignore" }
@@ -188,6 +198,13 @@ export function planApi(
     if (!pollutant) return text(400, "unknown air pollutant");
     return upstream(AIR_FRAME_UPSTREAMS[pollutant], airNowBrowserCacheControl(), "grib2");
   }
+  if (path === "/api/air-stations") {
+    // Monitor observations: key required, and each request spends AirNow quota.
+    const bbox = parseStationsBbox(url.searchParams.get("bbox"));
+    if (!bbox) return text(400, "bbox=west,south,east,north is required");
+    if (!airnowKey) return text(404, "air quality observations unavailable");
+    return upstream(airStationsUpstreamUrl(bbox, airnowKey), airNowBrowserCacheControl(), "stations");
+  }
   if (path === "/api/air-now") {
     const latitude = numberParam(url, "latitude", -90, 90);
     const longitude = numberParam(url, "longitude", -180, 180);
@@ -250,6 +267,9 @@ export async function proxyApi(
   }
   if (plan.kind === "grib2") {
     return serveAirFrame(requestUrl, plan.upstream.url, context, new Date(), airFramePollutant(requestUrl) ?? "combined");
+  }
+  if (plan.kind === "stations") {
+    return serveAirStations(requestUrl, plan.upstream.url, context);
   }
 
   const airNowPath = requestUrl.pathname === "/api/air-now";
@@ -319,6 +339,69 @@ export async function proxyApi(
     return client;
   }
   return new Response(upstreamResponse.body, { status: upstreamResponse.status, headers });
+}
+
+/**
+ * Serve trimmed monitor observations for one viewport.
+ * One upstream read and one Worker Cache API slot per box and UTC hour: the
+ * observation quota is about 500 requests/hour/key, so it must never run per
+ * frame or per animation step. A missing key never reaches AirNow.
+ */
+export async function serveAirStations(
+  requestUrl: URL,
+  upstreamUrl: string,
+  context?: ProxyContext,
+): Promise<Response> {
+  const bbox = parseStationsBbox(requestUrl.searchParams.get("bbox"));
+  if (!bbox) {
+    return new Response("bbox=west,south,east,north is required", {
+      status: 400,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  const edgeCache = resolveEdgeCache(context);
+  const hourSec = Math.floor(Date.now() / 3_600_000);
+  const cacheKey = airStationsCacheKey(requestUrl, bbox, hourSec);
+  if (edgeCache) {
+    const hit = await edgeCache.match(cacheKey);
+    if (hit) {
+      const headers = new Headers(hit.headers);
+      headers.set("cache-control", airNowBrowserCacheControl());
+      return new Response(hit.body, { status: hit.status, headers });
+    }
+  }
+
+  let stations: AirStation[];
+  try {
+    const response = await fetch(upstreamUrl, {
+      headers: { "user-agent": USER_AGENT, accept: "application/json" },
+      redirect: "follow",
+    });
+    if (!response.ok) return airStationsUnavailable(response.status === 429 ? 429 : 502);
+    stations = parseAirStations(await response.json());
+  } catch {
+    return airStationsUnavailable(502);
+  }
+
+  const body = JSON.stringify({ stations });
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": AIRNOW_CACHE_CONTROL,
+    vary: "Origin",
+  };
+  const stored = new Response(body, { headers });
+  if (edgeCache) await edgeCache.put(cacheKey, stored.clone());
+  return new Response(body, {
+    status: 200,
+    headers: { ...headers, "cache-control": airNowBrowserCacheControl() },
+  });
+}
+
+function airStationsUnavailable(status: 429 | 502): Response {
+  return new Response(status === 429 ? "air quality observations rate limited" : "air quality observations unavailable", {
+    status,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
 }
 
 /**
@@ -576,6 +659,39 @@ function numberParam(url: URL, name: string, min: number, max: number): number |
   const value = Number(raw);
   if (!Number.isFinite(value) || value < min || value > max) return null;
   return value;
+}
+
+/** AirNow's `/aq/data/` stamp: `YYYY-MM-DDTHH` in UTC. */
+function airNowStamp(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return (
+    `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}` +
+    `T${pad(date.getUTCHours())}`
+  );
+}
+
+/** One observations request for a viewport. The key must never reach a log or a client. */
+export function airStationsUpstreamUrl(
+  bbox: StationsBbox,
+  airnowKey: string,
+  now: Date = new Date(),
+): string {
+  const hourMs = 3_600_000;
+  const endHour = Math.floor(now.getTime() / hourMs) * hourMs + hourMs;
+  // The configured lookback plus one hour: late posts for the current hour still count.
+  const startHour = endHour - (AIR_STATIONS_LOOKBACK_HOURS + 1) * hourMs;
+  const target = new URL("https://www.airnowapi.org/aq/data/");
+  target.searchParams.set("startDate", airNowStamp(new Date(startHour)));
+  target.searchParams.set("endDate", airNowStamp(new Date(endHour)));
+  target.searchParams.set("parameters", AIR_STATIONS_PARAMETERS);
+  target.searchParams.set("BBOX", stationsBboxParam(bbox));
+  target.searchParams.set("dataType", "A");
+  target.searchParams.set("format", "application/json");
+  target.searchParams.set("verbose", "1");
+  target.searchParams.set("monitorType", "0");
+  target.searchParams.set("includerawconcentrations", "0");
+  target.searchParams.set("API_KEY", airnowKey);
+  return target.toString();
 }
 
 function acceptFor(kind: UpstreamKind): string {

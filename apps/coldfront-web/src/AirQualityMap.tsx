@@ -37,9 +37,11 @@ import {
   RADAR_STAGE_GESTURE,
 } from "./radarGestures";
 import {
+  AIR_STATION_DIALOG_DESC_ID,
   AIR_STATION_DIALOG_TITLE_ID,
   airArchiveSliderAriaValueText,
   airStationListButtonLabel,
+  restoreStationDetailFocus,
 } from "./airStationA11y";
 import { airStationSiteKey, stationHitsForView } from "./airStationMap";
 import { pinCssAt } from "./radarPin";
@@ -137,7 +139,9 @@ export function AirQualityMap({
   } | null>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const stationDetailTriggerRef = useRef<HTMLElement | null>(null);
+  const stationDialogRef = useRef<HTMLDivElement>(null);
   const stationDialogCloseRef = useRef<HTMLButtonElement>(null);
+  const monitorsSummaryRef = useRef<HTMLElement>(null);
   const [frameCoverage, setFrameCoverage] = useState(true);
   const [ready, setReady] = useState(false);
   const zoomRef = useRef(zoom);
@@ -296,12 +300,16 @@ export function AirQualityMap({
     }, ms);
   };
 
-  const closeStationDetail = useCallback(() => {
+  const closeStationDetail = useCallback((options?: { restoreFocus?: boolean }) => {
+    const restoreFocus = options?.restoreFocus ?? false;
     const trigger = stationDetailTriggerRef.current;
     setStationDetail(null);
     stationDetailTriggerRef.current = null;
-    if (trigger && trigger.isConnected) {
-      trigger.focus();
+    if (restoreFocus) {
+      restoreStationDetailFocus(trigger, {
+        listSummary: monitorsSummaryRef.current,
+        mapStage: stageRef.current,
+      });
     }
   }, []);
 
@@ -1007,13 +1015,17 @@ export function AirQualityMap({
   useEffect(() => {
     if (!stationDetail) return undefined;
     stationDialogCloseRef.current?.focus();
+    const dialog = stationDialogRef.current;
+    if (!dialog) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (event.defaultPrevented) return;
+      if (!dialog.contains(document.activeElement)) return;
       event.preventDefault();
-      closeStationDetail();
+      closeStationDetail({ restoreFocus: true });
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    dialog.addEventListener("keydown", onKeyDown);
+    return () => dialog.removeEventListener("keydown", onKeyDown);
   }, [stationDetail, closeStationDetail]);
 
   const renderStationDialog = (positioned: boolean) => {
@@ -1022,13 +1034,19 @@ export function AirQualityMap({
     const onMap = positioned && x !== null && y !== null;
     const inList = !positioned && x === null && y === null;
     if (!onMap && !inList) return null;
+    const detailLine = [station.state, `AQI ${station.aqi}`, station.parameter]
+      .filter(Boolean)
+      .join(" · ");
     return (
       <div
+        ref={stationDialogRef}
         role="dialog"
-        aria-modal="true"
         aria-labelledby={AIR_STATION_DIALOG_TITLE_ID}
+        aria-describedby={AIR_STATION_DIALOG_DESC_ID}
         className={
-          onMap ? "air-station-popover air-station-dialog" : "air-station-dialog air-station-dialog-inline"
+          onMap
+            ? "air-station-popover air-station-dialog"
+            : "air-station-popover air-station-dialog air-station-dialog-inline"
         }
         style={onMap ? { left: `${x}px`, top: `${y}px` } : undefined}
       >
@@ -1037,14 +1055,12 @@ export function AirQualityMap({
           type="button"
           className="air-station-close"
           aria-label="Close monitor details"
-          onClick={closeStationDetail}
+          onClick={() => closeStationDetail({ restoreFocus: true })}
         >
           ×
         </button>
         <strong id={AIR_STATION_DIALOG_TITLE_ID}>{station.name}</strong>
-        <span>
-          {[station.state, `AQI ${station.aqi}`, station.parameter].filter(Boolean).join(" · ")}
-        </span>
+        <span id={AIR_STATION_DIALOG_DESC_ID}>{detailLine}</span>
         {station.observedAt ? <span>{station.observedAt} UTC</span> : null}
       </div>
     );
@@ -1159,7 +1175,7 @@ export function AirQualityMap({
       ) : null}
       {stations.length > 0 ? (
         <details className="air-monitors">
-          <summary className="air-monitors-summary">
+          <summary ref={monitorsSummaryRef} className="air-monitors-summary" tabIndex={-1}>
             Monitors in view ({monitorsInView.length})
           </summary>
           <ul className="air-monitors-list">

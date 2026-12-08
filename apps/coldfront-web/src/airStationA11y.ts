@@ -4,6 +4,28 @@ import { airArchiveHourLabel } from "../lib/airArchive";
 import type { AirStation } from "../lib/airStations";
 
 export const AIR_STATION_DIALOG_TITLE_ID = "air-station-dialog-title";
+export const AIR_STATION_DIALOG_DESC_ID = "air-station-dialog-desc";
+
+export type StationDetailFocusFallbacks = {
+  listSummary: HTMLElement | null;
+  mapStage: HTMLElement | null;
+};
+
+/** After Escape or Close: trigger first, then list summary, then the map stage. */
+export function restoreStationDetailFocus(
+  trigger: HTMLElement | null,
+  fallbacks: StationDetailFocusFallbacks,
+): void {
+  if (trigger?.isConnected) {
+    trigger.focus();
+    return;
+  }
+  if (fallbacks.listSummary?.isConnected) {
+    fallbacks.listSummary.focus();
+    return;
+  }
+  fallbacks.mapStage?.focus();
+}
 
 /** Visible label and screen-reader name for a monitor list button. */
 export function airStationListButtonLabel(station: AirStation): string {

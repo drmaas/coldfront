@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  AIR_STATION_DIALOG_DESC_ID,
   AIR_STATION_DIALOG_TITLE_ID,
   airArchiveSliderAriaValueText,
   airStationListButtonLabel,
+  restoreStationDetailFocus,
 } from "./airStationA11y";
 import type { AirStation } from "../lib/airStations";
 
@@ -37,14 +39,36 @@ describe("airStationA11y helpers", () => {
     const hour = Date.UTC(2026, 0, 1, 14) / 1000;
     expect(airArchiveSliderAriaValueText(hour, [hour])).toContain("14:00 UTC");
   });
+
+  it("restores focus to fallbacks when the trigger node unmounted", () => {
+    let focused: string | null = null;
+    const summary = {
+      isConnected: true,
+      focus: () => {
+        focused = "summary";
+      },
+    } as unknown as HTMLElement;
+    restoreStationDetailFocus(null, {
+      listSummary: summary,
+      mapStage: null,
+    });
+    expect(focused).toBe("summary");
+  });
 });
 
 describe("AirQualityMap markup", () => {
-  it("exposes monitor details as a dialog tied to the station name", () => {
+  it("exposes monitor details as a non-modal dialog with name and description", () => {
     expect(mapSource).toContain('role="dialog"');
+    expect(mapSource).not.toContain('aria-modal="true"');
     expect(mapSource).toContain("aria-labelledby={AIR_STATION_DIALOG_TITLE_ID}");
+    expect(mapSource).toContain("aria-describedby={AIR_STATION_DIALOG_DESC_ID}");
     expect(mapSource).toContain("id={AIR_STATION_DIALOG_TITLE_ID}");
+    expect(mapSource).toContain("id={AIR_STATION_DIALOG_DESC_ID}");
+    expect(mapSource).toContain("air-station-popover air-station-dialog air-station-dialog-inline");
+    expect(mapSource).toContain('restoreFocus: true');
+    expect(mapSource).toContain("dialog.addEventListener(\"keydown\"");
     expect(AIR_STATION_DIALOG_TITLE_ID).toBe("air-station-dialog-title");
+    expect(AIR_STATION_DIALOG_DESC_ID).toBe("air-station-dialog-desc");
     expect(mapSource).toContain("Monitors in view");
     expect(mapSource).toContain("aria-valuetext={archiveSliderValueText}");
   });

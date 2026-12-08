@@ -496,15 +496,6 @@ a { color: inherit; text-decoration: none; }
 .air-hours input { width: 100%; }
 .air-hours span { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .air-frame-note { color: var(--muted-strong); }
-.air-station-dialog-inline {
-  position: relative;
-  z-index: 0;
-  transform: none;
-  margin-top: 8px;
-  max-width: none;
-  width: 100%;
-  box-shadow: none;
-}
 .air-monitors {
   margin-top: 10px;
   font-size: 12px;
@@ -559,6 +550,15 @@ a { color: inherit; text-decoration: none; }
 }
 .air-station-popover strong { font-size: 12px; }
 .air-station-popover span { color: var(--muted-strong); }
+.air-station-popover.air-station-dialog-inline {
+  position: relative;
+  z-index: 0;
+  transform: none;
+  margin-top: 8px;
+  max-width: none;
+  width: 100%;
+  box-shadow: none;
+}
 .air-station-close {
   position: absolute;
   top: 2px;

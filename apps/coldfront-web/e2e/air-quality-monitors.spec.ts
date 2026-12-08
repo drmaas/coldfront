@@ -91,6 +91,41 @@ test.describe("AirNow monitor accessibility", () => {
     await expect(firstMonitor).toBeFocused();
   });
 
+  test("Escape closes the dialog only when focus is inside it", async ({ page }) => {
+    await openAirMap(page);
+    const location = page.getByRole("combobox");
+    await location.focus();
+    await page.locator(".air-monitor-row").first().click();
+    const dialog = page.getByRole("dialog", { name: /St\. Paul/i });
+    await expect(dialog).toBeVisible();
+    await location.focus();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Close monitor details" }).focus();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  });
+
+  test("panning dismisses the dialog without stealing focus from the location field", async ({
+    page,
+  }) => {
+    await openAirMap(page);
+    const location = page.getByRole("combobox");
+    await page.locator(".air-monitor-row").first().click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await location.focus();
+    await expect(location).toBeFocused();
+    await page.evaluate(() => {
+      const stage = document.querySelector(".radar-card .radar-stage");
+      stage?.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }),
+      );
+    });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(location).toBeFocused();
+  });
+
   test("heatmap-only mode hides the monitor list without errors when air-stations is unavailable", async ({
     page,
   }) => {
@@ -111,13 +146,12 @@ test.describe("AirNow monitor accessibility", () => {
     await expect(page.locator("text=Air quality map unavailable")).toHaveCount(0);
   });
 
-  test("passes axe on the air map card with monitors loaded", async ({ page }) => {
+  test("passes axe on the open monitor list and details dialog", async ({ page }) => {
     await openAirMap(page);
-    await page.locator(".air-monitors-summary").click();
-    const results = await new AxeBuilder({ page })
-      .include(".radar-card")
-      .disableRules(["color-contrast"])
-      .analyze();
+    await page.locator(".air-monitor-row").first().click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const results = await new AxeBuilder({ page }).include(".air-monitors").analyze();
     expect(results.violations).toEqual([]);
   });
 });

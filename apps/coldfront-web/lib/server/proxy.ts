@@ -3,7 +3,13 @@
  * The MapTiler and AirNow keys stay on the server. Callers must not echo upstream URLs.
  */
 
-import { AIR_FRAME_STRIDE, buildAirFrame, encodeAirFrame } from "../airFrame";
+import {
+  AIR_FRAME_STRIDE,
+  buildAirFrame,
+  encodeAirFrame,
+  isAirPollutant,
+  type AirPollutant,
+} from "../airFrame";
 import { AIR_QUALITY_BASE, maptilerStyle, roundAirCoordinates } from "../domain";
 import { GRIB2_MAX_MESSAGE_BYTES } from "../grib2";
 import {
@@ -38,6 +44,24 @@ export function airNowBrowserCacheControl(now: Date = new Date()): string {
 /** AirNow's national combined-AQI grid: about 2.5 km, one file per hour, no key. */
 export const AIR_FRAME_UPSTREAM =
   "https://files.airnowtech.org/airnow/today/current_combined.grib2";
+/**
+ * AirNow publishes the same national grid per pollutant, unkeyed and in the same
+ * simple packing. Sizes measured 2026-12-08: 2.7 MB PM2.5, 2.9 MB ozone, 1.6 MB PM10.
+ */
+export const AIR_FRAME_UPSTREAMS: Record<AirPollutant, string> = {
+  combined: AIR_FRAME_UPSTREAM,
+  pm25: "https://files.airnowtech.org/airnow/today/current_pm25.grib2",
+  ozone: "https://files.airnowtech.org/airnow/today/current_ozone.grib2",
+  pm10: "https://files.airnowtech.org/airnow/today/current_pm10.grib2",
+};
+
+/** `combined` when the parameter is absent; null when it names no known grid. */
+export function airFramePollutant(url: URL): AirPollutant | null {
+  const raw = url.searchParams.get("pollutant");
+  if (raw === null || raw.trim() === "") return "combined";
+  const value = raw.trim();
+  return isAirPollutant(value) ? value : null;
+}
 /** Cap before decode. The live file is about 3.1 MB. */
 export const AIR_FRAME_MAX_BYTES = GRIB2_MAX_MESSAGE_BYTES;
 /**
@@ -159,8 +183,10 @@ export function planApi(
     return upstream(target.toString(), "public, max-age=1800", "json");
   }
   if (path === "/api/air-frame") {
-    // The GRIB2 grid is a public file: no API key, so the heatmap works without one.
-    return upstream(AIR_FRAME_UPSTREAM, airNowBrowserCacheControl(), "grib2");
+    // The GRIB2 grids are public files: no API key, so the heatmap works without one.
+    const pollutant = airFramePollutant(url);
+    if (!pollutant) return text(400, "unknown air pollutant");
+    return upstream(AIR_FRAME_UPSTREAMS[pollutant], airNowBrowserCacheControl(), "grib2");
   }
   if (path === "/api/air-now") {
     const latitude = numberParam(url, "latitude", -90, 90);
@@ -223,7 +249,7 @@ export async function proxyApi(
     });
   }
   if (plan.kind === "grib2") {
-    return serveAirFrame(requestUrl, plan.upstream.url, context);
+    return serveAirFrame(requestUrl, plan.upstream.url, context, new Date(), airFramePollutant(requestUrl) ?? "combined");
   }
 
   const airNowPath = requestUrl.pathname === "/api/air-now";
@@ -305,11 +331,19 @@ export function expectedAirFrameHour(now: Date = new Date()): number {
   return Math.floor(ms / 1000);
 }
 
-/** Cache API key for one frame slot. The slot is the data hour, never the wall clock. */
-export function airFrameCacheKey(requestUrl: URL | string, hourSec: number): Request {
+/**
+ * Cache API key for one frame slot. The slot is the data hour, never the wall clock,
+ * and each pollutant keeps its own slot so switching layers cannot cross frames.
+ */
+export function airFrameCacheKey(
+  requestUrl: URL | string,
+  hourSec: number,
+  pollutant: AirPollutant = "combined",
+): Request {
   const key = new URL(String(requestUrl));
   key.pathname = "/api/air-frame";
   key.search = "";
+  key.searchParams.set("pollutant", pollutant);
   key.searchParams.set("hour", String(hourSec));
   return new Request(key.toString(), { method: "GET" });
 }
@@ -326,6 +360,7 @@ export async function serveAirFrame(
   upstreamUrl: string = AIR_FRAME_UPSTREAM,
   context?: ProxyContext,
   now: Date = new Date(),
+  pollutant: AirPollutant = "combined",
 ): Promise<Response> {
   const edgeCache = resolveEdgeCache(context);
   const slot = expectedAirFrameHour(now);
@@ -334,16 +369,16 @@ export async function serveAirFrame(
     // accept the neighbouring hours; only the older one is served as stale.
     const step = AIR_FRAME_SLOT_MS / 1000;
     for (const hour of [slot, slot + step, slot - step]) {
-      const hit = await edgeCache.match(airFrameCacheKey(requestUrl, hour));
+      const hit = await edgeCache.match(airFrameCacheKey(requestUrl, hour, pollutant));
       if (!hit) continue;
       if (hour >= slot) return publicAirFrame(hit);
-      requestAirFrameRefresh(requestUrl, upstreamUrl, context, slot, now);
+      requestAirFrameRefresh(requestUrl, upstreamUrl, context, slot, now, pollutant);
       return publicAirFrame(hit);
     }
   }
   try {
-    const built = await buildAirFrameBody(upstreamUrl);
-    return await storeAirFrame(requestUrl, context, built, now);
+    const built = await buildAirFrameBody(upstreamUrl, pollutant);
+    return await storeAirFrame(requestUrl, context, built, now, pollutant);
   } catch {
     return airFrameUnavailable();
   }
@@ -354,9 +389,12 @@ interface BuiltAirFrame {
   hourSec: number;
 }
 
-async function buildAirFrameBody(upstreamUrl: string): Promise<BuiltAirFrame> {
+async function buildAirFrameBody(
+  upstreamUrl: string,
+  pollutant: AirPollutant = "combined",
+): Promise<BuiltAirFrame> {
   const bytes = await fetchAirFrameBytes(upstreamUrl);
-  const frame = buildAirFrame(bytes, AIR_FRAME_STRIDE);
+  const frame = buildAirFrame(bytes, AIR_FRAME_STRIDE, pollutant);
   return { compressed: await gzipBytes(encodeAirFrame(frame)), hourSec: frame.hourSec };
 }
 
@@ -388,6 +426,7 @@ async function storeAirFrame(
   context: ProxyContext | undefined,
   built: BuiltAirFrame,
   now: Date,
+  pollutant: AirPollutant = "combined",
 ): Promise<Response> {
   const response = airFrameResponse(built, now);
   const edgeCache = resolveEdgeCache(context);
@@ -398,7 +437,7 @@ async function storeAirFrame(
     let freshest: Response | undefined;
     let freshestHour = 0;
     for (const slot of slots) {
-      const existing = await edgeCache.match(airFrameCacheKey(requestUrl, slot));
+      const existing = await edgeCache.match(airFrameCacheKey(requestUrl, slot, pollutant));
       const hour = Number(existing?.headers.get(AIR_FRAME_HOUR_HEADER) ?? 0);
       if (existing && hour >= freshestHour) {
         freshest = existing;
@@ -408,14 +447,14 @@ async function storeAirFrame(
     // Never replace a newer frame with an older one.
     if (freshest && freshestHour >= built.hourSec) return publicAirFrame(freshest);
     for (const slot of slots) {
-      await edgeCache.put(airFrameCacheKey(requestUrl, slot), response.clone());
+      await edgeCache.put(airFrameCacheKey(requestUrl, slot, pollutant), response.clone());
     }
   }
   return publicAirFrame(response);
 }
 
-/** Refresh throttle is per isolate and per slot; upstream is only read once in a while. */
-const frameRefreshAt = new Map<number, number>();
+/** Refresh throttle is per isolate, per pollutant, and per slot. */
+const frameRefreshAt = new Map<string, number>();
 
 function requestAirFrameRefresh(
   requestUrl: URL,
@@ -423,13 +462,15 @@ function requestAirFrameRefresh(
   context: ProxyContext | undefined,
   slot: number,
   now: Date,
+  pollutant: AirPollutant = "combined",
 ): void {
-  const last = frameRefreshAt.get(slot) ?? 0;
+  const throttleKey = `${pollutant}:${slot}`;
+  const last = frameRefreshAt.get(throttleKey) ?? 0;
   if (now.getTime() - last < AIR_FRAME_REFRESH_MIN_MS) return;
-  frameRefreshAt.set(slot, now.getTime());
+  frameRefreshAt.set(throttleKey, now.getTime());
   const task = (async () => {
-    const built = await buildAirFrameBody(upstreamUrl);
-    await storeAirFrame(requestUrl, context, built, new Date());
+    const built = await buildAirFrameBody(upstreamUrl, pollutant);
+    await storeAirFrame(requestUrl, context, built, new Date(), pollutant);
   })().catch(() => {
     // Keep serving the stale frame; the next request retries after the throttle.
   });

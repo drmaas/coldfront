@@ -152,6 +152,19 @@ describe("api proxy", () => {
       expect(frame.upstream.headers["user-agent"]).toBe(USER_AGENT);
     }
 
+    for (const [name, file] of [
+      ["pm25", "current_pm25.grib2"],
+      ["ozone", "current_ozone.grib2"],
+      ["pm10", "current_pm10.grib2"],
+    ] as const) {
+      const plan = planApi(new URL(`https://coldfront.local/api/air-frame?pollutant=${name}`), undefined);
+      expect(plan.type).toBe("upstream");
+      if (plan.type === "upstream") expect(plan.upstream.url).toContain(file);
+    }
+    expect(
+      planApi(new URL("https://coldfront.local/api/air-frame?pollutant=co"), undefined),
+    ).toMatchObject({ type: "response", status: 400 });
+
     const missingObs = planApi(
       new URL("https://coldfront.local/api/air-now?latitude=45.071&longitude=-92.9391"),
       undefined,
@@ -204,6 +217,39 @@ describe("api proxy", () => {
     expect([...frame.cells]).toEqual([28, 32, 60, 64]);
     expect(frame.hourSec).toBe(Date.UTC(2026, 11, 7, 14) / 1000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("serves each pollutant grid from its own upstream and cache slot", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-07T15:29:00Z"));
+    const requested: string[] = [];
+    const fetchMock = vi.fn((url: string) => {
+      requested.push(url);
+      return Promise.resolve(gribResponse(14));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const frame = (query: string) =>
+      proxyApi(
+        new Request(`https://coldfront.fyi/api/air-frame${query}`, { headers: ORIGIN }),
+        undefined,
+        { edgeCache },
+      );
+
+    expect((await readFrame(await frame(""))).pollutant).toBe("combined");
+    expect((await readFrame(await frame("?pollutant=pm25"))).pollutant).toBe("pm25");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requested[0]).toContain("current_combined.grib2");
+    expect(requested[1]).toContain("current_pm25.grib2");
+
+    // Switching back to combined reuses its own slot, not the PM2.5 frame.
+    expect((await readFrame(await frame("?pollutant=combined"))).pollutant).toBe("combined");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      await edgeCache.match(
+        airFrameCacheKey("https://coldfront.fyi/api/air-frame", expectedAirFrameHour(new Date()), "pm25"),
+      ),
+    ).toBeDefined();
   });
 
   it("serves the second request from the data-hour slot without a second fetch", async () => {

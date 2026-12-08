@@ -104,7 +104,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/forecast?latitude&longitude` | Open-Meteo forecast | `public, max-age=300` |
 | `/api/alerts?latitude&longitude` | `api.weather.gov` active alerts | `public, max-age=60` |
 | `/api/air-quality?latitude&longitude` | Open-Meteo air quality (`air-quality-api.open-meteo.com`). Successes use Worker Cache API for 1800s (coords rounded like AirNow). | `public, max-age=1800` |
-| `/api/air-frame` | AirNow GRIB2 grid (`files.airnowtech.org/airnow/today/current_combined.grib2`, no key) decoded to an AQI frame, gzipped, `application/octet-stream`. Cap 6 MB. One Worker Cache API slot per data hour, served stale while a background refresh runs. Failures are `no-store`. See [AQI heatmap frame](#aqi-heatmap-frame). | `public, max-age=` remaining UTC hour (60–3600) |
+| `/api/air-frame?pollutant=` | AirNow GRIB2 grid (`files.airnowtech.org/airnow/today/current_{combined,pm25,ozone,pm10}.grib2`, no key) decoded to an AQI frame, gzipped, `application/octet-stream`. `combined` when the parameter is absent; an unknown value returns 400 `unknown air pollutant`. Cap 6 MB. One Worker Cache API slot per pollutant per data hour, served stale while a background refresh runs. Failures are `no-store`. See [AQI heatmap frame](#aqi-heatmap-frame). | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/air-now?latitude&longitude` | AirNow current observations JSON (coords rounded like Open-Meteo air). Successes use Worker Cache API for one hour. Non-OK responses are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/map/{z}/{x}/{y}.png` | MapTiler `dataviz-v4-light` PNG (`dataviz-v4-dark` when `?dark=1`). The client appends its own `?v=` tile-cache token. | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |
@@ -119,14 +119,16 @@ Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/
 
 ### AQI heatmap frame
 
-`/api/air-frame` fetches the national combined-AQI GRIB2 grid, decodes simple packing (data representation template 0) with its bitmap, keeps the largest value of each 4×4 block (about 10 km), and quantises each cell to one byte. It then gzips the frame (about 33 KB) and serves it with `Content-Encoding: gzip`.
+`/api/air-frame` fetches one national GRIB2 grid, decodes simple packing (data representation template 0) with its bitmap, keeps the largest value of each 4×4 block (about 10 km), and quantises each cell to one byte. It then gzips the frame (about 33 KB) and serves it with `Content-Encoding: gzip`.
 
-Header (31 bytes, then `width × height` cells):
+`?pollutant=combined` (the default) reads `current_combined.grib2`. `pm25`, `ozone`, and `pm10` read `current_pm25.grib2`, `current_ozone.grib2`, and `current_pm10.grib2`; those files carry the AQI for that pollutant on the same grid with the same packing. An unknown pollutant is a 400 and never reaches AirNow. The pollutant is part of the cache key, so two layers never share a slot.
+
+Header (32 bytes, then `width × height` cells):
 
 | Offset | Type | Field |
 | --- | --- | --- |
 | 0 | 4 bytes | magic `CFAF` |
-| 4 | u8 | version, currently 1 |
+| 4 | u8 | version, currently 2 (v1 is still read) |
 | 5 | u16 | width |
 | 7 | u16 | height |
 | 9 | f32 | west |
@@ -135,7 +137,8 @@ Header (31 bytes, then `width × height` cells):
 | 21 | f32 | north |
 | 25 | u16 | `aqiMax`: the AQI at bucket 255 |
 | 27 | u32 | data hour, epoch seconds floored to the hour |
-| 31 | bytes | one bucket per cell, row 0 = north |
+| 31 | u8 | pollutant: 1 combined, 2 PM2.5, 3 ozone, 4 PM10 |
+| 32 | bytes | one bucket per cell, row 0 = north |
 
 Bucket 0 means no data (bitmap-masked, outside coverage). Buckets 1–255 span `0…aqiMax`, so `aqiMax` stays 255 while every value fits the legend and rises only on extreme days; the client maps a bucket back with `aqiForBucket`. Values are exact while `aqiMax` is 255 and about 2 AQI per step at 500.
 
@@ -151,7 +154,7 @@ Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatib
 4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page. A non-OK air-quality response or JSON that fails `parseAirQuality` marks the air section unavailable and leaves the forecast on screen. A usable AirNow observation replaces only `air.current`; a missing key, empty list, or failed observation keeps the Open-Meteo current.
 5. `basemap` is `maptiler` only when `/api/config` says `maptiler`. Otherwise it is `none`.
 
-The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads one AQI frame from `/api/air-frame` and paints it under the pin, with the caption showing the frame's data hour. The frame is upscaled four times with bilinear smoothing and each AQI band carries its own opacity, so clean air reads as a wash over the basemap while the warning bands stay strong; cells without a reading stay transparent and fade out at the edge of coverage.
+The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads one AQI frame from `/api/air-frame` and paints it under the pin, with the caption showing the frame's data hour. The frame is upscaled four times with bilinear smoothing and each AQI band carries its own opacity, so clean air reads as a wash over the basemap while the warning bands stay strong; cells without a reading stay transparent and fade out at the edge of coverage. A Combined / PM2.5 / Ozone / PM10 control above the legend switches the layer without reloading the basemap or pin; the caption names the shown pollutant and its data hour. A failed pollutant falls back to the combined grid with a note, and a failed combined frame keeps the last frame on screen.
 
 ## Radar
 

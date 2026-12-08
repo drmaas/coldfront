@@ -23,9 +23,18 @@ import {
   AIR_FRAME_STRIDE,
   buildAirFrame,
   encodeAirFrame,
+  isAirFrameKind,
   isAirPollutant,
+  type AirFrameKind,
   type AirPollutant,
 } from "../airFrame";
+import {
+  AIR_FRAME_UPSTREAM,
+  airFrameUpstreamUrl,
+  defaultAirFrameDate,
+  parseUtcDate,
+  utcDate,
+} from "../airFrameSource";
 import { AIR_QUALITY_BASE, maptilerStyle, roundAirCoordinates } from "../domain";
 import { GRIB2_MAX_MESSAGE_BYTES } from "../grib2";
 import {
@@ -57,19 +66,37 @@ export function airNowBrowserCacheControl(now: Date = new Date()): string {
   return `public, max-age=${airNowBrowserMaxAgeSec(now)}`;
 }
 
-/** AirNow's national combined-AQI grid: about 2.5 km, one file per hour, no key. */
-export const AIR_FRAME_UPSTREAM =
-  "https://files.airnowtech.org/airnow/today/current_combined.grib2";
-/**
- * AirNow publishes the same national grid per pollutant, unkeyed and in the same
- * simple packing. Sizes measured 2026-12-08: 2.7 MB PM2.5, 2.9 MB ozone, 1.6 MB PM10.
- */
-export const AIR_FRAME_UPSTREAMS: Record<AirPollutant, string> = {
-  combined: AIR_FRAME_UPSTREAM,
-  pm25: "https://files.airnowtech.org/airnow/today/current_pm25.grib2",
-  ozone: "https://files.airnowtech.org/airnow/today/current_ozone.grib2",
-  pm10: "https://files.airnowtech.org/airnow/today/current_pm10.grib2",
-};
+/** Upstream grids live in `airFrameSource`; re-exported for existing callers. */
+export { AIR_FRAME_UPSTREAM, AIR_FRAME_UPSTREAMS } from "../airFrameSource";
+
+/** `current` when the parameter is absent; null when it names no known grid. */
+export function airFrameKind(url: URL): AirFrameKind | null {
+  const raw = url.searchParams.get("kind");
+  if (raw === null || raw.trim() === "") return "current";
+  const value = raw.trim();
+  return isAirFrameKind(value) ? value : null;
+}
+
+/** `?date=YYYY-MM-DD` for the kind; the kind's default when the parameter is absent. */
+export function airFrameValidDate(
+  url: URL,
+  kind: AirFrameKind,
+  now: Date = new Date(),
+): string | null {
+  const raw = url.searchParams.get("date");
+  if (raw === null || raw.trim() === "") return defaultAirFrameDate(kind, now);
+  return parseUtcDate(raw);
+}
+
+/** Forecasts refresh hourly; a finished day's max grid never changes. */
+export function airFrameSourceCacheControl(
+  kind: AirFrameKind,
+  validDate: string,
+  now: Date = new Date(),
+): string {
+  if (kind === "daily-max" && validDate < utcDate(now)) return AIR_FRAME_ARCHIVE_CACHE_CONTROL;
+  return airNowBrowserCacheControl(now);
+}
 
 /** `combined` when the parameter is absent; null when it names no known grid. */
 export function airFramePollutant(url: URL): AirPollutant | null {
@@ -163,6 +190,7 @@ export function planApi(
   url: URL,
   maptilerKey: string | undefined,
   airnowKey?: string | undefined,
+  now: Date = new Date(),
 ): ApiPlan {
   const path = url.pathname;
   if (!path.startsWith("/api/")) return { type: "ignore" };
@@ -227,11 +255,22 @@ export function planApi(
   }
   if (path === "/api/air-frame") {
     // The GRIB2 grids are public files: no API key, so the heatmap works without one.
+    const kind = airFrameKind(url);
+    if (!kind) return text(400, "unknown air frame kind");
     const pollutant = airFramePollutant(url);
     if (!pollutant) return text(400, "unknown air pollutant");
+    if (kind !== "current" && pollutant !== "combined") {
+      return text(400, "pollutant forecasts are not published");
+    }
     // An archived hour is validated before any bucket or upstream call.
     if (airFrameArchiveHour(url) === "invalid") return text(400, "hour must be YYYYMMDDHH");
-    return upstream(AIR_FRAME_UPSTREAMS[pollutant], airNowBrowserCacheControl(), "grib2");
+    const validDate = airFrameValidDate(url, kind, now);
+    if (!validDate) return text(400, "date must be YYYY-MM-DD");
+    return upstream(
+      airFrameUpstreamUrl(kind, validDate, pollutant),
+      airFrameSourceCacheControl(kind, validDate, now),
+      "grib2",
+    );
   }
   if (path === "/api/air-stations") {
     // Monitor observations: key required, and each request spends AirNow quota.
@@ -460,11 +499,15 @@ export function airFrameCacheKey(
   requestUrl: URL | string,
   hourSec: number,
   pollutant: AirPollutant = "combined",
+  kind: AirFrameKind = "current",
+  validDate?: string,
 ): Request {
   const key = new URL(String(requestUrl));
   key.pathname = "/api/air-frame";
   key.search = "";
   key.searchParams.set("pollutant", pollutant);
+  key.searchParams.set("kind", kind);
+  if (validDate) key.searchParams.set("date", validDate);
   key.searchParams.set("hour", String(hourSec));
   return new Request(key.toString(), { method: "GET" });
 }
@@ -487,6 +530,11 @@ export async function serveAirFrame(
   if (archiveHour === "invalid") return airFrameHourInvalid();
   if (archiveHour !== null) return serveArchivedAirFrame(archiveHour, pollutant, context);
 
+  // A forecast or max grid keeps its own slot per kind and valid date, so two
+  // dates can never share a frame.
+  const kind = airFrameKind(requestUrl) ?? "current";
+  const validDate = airFrameValidDate(requestUrl, kind, now) ?? defaultAirFrameDate(kind, now);
+  const cacheControl = airFrameSourceCacheControl(kind, validDate, now);
   const edgeCache = resolveEdgeCache(context);
   const slot = expectedAirFrameHour(now);
   if (edgeCache) {
@@ -494,10 +542,21 @@ export async function serveAirFrame(
     // accept the neighbouring hours; only the older one is served as stale.
     const step = AIR_FRAME_SLOT_MS / 1000;
     for (const hour of [slot, slot + step, slot - step]) {
-      const hit = await edgeCache.match(airFrameCacheKey(requestUrl, hour, pollutant));
+      const hit = await edgeCache.match(
+        airFrameCacheKey(requestUrl, hour, pollutant, kind, validDate),
+      );
       if (!hit) continue;
       if (hour >= slot) return publicAirFrame(hit);
-      requestAirFrameRefresh(requestUrl, upstreamUrl, context, slot, now, pollutant);
+      requestAirFrameRefresh(
+        requestUrl,
+        upstreamUrl,
+        context,
+        slot,
+        now,
+        pollutant,
+        kind,
+        validDate,
+      );
       return publicAirFrame(hit);
     }
   }
@@ -517,9 +576,21 @@ export async function serveAirFrame(
     }
   }
   try {
-    const built = await buildAirFrameFromUpstream(upstreamUrl, pollutant);
-    return await storeAirFrame(requestUrl, context, built, now, pollutant);
-  } catch {
+    const built = await buildAirFrameFromUpstream(upstreamUrl, pollutant, kind);
+    return await storeAirFrame(
+      requestUrl,
+      context,
+      built,
+      now,
+      pollutant,
+      kind,
+      validDate,
+      cacheControl,
+    );
+  } catch (error) {
+    // A grid AirNow has not published yet is not an outage: the client keeps
+    // the layer it has and says the grid is missing.
+    if (error instanceof AirFrameUpstreamError && error.status === 404) return airFrameNotPublished();
     return airFrameUnavailable();
   }
 }
@@ -598,10 +669,19 @@ export interface BuiltAirFrame {
 export async function buildAirFrameFromUpstream(
   upstreamUrl: string,
   pollutant: AirPollutant = "combined",
+  kind: AirFrameKind = "current",
 ): Promise<BuiltAirFrame> {
   const bytes = await fetchAirFrameBytes(upstreamUrl);
-  const frame = buildAirFrame(bytes, AIR_FRAME_STRIDE, pollutant);
+  const frame = buildAirFrame(bytes, AIR_FRAME_STRIDE, pollutant, kind);
   return { compressed: await gzipBytes(encodeAirFrame(frame)), hourSec: frame.hourSec };
+}
+
+/** Upstream status, so a 404 can become "not published" instead of an outage. */
+export class AirFrameUpstreamError extends Error {
+  constructor(readonly status: number) {
+    super(`air frame upstream ${status}`);
+    this.name = "AirFrameUpstreamError";
+  }
 }
 
 async function fetchAirFrameBytes(url: string): Promise<Uint8Array> {
@@ -609,7 +689,7 @@ async function fetchAirFrameBytes(url: string): Promise<Uint8Array> {
     headers: { "user-agent": USER_AGENT, accept: "application/octet-stream" },
     redirect: "follow",
   });
-  if (!response.ok) throw new Error(`air frame upstream ${response.status}`);
+  if (!response.ok) throw new AirFrameUpstreamError(response.status);
   const declared = Number(response.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > AIR_FRAME_MAX_BYTES) {
     throw new Error("air frame is too large");
@@ -633,8 +713,11 @@ async function storeAirFrame(
   built: BuiltAirFrame,
   now: Date,
   pollutant: AirPollutant = "combined",
+  kind: AirFrameKind = "current",
+  validDate?: string,
+  cacheControl: string = airNowBrowserCacheControl(now),
 ): Promise<Response> {
-  const response = airFrameResponse(built, now);
+  const response = airFrameResponse(built, now, cacheControl);
   const edgeCache = resolveEdgeCache(context);
   if (edgeCache) {
     // The predicted slot and the frame's own hour, so a file stamped slightly
@@ -643,7 +726,9 @@ async function storeAirFrame(
     let freshest: Response | undefined;
     let freshestHour = 0;
     for (const slot of slots) {
-      const existing = await edgeCache.match(airFrameCacheKey(requestUrl, slot, pollutant));
+      const existing = await edgeCache.match(
+        airFrameCacheKey(requestUrl, slot, pollutant, kind, validDate),
+      );
       const hour = Number(existing?.headers.get(AIR_FRAME_HOUR_HEADER) ?? 0);
       if (existing && hour >= freshestHour) {
         freshest = existing;
@@ -653,7 +738,10 @@ async function storeAirFrame(
     // Never replace a newer frame with an older one.
     if (freshest && freshestHour >= built.hourSec) return publicAirFrame(freshest);
     for (const slot of slots) {
-      await edgeCache.put(airFrameCacheKey(requestUrl, slot, pollutant), response.clone());
+      await edgeCache.put(
+        airFrameCacheKey(requestUrl, slot, pollutant, kind, validDate),
+        response.clone(),
+      );
     }
   }
   return publicAirFrame(response);
@@ -669,27 +757,33 @@ function requestAirFrameRefresh(
   slot: number,
   now: Date,
   pollutant: AirPollutant = "combined",
+  kind: AirFrameKind = "current",
+  validDate?: string,
 ): void {
   const throttleKey = `${pollutant}:${slot}`;
   const last = frameRefreshAt.get(throttleKey) ?? 0;
   if (now.getTime() - last < AIR_FRAME_REFRESH_MIN_MS) return;
   frameRefreshAt.set(throttleKey, now.getTime());
   const task = (async () => {
-    const built = await buildAirFrameFromUpstream(upstreamUrl, pollutant);
-    await storeAirFrame(requestUrl, context, built, new Date(), pollutant);
+    const built = await buildAirFrameFromUpstream(upstreamUrl, pollutant, kind);
+    await storeAirFrame(requestUrl, context, built, new Date(), pollutant, kind, validDate);
   })().catch(() => {
     // Keep serving the stale frame; the next request retries after the throttle.
   });
   if (context?.waitUntil) context.waitUntil(task);
 }
 
-function airFrameResponse(built: BuiltAirFrame, now: Date): Response {
+function airFrameResponse(
+  built: BuiltAirFrame,
+  now: Date,
+  cacheControl: string = airNowBrowserCacheControl(now),
+): Response {
   return new Response(built.compressed, {
     status: 200,
     headers: {
       "content-type": "application/octet-stream",
       "content-encoding": "gzip",
-      "cache-control": airNowBrowserCacheControl(now),
+      "cache-control": cacheControl,
       vary: "Origin",
       [AIR_FRAME_HOUR_HEADER]: String(built.hourSec),
     },
@@ -709,6 +803,13 @@ function publicAirFrame(response: Response): Response {
 function airFrameUnavailable(): Response {
   return new Response("air quality map unavailable", {
     status: 502,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function airFrameNotPublished(): Response {
+  return new Response("grid not published", {
+    status: 404,
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
   });
 }

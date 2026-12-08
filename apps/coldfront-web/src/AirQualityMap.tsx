@@ -2,13 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { airArchiveHourLabel, airArchiveStamp } from "../lib/airArchive";
 import {
   airFrameHourLabel,
+  airFrameKindLabel,
   airPollutantLabel,
+  AIR_FRAME_KINDS,
   AIR_POLLUTANTS,
   aqiForBucket,
   readAirFrame,
   type AirFrame,
+  type AirFrameKind,
   type AirPollutant,
 } from "../lib/airFrame";
+import { shiftUtcDate, utcDate } from "../lib/airFrameSource";
 import {
   parseAirStations,
   type AirStation,
@@ -43,6 +47,8 @@ interface AirQualityMapProps {
   /** Shared with Weather; App owns pan/zoom across tab switches. */
   camera: Camera;
   onCameraSettle: (camera: Camera) => void;
+  /** Day picked in the daily-peak list; selects that day's max grid. */
+  maxDate?: string | null;
 }
 
 const SETTLE_MS = 50;
@@ -96,6 +102,7 @@ export function AirQualityMap({
   dark = false,
   camera,
   onCameraSettle,
+  maxDate = null,
 }: AirQualityMapProps) {
   const cardRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -109,6 +116,9 @@ export function AirQualityMap({
   const [frameHour, setFrameHour] = useState<number | null>(null);
   const [pollutant, setPollutant] = useState<AirPollutant>("combined");
   const [shownPollutant, setShownPollutant] = useState<AirPollutant>("combined");
+  const [kind, setKind] = useState<AirFrameKind>("current");
+  const [shownKind, setShownKind] = useState<AirFrameKind>("current");
+  const [dailyDate, setDailyDate] = useState<string | null>(maxDate);
   const [frameNote, setFrameNote] = useState<string | null>(null);
   /** Archived hours, oldest first. Empty hides the timeline (nothing archived yet). */
   const [archiveHours, setArchiveHours] = useState<number[]>([]);
@@ -135,6 +145,9 @@ export function AirQualityMap({
   const framesRef = useRef(new Map<string, FrameEntry>());
   const pollutantRef = useRef(pollutant);
   pollutantRef.current = pollutant;
+  const kindRef = useRef(kind);
+  kindRef.current = kind;
+  const dailyDateRef = useRef<string | null>(maxDate);
   const stationsRef = useRef<AirStation[]>([]);
   const stationHitsRef = useRef<Array<{ station: AirStation; x: number; y: number }>>([]);
   const stationsKeyRef = useRef("");
@@ -378,27 +391,40 @@ export function AirQualityMap({
     frameFetchedAtRef.current = entry.fetchedAt;
     setFrameHour(entry.frame.hourSec);
     setShownPollutant(entry.frame.pollutant);
+    setShownKind(entry.frame.kind);
     shownHourRef.current = hourSec;
     setShownHour(hourSec);
     setFrameStatusTracked("ready");
     scheduleDraw();
   };
 
+  /** Valid date requested for a kind; null lets the Worker use its own default. */
+  const dateForKind = (wanted: AirFrameKind): string | null => {
+    if (wanted === "daily-max") return dailyDateRef.current ?? shiftUtcDate(utcDate(), -1);
+    if (wanted === "forecast-today") return utcDate();
+    if (wanted === "forecast-tomorrow") return shiftUtcDate(utcDate(), 1);
+    return null;
+  };
+
   /**
    * One frame serves the whole national grid, so each layer is fetched once an
-   * hour. An archived hour is immutable and kept under its own key.
+   * hour. An archived hour or a dated forecast is immutable and kept under its
+   * own key.
    */
   const fetchFrameEntry = async (
+    wantedKind: AirFrameKind,
     wanted: AirPollutant,
+    date: string | null,
     hourSec: number | null = null,
   ): Promise<FrameEntry | "missing" | null> => {
-    const query =
-      hourSec === null
-        ? `?pollutant=${wanted}`
-        : `?pollutant=${wanted}&hour=${airArchiveStamp(hourSec)}`;
+    const params = new URLSearchParams({ kind: wantedKind });
+    // Forecast and daily-max grids are combined only.
+    if (wantedKind === "current") params.set("pollutant", wanted);
+    else if (date) params.set("date", date);
+    if (hourSec !== null) params.set("hour", airArchiveStamp(hourSec));
     try {
-      const response = await fetch(`/api/air-frame${query}`);
-      // A missing archived hour is its own state, not a map outage.
+      const response = await fetch(`/api/air-frame?${params.toString()}`);
+      // A missing archived hour or an unpublished grid is its own state.
       if (response.status === 404) return "missing";
       if (!response.ok) throw new Error(`air frame ${response.status}`);
       const frame = await readAirFrame(await response.arrayBuffer());
@@ -407,7 +433,7 @@ export function AirQualityMap({
         image: smoothFrameCanvas(renderFrameCanvas(frame)),
         fetchedAt: Date.now(),
       };
-      framesRef.current.set(frameKey(wanted, hourSec), entry);
+      framesRef.current.set(frameKey(wantedKind, wanted, date, hourSec), entry);
       return entry;
     } catch {
       return null;
@@ -436,8 +462,10 @@ export function AirQualityMap({
     if (frameLoadingRef.current) return;
     // A camera settle must not pull a reader back to the live frame mid-scrub.
     if (shownHourRef.current !== null) return;
+    // Forecast and daily-max layers load through selectKind.
+    if (kindRef.current !== "current") return;
     const wanted = pollutantRef.current;
-    const cached = framesRef.current.get(frameKey(wanted, null));
+    const cached = framesRef.current.get(frameKey("current", wanted, null));
     if (cached && Date.now() - cached.fetchedAt < FRAME_MAX_AGE_MS) {
       if (frameRef.current !== cached.frame) showFrameEntry(cached);
       return;
@@ -445,7 +473,7 @@ export function AirQualityMap({
     if (!frameRef.current && performance.now() < frameRetryAtRef.current) return;
     frameLoadingRef.current = true;
     try {
-      const entry = await fetchFrameEntry(wanted, null);
+      const entry = await fetchFrameEntry("current", wanted, null, null);
       if (!entry || entry === "missing") {
         frameRetryAtRef.current = performance.now() + FRAME_RETRY_MS;
         if (!frameRef.current) setFrameStatusTracked("unavailable");
@@ -465,12 +493,12 @@ export function AirQualityMap({
   const selectHour = async (hourSec: number | null) => {
     const wanted = pollutantRef.current;
     setFrameNote(null);
-    const cached = framesRef.current.get(frameKey(wanted, hourSec));
+    const cached = framesRef.current.get(frameKey("current", wanted, null, hourSec));
     if (cached) {
       showFrameEntry(cached, hourSec);
       return;
     }
-    const result = await fetchFrameEntry(wanted, hourSec);
+    const result = await fetchFrameEntry("current", wanted, null, hourSec);
     if (pollutantRef.current !== wanted) return;
     if (result && result !== "missing") {
       showFrameEntry(result, hourSec);
@@ -500,12 +528,12 @@ export function AirQualityMap({
     shownHourRef.current = null;
     setShownHour(null);
     void loadArchiveHours(next);
-    const cached = framesRef.current.get(frameKey(next, null));
+    const cached = framesRef.current.get(frameKey("current", next, null));
     if (cached && Date.now() - cached.fetchedAt < FRAME_MAX_AGE_MS) {
       showFrameEntry(cached);
       return;
     }
-    const entry = await fetchFrameEntry(next, null);
+    const entry = await fetchFrameEntry("current", next, null, null);
     if (pollutantRef.current !== next) return;
     if (entry && entry !== "missing") {
       showFrameEntry(entry);
@@ -515,7 +543,7 @@ export function AirQualityMap({
       const label = airPollutantLabel(next);
       setPollutant("combined");
       pollutantRef.current = "combined";
-      const combined = framesRef.current.get(frameKey("combined", null));
+      const combined = framesRef.current.get(frameKey("current", "combined", null));
       if (combined) {
         showFrameEntry(combined);
         setFrameNote(`${label} grid unavailable · showing combined`);
@@ -531,7 +559,47 @@ export function AirQualityMap({
     }
   };
 
+  /**
+   * Switch the grid the map draws. Forecast and daily-max grids are combined
+   * only, so the pollutant selector disables while one of them is shown. A
+   * missing grid keeps the layer on screen and says which grid is missing.
+   */
+  const selectKind = async (next: AirFrameKind, force = false) => {
+    if (next === kindRef.current && !force) return;
+    kindRef.current = next;
+    setKind(next);
+    setFrameNote(null);
+    shownHourRef.current = null;
+    setShownHour(null);
+    const date = dateForKind(next);
+    const cached = framesRef.current.get(frameKey(next, "combined", date));
+    if (cached && Date.now() - cached.fetchedAt < FRAME_MAX_AGE_MS) {
+      showFrameEntry(cached);
+      return;
+    }
+    const result = await fetchFrameEntry(next, "combined", date);
+    if (kindRef.current !== next) return;
+    if (result && result !== "missing") {
+      showFrameEntry(result);
+      return;
+    }
+    if (result === "missing") {
+      setFrameNote(`${airFrameKindLabel(next)} grid is not published · showing the last frame`);
+      return;
+    }
+    setFrameNote(`${airFrameKindLabel(next)} grid unavailable · showing the last frame`);
+  };
+
   apiRef.current = { scheduleDraw, scheduleSettle, onCameraGesture };
+
+  useEffect(() => {
+    // A day picked in the daily-peak list shows that day's max grid.
+    if (!maxDate) return;
+    dailyDateRef.current = maxDate;
+    setDailyDate(maxDate);
+    void selectKind("daily-max", true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [maxDate]);
 
   useEffect(() => {
     // App resets camera on place change; adopt that shared view (no local zoom 7).
@@ -882,6 +950,10 @@ export function AirQualityMap({
 
   const loadingOverlay = !ready ? "Loading air quality map…" : null;
   const shownLabel = airPollutantLabel(shownPollutant);
+  const kindPrefix =
+    shownKind === "current"
+      ? ""
+      : `${airFrameKindLabel(shownKind)}${shownKind === "daily-max" && dailyDate ? ` ${dailyDate}` : ""} · `;
   const caption =
     frameStatus === "unavailable"
       ? "Air quality map unavailable"
@@ -890,8 +962,8 @@ export function AirQualityMap({
         : !frameCoverage
           ? "No AQI coverage in this view"
           : frameHour !== null
-            ? `AirNow AQI · ${shownLabel} · ${airFrameHourLabel(frameHour)}`
-            : `AirNow AQI · ${shownLabel}`;
+            ? `AirNow AQI · ${kindPrefix}${shownLabel} · ${airFrameHourLabel(frameHour)}`
+            : `AirNow AQI · ${kindPrefix}${shownLabel}`;
 
   return (
     <section ref={cardRef} className="radar-card" aria-label="Air quality map">
@@ -976,12 +1048,27 @@ export function AirQualityMap({
           </button>
         </div>
       </div>
+      <div className="air-frame-kinds" role="group" aria-label="AQI grid">
+        {AIR_FRAME_KINDS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={kind === option}
+            onClick={() => {
+              void selectKind(option);
+            }}
+          >
+            {airFrameKindLabel(option)}
+          </button>
+        ))}
+      </div>
       <div className="air-frame-sources" role="group" aria-label="AQI layer">
         {AIR_POLLUTANTS.map((option) => (
           <button
             key={option}
             type="button"
             aria-pressed={pollutant === option}
+            disabled={kind !== "current"}
             onClick={() => {
               void selectPollutant(option);
             }}
@@ -990,7 +1077,7 @@ export function AirQualityMap({
           </button>
         ))}
       </div>
-      {archiveHours.length > 0 ? (
+      {kind === "current" && archiveHours.length > 0 ? (
         <div className="air-hours" role="group" aria-label="Archived AQI hours">
           <input
             type="range"
@@ -1041,9 +1128,14 @@ export function AirQualityMap({
   );
 }
 
-/** One cached layer per pollutant and hour; `null` is the live frame. */
-function frameKey(pollutant: AirPollutant, hourSec: number | null): string {
-  return `${pollutant}|${hourSec ?? 0}`;
+/** One cached layer per grid kind, pollutant, valid date, and archived hour. */
+function frameKey(
+  kind: AirFrameKind,
+  pollutant: AirPollutant,
+  date: string | null,
+  hourSec: number | null = null,
+): string {
+  return `${kind}|${pollutant}|${date ?? ""}|${hourSec ?? ""}`;
 }
 
 /** Painted AQI tiles, one byte per cell, mapped through the shared legend palette. */

@@ -17,7 +17,15 @@ import {
   parseAirStations,
   type AirStation,
 } from "../lib/airStations";
-import { aqiCategory, aqiSwatchRgb, mapBackgroundCss, type AqiCategoryName } from "../lib/domain";
+import {
+  aqiCategory,
+  aqiSwatchRgb,
+  mapBackgroundCss,
+  nextRadarSpeed,
+  webAirIntervalMs,
+  type AqiCategoryName,
+  type RadarSpeed,
+} from "../lib/domain";
 import { aqiShortLabel } from "./aqiShortLabel";
 import {
   MAX_ZOOM,
@@ -46,6 +54,7 @@ import {
   shouldRestoreStationDetailFocus,
 } from "./airStationA11y";
 import { airStationSiteKey, stationHitsForView } from "./airStationMap";
+import { playingAfterMotionChange, reducedMotionQuery } from "./radarAutoplay";
 import { pinCssAt } from "./radarPin";
 import { drawPlacedTiles, fetchViewTiles, placeCachedTiles } from "./radarTiles";
 
@@ -133,6 +142,11 @@ export function AirQualityMap({
   /** The archived hour on screen; null means the live frame. */
   const [shownHour, setShownHour] = useState<number | null>(null);
   const shownHourRef = useRef<number | null>(null);
+  /** Archived-hour playback loops only over the hours Coldfront kept. */
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState<RadarSpeed>(1);
+  /** Bumped per frame request so a slow reply cannot override a newer choice. */
+  const requestTokenRef = useRef(0);
   const [stations, setStations] = useState<AirStation[]>([]);
   const [stationDetail, setStationDetail] = useState<{
     station: AirStation;
@@ -504,6 +518,8 @@ export function AirQualityMap({
       return;
     }
     if (!frameRef.current && performance.now() < frameRetryAtRef.current) return;
+    // A scrub or a layer switch while this fetch runs must win over the live frame.
+    const token = requestTokenRef.current;
     frameLoadingRef.current = true;
     try {
       const entry = await fetchFrameEntry("current", wanted, null, null);
@@ -512,7 +528,7 @@ export function AirQualityMap({
         if (!frameRef.current) setFrameStatusTracked("unavailable");
         return;
       }
-      if (pollutantRef.current === wanted) showFrameEntry(entry);
+      if (requestTokenRef.current === token) showFrameEntry(entry);
     } finally {
       frameLoadingRef.current = false;
     }
@@ -525,6 +541,7 @@ export function AirQualityMap({
    */
   const selectHour = async (hourSec: number | null) => {
     const wanted = pollutantRef.current;
+    const token = ++requestTokenRef.current;
     setFrameNote(null);
     const cached = framesRef.current.get(frameKey("current", wanted, null, hourSec));
     if (cached) {
@@ -532,7 +549,7 @@ export function AirQualityMap({
       return;
     }
     const result = await fetchFrameEntry("current", wanted, null, hourSec);
-    if (pollutantRef.current !== wanted) return;
+    if (requestTokenRef.current !== token) return;
     if (result && result !== "missing") {
       showFrameEntry(result, hourSec);
       return;
@@ -555,6 +572,8 @@ export function AirQualityMap({
    */
   const selectPollutant = async (next: AirPollutant) => {
     if (next === pollutantRef.current) return;
+    const token = ++requestTokenRef.current;
+    setPlaying(false);
     setPollutant(next);
     pollutantRef.current = next;
     setFrameNote(null);
@@ -567,7 +586,7 @@ export function AirQualityMap({
       return;
     }
     const entry = await fetchFrameEntry("current", next, null, null);
-    if (pollutantRef.current !== next) return;
+    if (requestTokenRef.current !== token) return;
     if (entry && entry !== "missing") {
       showFrameEntry(entry);
       return;
@@ -599,6 +618,8 @@ export function AirQualityMap({
    */
   const selectKind = async (next: AirFrameKind, force = false) => {
     if (next === kindRef.current && !force) return;
+    const token = ++requestTokenRef.current;
+    setPlaying(false);
     kindRef.current = next;
     setKind(next);
     setFrameNote(null);
@@ -611,7 +632,7 @@ export function AirQualityMap({
       return;
     }
     const result = await fetchFrameEntry(next, "combined", date);
-    if (kindRef.current !== next) return;
+    if (requestTokenRef.current !== token) return;
     if (result && result !== "missing") {
       showFrameEntry(result);
       return;
@@ -624,6 +645,49 @@ export function AirQualityMap({
   };
 
   apiRef.current = { scheduleDraw, scheduleSettle, onCameraGesture };
+
+  const selectHourRef = useRef(selectHour);
+  selectHourRef.current = selectHour;
+
+  /**
+   * Play steps oldest to newest through the archived hours, then loops. Each
+   * step waits for its frame, so a slow hour never lands out of order. Archived
+   * hours stay cached, so later loops run at the chosen speed.
+   */
+  useEffect(() => {
+    if (!playing) return undefined;
+    if (archiveHours.length < 2) {
+      setPlaying(false);
+      return undefined;
+    }
+    const hours = archiveHours;
+    const interval = webAirIntervalMs(speed);
+    let cancelled = false;
+    let timer = 0;
+    const step = async () => {
+      if (cancelled) return;
+      const shown = shownHourRef.current;
+      const index = shown === null ? -1 : hours.indexOf(shown);
+      const next = hours[(index + 1) % hours.length];
+      await selectHourRef.current(next);
+      if (cancelled) return;
+      timer = window.setTimeout(() => void step(), interval);
+    };
+    timer = window.setTimeout(() => void step(), interval);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [playing, speed, archiveHours]);
+
+  useEffect(() => {
+    const query = reducedMotionQuery();
+    if (!query) return undefined;
+    const onChange = () => setPlaying((current) => playingAfterMotionChange(current, query));
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     // A day picked in the daily-peak list shows that day's max grid.
@@ -650,6 +714,8 @@ export function AirQualityMap({
     setReady(false);
     shownHourRef.current = null;
     setShownHour(null);
+    setPlaying(false);
+    requestTokenRef.current += 1;
     scheduleSettle(0);
     return () => {
       settleGen.current += 1;
@@ -1173,11 +1239,32 @@ export function AirQualityMap({
             aria-label="Archived AQI hour"
             aria-valuetext={archiveSliderValueText}
             onChange={(event) => {
+              setPlaying(false);
               const index = Number(event.target.value);
               void selectHour(index >= archiveHours.length ? null : archiveHours[index]);
             }}
           />
           <span>{shownHour === null ? "Now" : airArchiveHourLabel(shownHour)}</span>
+          {archiveHours.length >= 2 ? (
+            <>
+              <button
+                type="button"
+                className="pause"
+                onClick={() => setPlaying((value) => !value)}
+              >
+                {playing ? "Pause" : "Play"}
+              </button>
+              <button
+                type="button"
+                className="radar-meta"
+                aria-label={`Playback speed ${speed}×. Click to change.`}
+                title="Playback speed"
+                onClick={() => setSpeed((current) => nextRadarSpeed(current))}
+              >
+                {speed}×
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
       {stations.length > 0 ? (

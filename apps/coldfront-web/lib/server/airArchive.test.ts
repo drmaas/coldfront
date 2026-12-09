@@ -1,9 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { airArchiveKey, type AirArchiveBucket } from "../airArchive";
 import { buildTestGrib2 } from "../grib2TestGrid";
+import { AIR_FRAME_UPSTREAM_TIMEOUT_MS } from "./proxy";
 import { archiveAirFrame, pruneAirArchive } from "./airArchive";
 
 const HOUR = Date.UTC(2026, 11, 8, 14) / 1000;
+const AIR_FRAME_TEST_TIMEOUT_MS = 10;
+
+function stubShortAirFrameUpstreamTimeout() {
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  return vi.spyOn(AbortSignal, "timeout").mockImplementation((timeoutMs) => {
+    if (timeoutMs === AIR_FRAME_UPSTREAM_TIMEOUT_MS) {
+      const controller = new AbortController();
+      setTimeout(
+        () => controller.abort(new DOMException("Timeout", "TimeoutError")),
+        AIR_FRAME_TEST_TIMEOUT_MS,
+      );
+      return controller.signal;
+    }
+    return original(timeoutMs);
+  });
+}
 
 function grib(hour: number): ArrayBuffer {
   return buildTestGrib2({
@@ -53,6 +70,7 @@ function memoryBucket(keys: string[] = []): MemoryBucket {
 describe("archiveAirFrame", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -89,6 +107,67 @@ describe("archiveAirFrame", () => {
     const result = await archiveAirFrame(bucket, new Date("2026-12-08T15:29:00Z"));
     expect(result).toEqual({ key: previous, written: false, pruned: 0 });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not archive on upstream timeout and retries on the next run", async () => {
+    vi.useFakeTimers();
+    const timeoutSpy = stubShortAirFrameUpstreamTimeout();
+    let hangingFetchesLeft = 2;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => {
+        if (hangingFetchesLeft > 0) {
+          hangingFetchesLeft -= 1;
+          return new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (!signal) return;
+            const fail = () => {
+              const error = new Error("The operation was aborted");
+              error.name = "TimeoutError";
+              reject(error);
+            };
+            if (signal.aborted) fail();
+            else signal.addEventListener("abort", fail, { once: true });
+          });
+        }
+        return Promise.resolve(new Response(grib(14), { status: 200 }));
+      }),
+    );
+    const bucket = memoryBucket();
+    const now = new Date("2026-12-08T15:29:00Z");
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const first = archiveAirFrame(bucket, now);
+    const firstReject = expect(first).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(AIR_FRAME_TEST_TIMEOUT_MS);
+    await firstReject;
+    expect(bucket.store.size).toBe(0);
+
+    const retry = archiveAirFrame(bucket, now);
+    const retryHandled = retry
+      .then(() => {
+        throw new Error("expected timeout");
+      })
+      .catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            message: "air frame archive failed",
+            error: error instanceof Error ? error.message : "unknown",
+          }),
+        );
+      });
+    await vi.advanceTimersByTimeAsync(AIR_FRAME_TEST_TIMEOUT_MS);
+    await retryHandled;
+    expect(bucket.store.size).toBe(0);
+    expect(consoleSpy).toHaveBeenCalledWith(
+      expect.stringContaining("air frame archive failed"),
+    );
+
+    const second = await archiveAirFrame(bucket, now);
+    expect(second.written).toBe(true);
+    expect(bucket.store.size).toBe(1);
+    consoleSpy.mockRestore();
+    timeoutSpy.mockRestore();
   });
 
   it("prunes hours older than the retention window and keeps the rest", async () => {

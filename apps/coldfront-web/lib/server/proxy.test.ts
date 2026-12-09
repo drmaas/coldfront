@@ -11,6 +11,7 @@ import {
   airNowBrowserMaxAgeSec,
   createMemoryEdgeCache,
   expectedAirFrameHour,
+  AIR_FRAME_UPSTREAM_TIMEOUT_MS,
   GEOCODE_UPSTREAM_TIMEOUT_MS,
   planApi,
   proxyApi,
@@ -44,6 +45,41 @@ function gribResponse(hour: number): Response {
   return new Response(grib(hour), {
     status: 200,
     headers: { "content-type": "application/octet-stream" },
+  });
+}
+
+/** Stub fetch that hangs until `init.signal` aborts, like a timed-out upstream. */
+function fetchHangUntilAborted() {
+  return vi.fn((_url: string, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (!signal) return;
+      const fail = () => {
+        const error = new Error("The operation was aborted");
+        error.name = "TimeoutError";
+        reject(error);
+      };
+      if (signal.aborted) fail();
+      else signal.addEventListener("abort", fail, { once: true });
+    }),
+  );
+}
+
+const AIR_FRAME_TEST_TIMEOUT_MS = 10;
+
+/** Shorten only the GRIB2 timeout so tests do not wait on real 30 s timers. */
+function stubShortAirFrameUpstreamTimeout() {
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  return vi.spyOn(AbortSignal, "timeout").mockImplementation((timeoutMs) => {
+    if (timeoutMs === AIR_FRAME_UPSTREAM_TIMEOUT_MS) {
+      const controller = new AbortController();
+      setTimeout(
+        () => controller.abort(new DOMException("Timeout", "TimeoutError")),
+        AIR_FRAME_TEST_TIMEOUT_MS,
+      );
+      return controller.signal;
+    }
+    return original(timeoutMs);
   });
 }
 
@@ -413,6 +449,84 @@ describe("api proxy", () => {
     );
     expect(response.status).toBe(502);
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("times out a hanging air-frame upstream with 504", async () => {
+    vi.useFakeTimers();
+    const timeoutSpy = stubShortAirFrameUpstreamTimeout();
+    const fetchMock = fetchHangUntilAborted();
+    vi.stubGlobal("fetch", fetchMock);
+    const promise = proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame", { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache() },
+    );
+    await vi.advanceTimersByTimeAsync(AIR_FRAME_TEST_TIMEOUT_MS + 1);
+    const response = await promise;
+    timeoutSpy.mockRestore();
+    expect(response.status).toBe(504);
+    expect(await response.text()).toBe("upstream timed out");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeDefined();
+  });
+
+  it("times out when the frame body stalls mid-read", async () => {
+    vi.useFakeTimers();
+    const timeoutSpy = stubShortAirFrameUpstreamTimeout();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const signal = init?.signal;
+            if (!signal) return;
+            const onAbort = () => {
+              controller.error(Object.assign(new Error("The operation was aborted"), { name: "TimeoutError" }));
+            };
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, { once: true });
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "application/octet-stream" },
+          }),
+        );
+      }),
+    );
+    const promise = proxyApi(
+      new Request("https://coldfront.fyi/api/air-frame", { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache() },
+    );
+    await vi.advanceTimersByTimeAsync(AIR_FRAME_TEST_TIMEOUT_MS);
+    const response = await promise;
+    timeoutSpy.mockRestore();
+    expect(response.status).toBe(504);
+    expect(await response.text()).toBe("upstream timed out");
+  });
+
+  it("does not cache a timed-out air frame", async () => {
+    vi.useFakeTimers();
+    const timeoutSpy = stubShortAirFrameUpstreamTimeout();
+    const hang = fetchHangUntilAborted();
+    vi.stubGlobal("fetch", hang);
+    const edgeCache = createMemoryEdgeCache();
+    const url = "https://coldfront.fyi/api/air-frame";
+    const first = proxyApi(new Request(url, { headers: ORIGIN }), undefined, { edgeCache });
+    await vi.advanceTimersByTimeAsync(AIR_FRAME_TEST_TIMEOUT_MS);
+    expect((await first).status).toBe(504);
+    timeoutSpy.mockRestore();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(gribResponse(14))));
+    const second = await proxyApi(new Request(url, { headers: ORIGIN }), undefined, { edgeCache });
+    expect(second.status).toBe(200);
+    expect(hang).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes the air-frame upstream timeout to fetch", () => {
+    expect(AIR_FRAME_UPSTREAM_TIMEOUT_MS).toBeGreaterThanOrEqual(25_000);
+    expect(AIR_FRAME_UPSTREAM_TIMEOUT_MS).toBeLessThanOrEqual(35_000);
   });
 
   it("serves AirNow observations from the edge cache without a second upstream call", async () => {
@@ -957,6 +1071,7 @@ describe("api proxy", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 });

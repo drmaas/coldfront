@@ -163,6 +163,37 @@ export interface ProxyContext {
 /** Open-Meteo geocode upstream timeout passed to `AbortSignal.timeout`. */
 export const GEOCODE_UPSTREAM_TIMEOUT_MS = 11_000;
 
+/**
+ * JSON and tile proxy upstream timeout. Stops a stalled Zippopotam or NWS read
+ * from holding a Worker isolate until the platform subrequest limit.
+ */
+export const UPSTREAM_TIMEOUT_MS = 15_000;
+
+/** AirNow station observations are a small JSON payload; fail before GRIB2 work. */
+export const AIR_STATIONS_UPSTREAM_TIMEOUT_MS = 15_000;
+
+/**
+ * GRIB2 grids are about 3 MB. Allow time to stream the full body (capped at 6 MB)
+ * but abort before the Worker subrequest ceiling on a hung AirNow response.
+ */
+export const AIR_FRAME_UPSTREAM_TIMEOUT_MS = 30_000;
+
+function upstreamTimedOut(error: unknown): boolean {
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+function upstreamTimeoutResponse(): Response {
+  return new Response("upstream timed out", {
+    status: 504,
+    headers: { "cache-control": "no-store" },
+  });
+}
+
+function upstreamAbortSignal(timeoutMs: number, caller?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return caller ? AbortSignal.any([timeout, caller]) : timeout;
+}
+
 const OPEN_METEO =
   "https://api.open-meteo.com/v1/forecast?current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,is_day&hourly=temperature_2m,weather_code,precipitation_probability,cloud_cover,wind_speed_10m,wind_direction_10m,precipitation,visibility,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,relative_humidity_2m_mean,sunrise,sunset&temperature_unit=celsius&wind_speed_unit=kmh&timezone=auto&forecast_days=10";
 
@@ -367,17 +398,16 @@ export async function proxyApi(
   }
 
   const isGeocode = plan.upstream.url.includes("geocoding-api.open-meteo.com");
+  const timeoutMs = isGeocode ? GEOCODE_UPSTREAM_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS;
   let upstreamResponse: Response;
   try {
     upstreamResponse = await fetch(plan.upstream.url, {
       headers: plan.upstream.headers,
-      signal: isGeocode ? AbortSignal.timeout(GEOCODE_UPSTREAM_TIMEOUT_MS) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
       redirect: "follow",
     });
   } catch (error: unknown) {
-    if (isGeocode && error instanceof Error && error.name === "TimeoutError") {
-      return new Response("upstream timed out", { status: 504, headers: { "cache-control": "no-store" } });
-    }
+    if (upstreamTimedOut(error)) return upstreamTimeoutResponse();
     return new Response("upstream failed", { status: 502, headers: { "cache-control": "no-store" } });
   }
 
@@ -453,10 +483,12 @@ export async function serveAirStations(
     const response = await fetch(upstreamUrl, {
       headers: { "user-agent": USER_AGENT, accept: "application/json" },
       redirect: "follow",
+      signal: AbortSignal.timeout(AIR_STATIONS_UPSTREAM_TIMEOUT_MS),
     });
     if (!response.ok) return airStationsUnavailable(response.status === 429 ? 429 : 502);
     stations = parseAirStations(await response.json());
-  } catch {
+  } catch (error: unknown) {
+    if (upstreamTimedOut(error)) return upstreamTimeoutResponse();
     return airStationsUnavailable(502);
   }
 
@@ -592,6 +624,9 @@ export async function serveAirFrame(
   } catch (error) {
     // A grid AirNow has not published yet is not an outage: the client keeps
     // the layer it has and says the grid is missing.
+    if (error instanceof AirFrameUpstreamTimeoutError || upstreamTimedOut(error)) {
+      return upstreamTimeoutResponse();
+    }
     if (error instanceof AirFrameUpstreamError && error.status === 404) return airFrameNotPublished();
     return airFrameUnavailable();
   }
@@ -672,8 +707,9 @@ export async function buildAirFrameFromUpstream(
   upstreamUrl: string,
   pollutant: AirPollutant = "combined",
   kind: AirFrameKind = "current",
+  callerSignal?: AbortSignal,
 ): Promise<BuiltAirFrame> {
-  const bytes = await fetchAirFrameBytes(upstreamUrl);
+  const bytes = await fetchAirFrameBytes(upstreamUrl, callerSignal);
   const frame = buildAirFrame(bytes, AIR_FRAME_STRIDE, pollutant, kind);
   return { compressed: await gzipBytes(encodeAirFrame(frame)), hourSec: frame.hourSec };
 }
@@ -686,17 +722,38 @@ export class AirFrameUpstreamError extends Error {
   }
 }
 
-async function fetchAirFrameBytes(url: string): Promise<Uint8Array> {
-  const response = await fetch(url, {
-    headers: { "user-agent": USER_AGENT, accept: "application/octet-stream" },
-    redirect: "follow",
-  });
+export class AirFrameUpstreamTimeoutError extends Error {
+  constructor() {
+    super("air frame upstream timed out");
+    this.name = "AirFrameUpstreamTimeoutError";
+  }
+}
+
+async function fetchAirFrameBytes(url: string, callerSignal?: AbortSignal): Promise<Uint8Array> {
+  const signal = upstreamAbortSignal(AIR_FRAME_UPSTREAM_TIMEOUT_MS, callerSignal);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { "user-agent": USER_AGENT, accept: "application/octet-stream" },
+      redirect: "follow",
+      signal,
+    });
+  } catch (error: unknown) {
+    if (upstreamTimedOut(error)) throw new AirFrameUpstreamTimeoutError();
+    throw error;
+  }
   if (!response.ok) throw new AirFrameUpstreamError(response.status);
   const declared = Number(response.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > AIR_FRAME_MAX_BYTES) {
     throw new Error("air frame is too large");
   }
-  const body = new Uint8Array(await response.arrayBuffer());
+  let body: Uint8Array;
+  try {
+    body = new Uint8Array(await response.arrayBuffer());
+  } catch (error: unknown) {
+    if (upstreamTimedOut(error)) throw new AirFrameUpstreamTimeoutError();
+    throw error;
+  }
   if (body.byteLength < 16 || body.byteLength > AIR_FRAME_MAX_BYTES) {
     throw new Error("air frame is too large");
   }
@@ -769,7 +826,10 @@ function requestAirFrameRefresh(
   const task = (async () => {
     const built = await buildAirFrameFromUpstream(upstreamUrl, pollutant, kind);
     await storeAirFrame(requestUrl, context, built, new Date(), pollutant, kind, validDate);
-  })().catch(() => {
+  })().catch((error: unknown) => {
+    if (error instanceof AirFrameUpstreamTimeoutError || upstreamTimedOut(error)) {
+      console.error(JSON.stringify({ message: "air frame refresh timed out" }));
+    }
     // Keep serving the stale frame; the next request retries after the throttle.
   });
   if (context?.waitUntil) context.waitUntil(task);

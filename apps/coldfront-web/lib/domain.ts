@@ -706,6 +706,8 @@ export function dayLabel(date: string, today: string): string {
 
 export const WEB_RADAR_INTERVAL_MS = 750;
 export const APPLET_RADAR_INTERVAL_MS = 800;
+/** Hold one archived air-quality hour for this long at 1×. */
+export const WEB_AIR_HOUR_MS = 1200;
 /** Wall-clock time Play may wait on one pending offset before skipping it. */
 export const PLAYBACK_PENDING_STALL_MS = 12_000;
 export const WEB_RADAR_STEP_MINUTES = 5;
@@ -795,6 +797,11 @@ export function webRadarIntervalMs(speed: RadarSpeed): number {
 /** Applet playback interval for a speed multiplier (1× / 2× / 4×). */
 export function appletRadarIntervalMs(speed: RadarSpeed): number {
   return radarIntervalMs(APPLET_RADAR_INTERVAL_MS, speed);
+}
+
+/** Web playback interval for one archived air-quality hour (1× / 2× / 4×). */
+export function webAirIntervalMs(speed: RadarSpeed): number {
+  return radarIntervalMs(WEB_AIR_HOUR_MS, speed);
 }
 
 function radarIntervalMs(baseMs: number, speed: RadarSpeed): number {

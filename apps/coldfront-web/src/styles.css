@@ -496,7 +496,43 @@ a { color: inherit; text-decoration: none; }
 .air-hours input { width: 100%; }
 .air-hours span { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .air-frame-note { color: var(--muted-strong); }
-.air-station-count { color: var(--muted-strong); }
+.air-monitors {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--fg);
+}
+.air-monitors-summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--muted-strong);
+  user-select: none;
+}
+.air-monitors-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.air-monitor-row {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.air-monitor-row:hover { background: var(--surface-raised, var(--surface)); }
+.air-monitor-row:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
 .air-station-popover {
   position: absolute;
   z-index: 4;
@@ -514,6 +550,15 @@ a { color: inherit; text-decoration: none; }
 }
 .air-station-popover strong { font-size: 12px; }
 .air-station-popover span { color: var(--muted-strong); }
+.air-station-popover.air-station-dialog-inline {
+  position: relative;
+  z-index: 0;
+  transform: none;
+  margin-top: 8px;
+  max-width: none;
+  width: 100%;
+  box-shadow: none;
+}
 .air-station-close {
   position: absolute;
   top: 2px;

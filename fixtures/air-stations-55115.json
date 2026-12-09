@@ -1,0 +1,24 @@
+{
+  "stations": [
+    {
+      "SiteName": "St. Paul - Downtown",
+      "StateCode": "MN",
+      "CountryCode": "US",
+      "Latitude": 44.9537,
+      "Longitude": -93.09,
+      "AQI": 58,
+      "Parameter": "OZONE",
+      "UTC": "2026-01-15T18"
+    },
+    {
+      "SiteName": "Minneapolis - MPCA",
+      "StateCode": "MN",
+      "CountryCode": "US",
+      "Latitude": 44.9778,
+      "Longitude": -93.265,
+      "AQI": 42,
+      "Parameter": "PM2.5",
+      "UTC": "2026-01-15T18"
+    }
+  ]
+}

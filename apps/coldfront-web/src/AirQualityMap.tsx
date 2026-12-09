@@ -40,6 +40,7 @@ import {
   AIR_STATION_DIALOG_DESC_ID,
   AIR_STATION_DIALOG_TITLE_ID,
   airArchiveSliderAriaValueText,
+  airStationDialogDescription,
   airStationListButtonLabel,
   restoreStationDetailFocus,
   shouldRestoreStationDetailFocus,
@@ -301,19 +302,26 @@ export function AirQualityMap({
     }, ms);
   };
 
-  const closeStationDetail = useCallback((options?: { restoreFocus?: boolean }) => {
-    const restoreFocus = options?.restoreFocus ?? false;
-    const trigger = stationDetailTriggerRef.current;
-    const dialog = stationDialogRef.current;
-    if (shouldRestoreStationDetailFocus(restoreFocus, dialog, document.activeElement)) {
-      restoreStationDetailFocus(trigger, {
-        listSummary: monitorsSummaryRef.current,
-        mapStage: stageRef.current,
-      });
-    }
-    setStationDetail(null);
-    stationDetailTriggerRef.current = null;
-  }, []);
+  const closeStationDetail = useCallback(
+    (options?: { restoreFocus?: boolean; preferSummary?: boolean }) => {
+      const restoreFocus = options?.restoreFocus ?? false;
+      const trigger = stationDetailTriggerRef.current;
+      const dialog = stationDialogRef.current;
+      if (shouldRestoreStationDetailFocus(restoreFocus, dialog, document.activeElement)) {
+        restoreStationDetailFocus(
+          trigger,
+          {
+            listSummary: monitorsSummaryRef.current,
+            mapStage: stageRef.current,
+          },
+          { preferSummary: options?.preferSummary },
+        );
+      }
+      setStationDetail(null);
+      stationDetailTriggerRef.current = null;
+    },
+    [],
+  );
 
   const openStationDetail = useCallback(
     (
@@ -1036,9 +1044,7 @@ export function AirQualityMap({
     const onMap = positioned && x !== null && y !== null;
     const inList = !positioned && x === null && y === null;
     if (!onMap && !inList) return null;
-    const detailLine = [station.state, `AQI ${station.aqi}`, station.parameter]
-      .filter(Boolean)
-      .join(" · ");
+    const detailLine = airStationDialogDescription(station);
     return (
       <div
         ref={stationDialogRef}
@@ -1063,7 +1069,6 @@ export function AirQualityMap({
         </button>
         <strong id={AIR_STATION_DIALOG_TITLE_ID}>{station.name}</strong>
         <span id={AIR_STATION_DIALOG_DESC_ID}>{detailLine}</span>
-        {station.observedAt ? <span>{station.observedAt} UTC</span> : null}
       </div>
     );
   };
@@ -1180,7 +1185,7 @@ export function AirQualityMap({
           className="air-monitors"
           onToggle={(event) => {
             if (!event.currentTarget.open) {
-              closeStationDetail({ restoreFocus: true });
+              closeStationDetail({ restoreFocus: true, preferSummary: true });
             }
           }}
         >

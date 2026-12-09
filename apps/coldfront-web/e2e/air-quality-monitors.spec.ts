@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { parseAirStations } from "../lib/airStations";
+import { stationHitsForView } from "../src/airStationMap";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const fixtures = resolve(repoRoot, "fixtures");
@@ -11,6 +13,10 @@ const forecastBody = readFileSync(resolve(fixtures, "open-meteo-55115.json"));
 const airBody = readFileSync(resolve(fixtures, "open-meteo-air-55115.json"));
 const stationsBody = readFileSync(resolve(fixtures, "air-stations-55115.json"));
 const airFrameBody = readFileSync(resolve(fixtures, "air-frame-twin-cities.bin"));
+
+const ZIP_LAT = 45.071;
+const ZIP_LON = -92.9391;
+const MAP_ZOOM = 6;
 
 async function mockForecastApi(route: Route) {
   const url = route.request().url();
@@ -74,6 +80,24 @@ async function expandMonitorsListViaKeyboard(page: Page) {
   await expect(page.locator(".air-monitor-row").first()).toBeVisible();
 }
 
+async function clickFirstStationOnCanvas(page: Page) {
+  const stations = parseAirStations(JSON.parse(stationsBody.toString()).stations);
+  const stage = page.locator(".radar-card .radar-stage").first();
+  const box = await stage.boundingBox();
+  if (!box) throw new Error("radar stage has no layout box");
+  const hits = stationHitsForView(
+    stations,
+    ZIP_LAT,
+    ZIP_LON,
+    MAP_ZOOM,
+    { x: 0, y: 0 },
+    box.width,
+    box.height,
+  );
+  expect(hits.length).toBeGreaterThan(0);
+  await page.mouse.click(box.x + hits[0].x, box.y + hits[0].y);
+}
+
 function dispatchMapWheel(page: Page) {
   return page.evaluate(() => {
     const stage = document.querySelector(".radar-card .radar-stage");
@@ -124,6 +148,30 @@ test.describe("AirNow monitor accessibility", () => {
       );
     });
     expect(onListControl).toBe(true);
+  });
+
+  test("collapsing the list keeps focus on the summary when a canvas popover was open", async ({
+    page,
+  }) => {
+    await openAirMap(page);
+    await expandMonitorsListViaKeyboard(page);
+    await clickFirstStationOnCanvas(page);
+    await expect(page.locator(".radar-stage .air-station-dialog")).toBeVisible();
+    const summary = page.locator(".air-monitors-summary");
+    await summary.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(summary).toBeFocused();
+  });
+
+  test("aria-describedby includes the observation timestamp", async ({ page }) => {
+    await openAirMap(page);
+    await expandMonitorsListViaKeyboard(page);
+    await page.locator(".air-monitor-row").first().click();
+    const dialog = page.getByRole("dialog", { name: /St\. Paul/i });
+    const describedBy = await dialog.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    const description = await page.locator(`#${describedBy}`).innerText();
+    expect(description).toContain("2026-01-15T18 UTC");
   });
 
   test("collapsing the monitors list closes details and restores focus", async ({ page }) => {

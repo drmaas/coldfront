@@ -6,6 +6,7 @@ import {
   AIR_STATION_DIALOG_DESC_ID,
   AIR_STATION_DIALOG_TITLE_ID,
   airArchiveSliderAriaValueText,
+  airStationDialogDescription,
   airStationListButtonLabel,
   restoreStationDetailFocus,
   shouldRestoreStationDetailFocus,
@@ -30,6 +31,33 @@ const sample: AirStation = {
 describe("airStationA11y helpers", () => {
   it("names monitor list buttons with site, AQI, and pollutant", () => {
     expect(airStationListButtonLabel(sample)).toBe("St. Paul Downtown, AQI 62, Ozone");
+  });
+
+  it("includes the observation time in the dialog description", () => {
+    expect(airStationDialogDescription(sample)).toContain("2026-01-01T12 UTC");
+    expect(airStationDialogDescription({ ...sample, observedAt: "" })).not.toContain("UTC");
+  });
+
+  it("prefers the list summary over the map stage when the list was collapsed", () => {
+    let focused: string | null = null;
+    const stage = {
+      isConnected: true,
+      focus: () => {
+        focused = "stage";
+      },
+    } as unknown as HTMLElement;
+    const summary = {
+      isConnected: true,
+      focus: () => {
+        focused = "summary";
+      },
+    } as unknown as HTMLElement;
+    restoreStationDetailFocus(
+      stage,
+      { listSummary: summary, mapStage: stage },
+      { preferSummary: true },
+    );
+    expect(focused).toBe("summary");
   });
 
   it("describes the live archive slider position", () => {
@@ -78,7 +106,8 @@ describe("AirQualityMap markup", () => {
     expect(mapSource).toContain('restoreFocus: true');
     expect(mapSource).toContain("dialog.addEventListener(\"keydown\"");
     expect(mapSource).not.toContain("air-monitors-summary\" tabIndex={-1}");
-    expect(mapSource).toContain("onToggle={(event) =>");
+    expect(mapSource).toContain("preferSummary: true");
+    expect(mapSource).toContain("airStationDialogDescription(station)");
     expect(AIR_STATION_DIALOG_TITLE_ID).toBe("air-station-dialog-title");
     expect(AIR_STATION_DIALOG_DESC_ID).toBe("air-station-dialog-desc");
     expect(mapSource).toContain("Monitors in view");

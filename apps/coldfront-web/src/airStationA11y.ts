@@ -21,11 +21,21 @@ export function shouldRestoreStationDetailFocus(
   return dialog !== null && activeElement !== null && dialog.contains(activeElement);
 }
 
+export type RestoreStationDetailFocusOptions = {
+  /** When the monitors summary just collapsed the list, keep focus on the summary. */
+  preferSummary?: boolean;
+};
+
 /** After Escape or Close: trigger first, then list summary, then the map stage. */
 export function restoreStationDetailFocus(
   trigger: HTMLElement | null,
   fallbacks: StationDetailFocusFallbacks,
+  options: RestoreStationDetailFocusOptions = {},
 ): void {
+  if (options.preferSummary && fallbacks.listSummary?.isConnected) {
+    fallbacks.listSummary.focus();
+    return;
+  }
   if (trigger?.isConnected) {
     trigger.focus();
     return;
@@ -35,6 +45,17 @@ export function restoreStationDetailFocus(
     return;
   }
   fallbacks.mapStage?.focus();
+}
+
+/** Visible dialog description: AQI line plus observation time when present. */
+export function airStationDialogDescription(station: AirStation): string {
+  const parts = [
+    station.state,
+    `AQI ${station.aqi}`,
+    station.parameter,
+    station.observedAt ? `${station.observedAt} UTC` : "",
+  ].filter(Boolean);
+  return parts.join(" · ");
 }
 
 /** Visible label and screen-reader name for a monitor list button. */

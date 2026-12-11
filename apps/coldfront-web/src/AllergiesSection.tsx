@@ -3,6 +3,7 @@ import {
   dayLabel,
   pollenAdvice,
   pollenBandLabel,
+  pollenSpeciesHasSignal,
   pollenSwatchRgb,
   pollenTypeLabel,
   pollenWorstBand,
@@ -34,6 +35,8 @@ export function AllergiesSection({
   const current = forecast.days[0];
   const currentLabel = dayLabel(current.date, today);
   const worst = pollenWorstBand(current.readings.map((reading) => reading.band));
+  const species = current.species.filter(pollenSpeciesHasSignal);
+  const quiet = current.species.length - species.length;
   return (
     <section className="allergies-section" aria-label="Pollen forecast">
       <p className="air-model-line">{placeLabel} · Regional forecast</p>
@@ -141,15 +144,27 @@ export function AllergiesSection({
 
       {current.species.length > 0 ? (
         <>
-          <h3 className="air-subheading">Top allergens</h3>
-          <ul className="allergy-species">
-            {current.species.map((species) => (
-              <li key={species.key}>
-                <span>{species.name}</span>
-                <span>{pollenBandLabel(species.band)}</span>
-              </li>
-            ))}
-          </ul>
+          <h3 className="air-subheading">Allergens</h3>
+          {species.length > 0 ? (
+            <ul className="allergy-species">
+              {species.map((entry) => (
+                <li key={entry.key}>
+                  <span>{entry.name}</span>
+                  <span className="allergy-species-reading">
+                    {pollenBandLabel(entry.band)}
+                    {entry.value !== null ? (
+                      <span className="allergy-value">{entry.value} grains/m³</span>
+                    ) : null}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {quiet > 0 ? (
+            <p className="air-model-line">
+              {quiet === 1 ? "1 species shows no pollen." : `${quiet} species show no pollen.`}
+            </p>
+          ) : null}
         </>
       ) : null}
 

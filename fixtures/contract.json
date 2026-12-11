@@ -486,10 +486,18 @@
       "day0_tree_value": 12.5,
       "day0_grass_value": 5,
       "day0_weed_value": 0,
-      "species": ["Birch", "Ragweed", "Oak"],
-      "species_bands": ["high", "moderate", "low"],
-      "species_values": [14, 4.2, 9]
-    }
+      "species": ["Birch", "Ragweed", "Ash", "Oak", "Alder"],
+      "species_keys": ["birch", "ragweed", "ash", "oak", "alder"],
+      "species_bands": ["high", "moderate", "low", "low", "low"],
+      "species_values": [14, 4.2, 9, 9, 6]
+    },
+    "signal": [
+      { "band": "low", "value": 0, "visible": false },
+      { "band": "low", "value": null, "visible": false },
+      { "band": "low", "value": 0.1, "visible": true },
+      { "band": "moderate", "value": 0, "visible": true },
+      { "band": "very_high", "value": null, "visible": true }
+    ]
   },
   "zips": {
     "valid": [

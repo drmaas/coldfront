@@ -254,6 +254,17 @@ export function pollenBandRank(band: PollenBand | null): number {
   }
 }
 
+/**
+ * A species earns a row when it has grains or a band above Low. Real payloads
+ * list many species at zero, and a column of identical rows hides the signal.
+ */
+export function pollenSpeciesHasSignal(species: {
+  band: PollenBand;
+  value: number | null;
+}): boolean {
+  return (species.value !== null && species.value > 0) || pollenBandRank(species.band) > 1;
+}
+
 export function pollenWorstBand(bands: ReadonlyArray<PollenBand | null>): PollenBand | null {
   let worst: PollenBand | null = null;
   for (const band of bands) {

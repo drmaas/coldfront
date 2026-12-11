@@ -34,6 +34,7 @@ import {
   pollenBand,
   pollenBandLabel,
   pollenBandRank,
+  pollenSpeciesHasSignal,
   pollenSwatchRgb,
   pollenTypeLabel,
   pollenWorstBand,
@@ -249,9 +250,11 @@ const contract = fixture("contract.json") as {
       day0_grass_value: number;
       day0_weed_value: number;
       species: string[];
+      species_keys: string[];
       species_bands: string[];
       species_values: number[];
     };
+    signal: Array<{ band: string; value: number | null; visible: boolean }>;
   };
   zips: { valid: string[]; invalid: string[] };
   relief: {
@@ -322,8 +325,16 @@ describe("shared fixtures", () => {
       parsed.day0_weed_value,
     ]);
     expect(today.species.map((row) => row.name)).toEqual(parsed.species);
+    expect(today.species.map((row) => row.key)).toEqual(parsed.species_keys);
     expect(today.species.map((row) => row.band)).toEqual(parsed.species_bands);
     expect(today.species.map((row) => row.value)).toEqual(parsed.species_values);
+
+    for (const row of pollen.signal) {
+      const band = pollenBand(row.band);
+      expect(band).not.toBeNull();
+      if (!band) continue;
+      expect(pollenSpeciesHasSignal({ band, value: row.value })).toBe(row.visible);
+    }
   });
 
   it("maps Eureka geocoder results like Rust", () => {

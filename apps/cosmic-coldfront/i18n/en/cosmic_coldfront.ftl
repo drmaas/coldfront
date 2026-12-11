@@ -90,7 +90,11 @@ pollen-day-all = All
 pollen-day-trees = Trees
 pollen-day-grass = Grass
 pollen-day-weeds = Weeds
-pollen-top-species = Top allergens
+pollen-top-species = Allergens
+pollen-hidden-species = { $count ->
+    [one] { $count } species shows no pollen
+   *[other] { $count } species show no pollen
+}
 pollen-loading = Loading pollen forecast…
 pollen-loading-note = One request for this place, cached for a day.
 pollen-no-key = Pollen forecast needs an Atmospore key.

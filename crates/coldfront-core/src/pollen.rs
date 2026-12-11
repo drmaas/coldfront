@@ -21,9 +21,6 @@ const POLLEN_DAYS: u32 = 4;
 
 const SPECIES_QUERY: &str = "tree_tot,grass_tot,weed_tot,tree,grass,weed";
 
-/// Up to three strongest species for one day.
-const SPECIES_LIMIT: usize = 3;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PollenBand {
     Low,
@@ -178,12 +175,20 @@ pub struct PollenSpecies {
     pub value: Option<f64>,
 }
 
+/// A species earns a row when it has grains or a band above Low. Real payloads
+/// list many species at zero, and a column of identical rows hides the signal.
+#[must_use]
+pub fn pollen_species_has_signal(species: &PollenSpecies) -> bool {
+    species.value.is_some_and(|value| value > 0.0) || species.band > PollenBand::Low
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PollenDay {
     pub date: String,
     pub overall: Option<PollenBand>,
     pub readings: Vec<PollenReading>,
-    /// Up to three strongest species for the day.
+    /// Every species for the day, strongest first. Totals and unmapped
+    /// categories are not species and are skipped.
     pub species: Vec<PollenSpecies>,
 }
 
@@ -272,7 +277,7 @@ pub fn parse_pollen(bytes: &[u8]) -> Result<PollenForecast, Error> {
             date: date.to_string(),
             overall,
             readings,
-            species: top_species(species),
+            species: ranked_species(species),
         });
     }
     if days.is_empty() {
@@ -307,7 +312,7 @@ fn parse_reading(species: Option<&Map<String, Value>>, pollen_type: PollenType) 
     }
 }
 
-fn top_species(species: Option<&Map<String, Value>>) -> Vec<PollenSpecies> {
+fn ranked_species(species: Option<&Map<String, Value>>) -> Vec<PollenSpecies> {
     let Some(species) = species else {
         return Vec::new();
     };
@@ -348,14 +353,20 @@ fn top_species(species: Option<&Map<String, Value>>) -> Vec<PollenSpecies> {
         });
     }
     out.sort_by(|left, right| {
-        right.band.rank().cmp(&left.band.rank()).then_with(|| {
-            right
-                .value
-                .unwrap_or(0.0)
-                .total_cmp(&left.value.unwrap_or(0.0))
-        })
+        right
+            .band
+            .rank()
+            .cmp(&left.band.rank())
+            .then_with(|| {
+                right
+                    .value
+                    .unwrap_or(0.0)
+                    .total_cmp(&left.value.unwrap_or(0.0))
+            })
+            // Rust reads JSON into a sorted map and JavaScript keeps insertion
+            // order, so ties need an explicit key order for parity.
+            .then_with(|| left.key.cmp(&right.key))
     });
-    out.truncate(SPECIES_LIMIT);
     out
 }
 
@@ -380,6 +391,59 @@ mod tests {
         assert_eq!(format_pollen_grains(5.0), "5");
         assert_eq!(format_pollen_grains(12.46), "12.5");
         assert_eq!(format_pollen_grains(-0.0), "0");
+    }
+
+    #[test]
+    fn keeps_every_species_strongest_first() {
+        let body = br#"{
+            "data": [{
+                "date": "2026-12-11",
+                "species": {
+                    "tree_tot": { "value": 12, "risk_level": "low", "category": "tree" },
+                    "birch": { "value": 14, "risk_level": "high", "display_name": "Birch", "category": "tree" },
+                    "ragweed": { "value": 4, "risk_level": "moderate", "display_name": "Ragweed", "category": "weed" },
+                    "oak": { "value": 9, "risk_level": "low", "display_name": "Oak", "category": "tree" },
+                    "ash": { "value": 9, "risk_level": "low", "display_name": "Ash", "category": "tree" },
+                    "alder": { "value": 6, "risk_level": "low", "display_name": "Alder", "category": "tree" },
+                    "mold": { "value": 2, "risk_level": "high", "display_name": "Mold", "category": "mold" }
+                }
+            }]
+        }"#;
+        let forecast = parse_pollen(body).expect("parse pollen");
+        let names: Vec<&str> = forecast.days[0]
+            .species
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect();
+        // Oak and Ash tie on band and grains, so the key decides.
+        assert_eq!(names, ["Birch", "Ragweed", "Ash", "Oak", "Alder"]);
+    }
+
+    #[test]
+    fn quiet_species_are_hidden_from_the_list() {
+        let species = |band, value| PollenSpecies {
+            key: "k".into(),
+            name: "K".into(),
+            band,
+            value,
+        };
+        assert!(!pollen_species_has_signal(&species(
+            PollenBand::Low,
+            Some(0.0)
+        )));
+        assert!(!pollen_species_has_signal(&species(PollenBand::Low, None)));
+        assert!(pollen_species_has_signal(&species(
+            PollenBand::Low,
+            Some(0.1)
+        )));
+        assert!(pollen_species_has_signal(&species(
+            PollenBand::Moderate,
+            Some(0.0)
+        )));
+        assert!(pollen_species_has_signal(&species(
+            PollenBand::VeryHigh,
+            None
+        )));
     }
 
     #[test]

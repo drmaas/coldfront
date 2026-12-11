@@ -40,6 +40,18 @@
           "display_name": "Oak",
           "category": "tree"
         },
+        "alder": {
+          "value": 6,
+          "risk_level": "low",
+          "display_name": "Alder",
+          "category": "tree"
+        },
+        "ash": {
+          "value": 9,
+          "risk_level": "low",
+          "display_name": "Ash",
+          "category": "tree"
+        },
         "mold": {
           "value": 2,
           "risk_level": "high",

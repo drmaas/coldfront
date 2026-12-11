@@ -6,6 +6,7 @@ use crate::error::Error;
 use crate::forecast::Forecast;
 use crate::geocode::{GeocodeHit, geocode_url, parse_geocode_search};
 use crate::place::Place;
+use crate::pollen::{PollenForecast, parse_pollen, pollen_url};
 use crate::zipcode::is_us_zip;
 
 /// Sent on every upstream request. NWS rejects clients that omit one.
@@ -41,9 +42,12 @@ impl HttpClient {
 
     /// Fetch bytes. Errors omit the URL so a MapTiler key in a tile URL is not logged.
     pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, Error> {
-        let response = self
-            .http
-            .get(url)
+        self.send_bytes(self.http.get(url)).await
+    }
+
+    /// Read one response body. Errors never name the request or its headers.
+    async fn send_bytes(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>, Error> {
+        let response = request
             .send()
             .await
             .map_err(|_| Error::Http("request failed".into()))?;
@@ -96,5 +100,25 @@ impl HttpClient {
             .get_bytes(&air_quality_url(latitude, longitude))
             .await?;
         parse_air_quality(&bytes)
+    }
+
+    /// Atmospore pollen forecast. The key goes in a header and stays out of errors.
+    pub async fn pollen(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        date: &str,
+        api_key: &str,
+    ) -> Result<PollenForecast, Error> {
+        let key = api_key.trim();
+        if key.is_empty() {
+            return Err(Error::Parse("missing pollen key".into()));
+        }
+        let request = self
+            .http
+            .get(pollen_url(latitude, longitude, date))
+            .header("x-api-key", key);
+        let bytes = self.send_bytes(request).await?;
+        parse_pollen(&bytes)
     }
 }

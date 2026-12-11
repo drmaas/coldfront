@@ -93,7 +93,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 
 `planApi` chooses the upstream. `proxyApi` performs it. Response headers are `content-type` and `cache-control` only. The upstream URL is not copied into the response. Thrown failures return 502 and a log line with the path and error message, not the upstream URL.
 
-`MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` are optional. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key. An empty Atmospore key means `/api/pollen` returns 404 without calling Atmospore.
+`MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` are optional Worker secrets. The applet also reads `MAPTILER_API_KEY` and `ATMOSPORE_API_KEY` from its environment, then from cosmic-config. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key. An empty Atmospore key means `/api/pollen` returns 404 without calling Atmospore.
 
 | Path | Result | Cache-Control |
 | --- | --- | --- |
@@ -193,6 +193,8 @@ The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`
 ### Pollen forecast
 
 `/api/pollen` calls `https://pollenapi.com/v1/pollen` with the rounded latitude and longitude, today's UTC date as `dt`, `forecast_days=4` (today plus four days), and `species=tree_tot,grass_tot,weed_tot,tree,grass,weed`. The key goes in an `x-api-key` header at fetch time, never in the URL. The Worker caches one body per rounded coordinate and UTC day for at most 24 hours, which is the maximum the Atmospore terms allow, and validates that the body holds a non-empty `data` array before it stores it.
+
+The applet calls the same URL from `HttpClient::pollen` with `lat` and `lon` rounded the same way, and today's UTC date as `dt`. The key comes from `ATMOSPORE_API_KEY` in the environment first, then `atmospore_api_key` in cosmic-config, and goes in the `x-api-key` header. A success or a 429 is kept in memory for the rounded place and UTC day; an applet restart can spend one more call. Other failures retry on the next weather refresh, while a 429 blocks retries for that place and UTC day. A missing key, 429, or upstream failure changes only the pollen block. A same-place refresh keeps the last reading. The Air & allergies view labels the first pollen day by the local weather date, not always as Today, and keeps the link to `atmospore.com`.
 
 The free plan allows 100 calls a day and resets at 00:00 UTC; the 24-hour cache is what keeps normal use inside that quota. Broader use needs a paid plan. Atmospore returns four bands (`low`, `moderate`, `high`, `very_high`). The model is regional (about 25 km), so a ZIP reading is an area value, not a local count. The panel must keep the link to `atmospore.com`. Pollen loads with the page, so the tab is ready before the user opens it and never shows `Unavailable` for a pending request. A 429 shows `Daily pollen limit reached.` and names the 00:00 UTC reset; any other failure shows `Pollen forecast is unavailable right now.`. Weather and air quality keep working in both cases.
 

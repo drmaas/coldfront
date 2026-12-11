@@ -72,7 +72,7 @@ sudo just --justfile apps/cosmic-coldfront/justfile --no-deps uninstall
 
 The desktop file, metainfo, and icon are static files under `apps/cosmic-coldfront/resources`. Install does not generate them.
 
-A saved ZIP, unit choice, MapTiler key, and OSM toggle live in cosmic-config for app id `io.github.drmaas.CosmicColdfront`. The forecast itself is memory only. Restart the applet and open the popup to load weather again.
+A saved ZIP, unit choice, MapTiler key, Atmospore key, and OSM toggle live in cosmic-config for app id `io.github.drmaas.CosmicColdfront`. The forecast and the day's pollen reading are memory only. Restart the applet and open the popup to load weather again. Set `ATMOSPORE_API_KEY` in the environment to override the saved key; without either key the Air & allergies view says the pollen forecast needs a key.
 
 ## Tests
 

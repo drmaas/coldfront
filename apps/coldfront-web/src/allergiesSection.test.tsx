@@ -27,9 +27,14 @@ function forecast(): PollenForecast {
   return parsePollen(JSON.parse(upstreamBody()));
 }
 
-function render(status: PollenStatus, data: PollenForecast | null) {
+function render(status: PollenStatus, data: PollenForecast | null, today = "2026-12-11") {
   return renderToStaticMarkup(
-    <AllergiesSection forecast={data} status={status} placeLabel="Hudson, WI 54016" />,
+    <AllergiesSection
+      forecast={data}
+      status={status}
+      placeLabel="Hudson, WI 54016"
+      today={today}
+    />,
   );
 }
 
@@ -74,6 +79,12 @@ describe("AllergiesSection", () => {
     expect(html).toContain("Birch");
     expect(html).toContain('href="https://atmospore.com/"');
     expect(html).toContain("Pollen forecast by");
+  });
+
+  it("names the first pollen day by the local date after UTC midnight", () => {
+    const html = render("ready", forecast(), "2026-12-12");
+    expect(html).toContain("Fri");
+    expect(html).toContain("Top allergens");
   });
 
   it("renders a proxy response built with a mocked upstream key", async () => {

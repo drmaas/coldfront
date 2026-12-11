@@ -22,12 +22,21 @@ import {
   isUsZip,
   latLonToTile,
   nextHours,
+  ATMOSPORE_HOME,
+  POLLEN_TYPES,
   airDailyPeaks,
   airHourAnchorHour,
   airHourlyNext24,
   airQualityUrl,
   aqiCategory,
   aqiOneliner,
+  pollenAdvice,
+  pollenBand,
+  pollenBandLabel,
+  pollenBandRank,
+  pollenSwatchRgb,
+  pollenTypeLabel,
+  pollenWorstBand,
   dominantPollutant,
   parseAirQuality,
   roundAirCoordinates,
@@ -47,6 +56,7 @@ import {
   webRadarIntervalMs,
 } from "./domain";
 import { bandHeight, fitOrthoHalfExtents } from "../src/radarRelief";
+import { parsePollen } from "./pollen";
 import { planApi } from "./server/proxy";
 
 const fixtures = resolve(import.meta.dirname, "../../../fixtures");
@@ -212,6 +222,37 @@ const contract = fixture("contract.json") as {
     };
   };
   open_meteo: { base: string; params: Record<string, string> };
+  pollen: {
+    home: string;
+    bands: Array<{ id: string; label: string; rank: number; swatch: number[]; advice: string }>;
+    normalization: Array<{ raw: string; band: string }>;
+    unknown: string[];
+    types: Array<{ id: string; label: string }>;
+    worst: { bands: Array<string | null>; worst: string };
+    grains: Array<{ input: number; rounded: number }>;
+    url: {
+      base: string;
+      latitude: number;
+      longitude: number;
+      rounded_latitude: number;
+      rounded_longitude: number;
+      date: string;
+      params: Record<string, string>;
+    };
+    parse: {
+      days: number;
+      generated_at: string;
+      day0_date: string;
+      day0_overall: string;
+      day0_worst: string;
+      day0_tree_value: number;
+      day0_grass_value: number;
+      day0_weed_value: number;
+      species: string[];
+      species_bands: string[];
+      species_values: number[];
+    };
+  };
   zips: { valid: string[]; invalid: string[] };
   relief: {
     bands: Array<{ r: number; g: number; b: number; height: number }>;
@@ -236,6 +277,53 @@ describe("shared fixtures", () => {
   it("checks ZIP codes", () => {
     for (const zip of contract.zips.valid) expect(isUsZip(zip)).toBe(true);
     for (const zip of contract.zips.invalid) expect(isUsZip(zip)).toBe(false);
+  });
+
+  it("matches pollen bands, labels, and the Atmospore parse", () => {
+    const pollen = contract.pollen;
+    expect(ATMOSPORE_HOME).toBe(pollen.home);
+    for (const row of pollen.bands) {
+      const band = pollenBand(row.id);
+      expect(band).toBe(row.id);
+      if (!band) continue;
+      expect(pollenBandLabel(band)).toBe(row.label);
+      expect(pollenBandRank(band)).toBe(row.rank);
+      expect(pollenSwatchRgb(band)).toEqual(row.swatch);
+      expect(pollenAdvice(band)).toBe(row.advice);
+    }
+    for (const row of pollen.normalization) {
+      expect(pollenBand(row.raw)).toBe(row.band);
+    }
+    for (const raw of pollen.unknown) {
+      expect(pollenBand(raw)).toBeNull();
+    }
+    for (const [index, row] of pollen.types.entries()) {
+      expect(POLLEN_TYPES[index].id).toBe(row.id);
+      expect(pollenTypeLabel(row.id as "tree" | "grass" | "weed")).toBe(row.label);
+    }
+    expect(pollenWorstBand(pollen.worst.bands as Array<"low" | "moderate" | "high" | "very_high" | null>)).toBe(
+      pollen.worst.worst,
+    );
+    for (const row of pollen.grains) {
+      expect(roundHalfAwayFromZero(row.input * 10) / 10).toBe(row.rounded);
+    }
+
+    const forecast = parsePollen(fixture("atmospore-pollen-55115.json"));
+    const parsed = pollen.parse;
+    expect(forecast.days).toHaveLength(parsed.days);
+    expect(forecast.generatedAt).toBe(parsed.generated_at);
+    const today = forecast.days[0];
+    expect(today.date).toBe(parsed.day0_date);
+    expect(today.overall).toBe(parsed.day0_overall);
+    expect(pollenWorstBand(today.readings.map((row) => row.band))).toBe(parsed.day0_worst);
+    expect(today.readings.map((row) => row.value)).toEqual([
+      parsed.day0_tree_value,
+      parsed.day0_grass_value,
+      parsed.day0_weed_value,
+    ]);
+    expect(today.species.map((row) => row.name)).toEqual(parsed.species);
+    expect(today.species.map((row) => row.band)).toEqual(parsed.species_bands);
+    expect(today.species.map((row) => row.value)).toEqual(parsed.species_values);
   });
 
   it("maps Eureka geocoder results like Rust", () => {

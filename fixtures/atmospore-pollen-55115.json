@@ -1,0 +1,79 @@
+{
+  "data": [
+    {
+      "date": "2026-12-11",
+      "overall_risk": "moderate",
+      "species": {
+        "tree_tot": {
+          "value": 12.46,
+          "risk_level": "low",
+          "display_name": "Tree Pollen (Total)",
+          "category": "tree"
+        },
+        "grass_tot": {
+          "value": 5,
+          "risk_level": "moderate",
+          "display_name": "Grass Pollen (Total)",
+          "category": "grass"
+        },
+        "weed_tot": {
+          "value": 0,
+          "risk_level": "low",
+          "display_name": "Weed Pollen (Total)",
+          "category": "weed"
+        },
+        "birch": {
+          "value": 14.02,
+          "risk_level": "high",
+          "display_name": "Birch",
+          "category": "tree"
+        },
+        "ragweed": {
+          "value": 4.24,
+          "risk_level": "moderate",
+          "display_name": "Ragweed",
+          "category": "weed"
+        },
+        "oak": {
+          "value": 9,
+          "risk_level": "low",
+          "display_name": "Oak",
+          "category": "tree"
+        },
+        "mold": {
+          "value": 2,
+          "risk_level": "high",
+          "display_name": "Mold",
+          "category": "mold"
+        }
+      }
+    },
+    {
+      "date": "2026-12-12",
+      "overall_risk": "high",
+      "species": {
+        "tree_tot": {
+          "value": 20,
+          "risk_level": "high",
+          "display_name": "Tree Pollen (Total)",
+          "category": "tree"
+        },
+        "grass_tot": {
+          "value": 1,
+          "risk_level": "low",
+          "display_name": "Grass Pollen (Total)",
+          "category": "grass"
+        },
+        "weed_tot": {
+          "value": 0,
+          "risk_level": "low",
+          "display_name": "Weed Pollen (Total)",
+          "category": "weed"
+        }
+      }
+    }
+  ],
+  "meta": {
+    "generated_at": "2026-12-11T09:00:00Z"
+  }
+}

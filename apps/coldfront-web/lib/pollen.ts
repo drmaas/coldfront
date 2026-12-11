@@ -1,12 +1,13 @@
 /**
  * Atmospore pollen forecast: parse and trim.
- * Web only. The applet keeps Open-Meteo air quality.
+ * Shared bands and display text live in `domain.ts` and `coldfront-core`.
  */
 
 import {
   POLLEN_TYPES,
   pollenBand,
   pollenBandRank,
+  roundHalfAwayFromZero,
   type PollenBand,
   type PollenType,
 } from "./domain";
@@ -23,7 +24,6 @@ export interface PollenReading {
 export interface PollenSpecies {
   key: string;
   name: string;
-  category: PollenType | null;
   band: PollenBand;
   value: number | null;
 }
@@ -108,13 +108,11 @@ function topSpecies(species: Record<string, unknown>): PollenSpecies[] {
     if (!isRecord(raw)) continue;
     const band = pollenBand(raw.risk_level);
     if (!band) continue;
-    const category = pollenType(raw.category);
-    if (!category) continue;
+    if (!pollenType(raw.category)) continue;
     const name = text(raw, "display_name") || key;
     out.push({
       key,
       name,
-      category,
       band,
       value: grains(raw.value),
     });
@@ -135,7 +133,7 @@ function pollenType(value: unknown): PollenType | null {
 
 function grains(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
-  return Math.round(value * 10) / 10;
+  return roundHalfAwayFromZero(value * 10) / 10;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

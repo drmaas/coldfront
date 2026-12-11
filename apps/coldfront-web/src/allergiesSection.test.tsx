@@ -77,14 +77,35 @@ describe("AllergiesSection", () => {
     expect(html).toContain('class="allergy-day-head"');
     expect(html).toContain("All types: ");
     expect(html).toContain("Birch");
+    expect(html).toContain("12 grains/m³");
     expect(html).toContain('href="https://atmospore.com/"');
     expect(html).toContain("Pollen forecast by");
+  });
+
+  it("hides species with no pollen and counts them", () => {
+    const quiet = parsePollen({
+      data: [
+        {
+          date: "2026-12-11",
+          overall_risk: "moderate",
+          species: {
+            sagebrush: { value: 0, risk_level: "low", display_name: "Sagebrush", category: "weed" },
+            pigweed: { value: 0, risk_level: "low", display_name: "Pigweed", category: "weed" },
+            timothy: { value: 3, risk_level: "moderate", display_name: "Timothy Grass", category: "grass" },
+          },
+        },
+      ],
+    });
+    const html = render("ready", quiet);
+    expect(html).toContain("Timothy Grass");
+    expect(html).not.toContain("Sagebrush");
+    expect(html).toContain("2 species show no pollen.");
   });
 
   it("names the first pollen day by the local date after UTC midnight", () => {
     const html = render("ready", forecast(), "2026-12-12");
     expect(html).toContain("Fri");
-    expect(html).toContain("Top allergens");
+    expect(html).toContain("Allergens");
   });
 
   it("renders a proxy response built with a mocked upstream key", async () => {

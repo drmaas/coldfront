@@ -22,8 +22,8 @@ use coldfront_core::{
     daytime_wind_direction_degrees, display_icon_for_condition, display_temperature,
     dominant_pollutant, format_air_caption, format_as_of, format_clock_time, format_geocode_label,
     format_hour_wind_strip, format_pollen_grains, format_precip_amount_mm, format_wind_readout,
-    hour_display_condition, hour_label, next_hours, nighttime_summary, range_placement, round_aqi,
-    wind_vane_rotation_degrees,
+    hour_display_condition, hour_label, next_hours, nighttime_summary, pollen_species_has_signal,
+    range_placement, round_aqi, wind_vane_rotation_degrees,
 };
 
 use crate::app::{AppModel, Message, PollenRequest, PopupTab, RadarMode};
@@ -622,19 +622,42 @@ fn pollen_section(app: &AppModel) -> Element<'_, Message> {
     col = col.push(widget::text::body(fl!("pollen-next-days")));
     col = col.push(pollen_day_table(forecast, local_today));
     if let Some(today) = today.filter(|today| !today.species.is_empty()) {
+        // A real payload can list dozens of species at zero grains. Keep the
+        // rows that carry a signal and count the rest under the list.
+        let quiet = today
+            .species
+            .iter()
+            .filter(|species| !pollen_species_has_signal(species))
+            .count();
         col = col.push(widget::text::body(fl!("pollen-top-species")));
         let mut list = widget::Column::new().spacing(spacing.space_xxxs);
-        for species in &today.species {
-            list = list.push(
-                widget::Row::new()
-                    .spacing(spacing.space_xs)
-                    .align_y(Alignment::Center)
-                    .push(widget::text::caption(species.name.clone()).width(Length::Fill))
-                    .push(pollen_swatch(species.band))
-                    .push(widget::text::caption(species.band.name())),
-            );
+        for species in today
+            .species
+            .iter()
+            .filter(|species| pollen_species_has_signal(species))
+        {
+            let mut row = widget::Row::new()
+                .spacing(spacing.space_xs)
+                .align_y(Alignment::Center)
+                .push(widget::text::caption(species.name.clone()).width(Length::Fill));
+            if let Some(value) = species.value {
+                row = row.push(widget::text::caption(fl!(
+                    "pollen-grains",
+                    value = format_pollen_grains(value)
+                )));
+            }
+            row = row
+                .push(pollen_swatch(species.band))
+                .push(widget::text::caption(species.band.name()));
+            list = list.push(row);
         }
         col = col.push(list);
+        if quiet > 0 {
+            col = col.push(widget::text::caption(fl!(
+                "pollen-hidden-species",
+                count = quiet
+            )));
+        }
     }
     match app.pollen.request {
         PollenRequest::Quota => {

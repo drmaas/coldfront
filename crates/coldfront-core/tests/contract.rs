@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use coldfront_core::air::{AirQuality, AirReading, Pollutant};
 use coldfront_core::forecast::{Current, Forecast, Hour};
-use coldfront_core::pollen::{PollenBand, PollenType};
+use coldfront_core::pollen::{PollenBand, PollenSpecies, PollenType};
 use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, PLAYBACK_PENDING_STALL_MS, RadarLookback, RadarSpeed, RouteTarget,
     air_daily_peaks, air_hourly_next24, air_quality_url, applet_radar_frames_at,
@@ -20,10 +20,10 @@ use coldfront_core::{
     format_radar_clock, hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup,
     lat_lon_to_tile, location_path, next_hours, nighttime_summary, parse_air_quality, parse_alerts,
     parse_geocode_search, parse_open_meteo, parse_pollen, parse_route_path, parse_zippopotam,
-    place_from_geocode_hit, pollen_band, pollen_url, pollen_worst_band, range_placement,
-    round_air_coordinates, round_aqi, round_half_away_from_zero, round_pollen_grains,
-    tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
-    wind_vane_rotation_degrees,
+    place_from_geocode_hit, pollen_band, pollen_species_has_signal, pollen_url, pollen_worst_band,
+    range_placement, round_air_coordinates, round_aqi, round_half_away_from_zero,
+    round_pollen_grains, tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for,
+    web_radar_interval_ms, wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -800,6 +800,14 @@ fn pollen_rules_and_parse_match_the_contract() {
         .map(|value| value.as_str().unwrap())
         .collect();
     assert_eq!(names, expected_names);
+    let keys: Vec<&str> = today.species.iter().map(|row| row.key.as_str()).collect();
+    let expected_keys: Vec<&str> = parsed["species_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    assert_eq!(keys, expected_keys);
     let expected_bands: Vec<&str> = parsed["species_bands"]
         .as_array()
         .unwrap()
@@ -814,6 +822,21 @@ fn pollen_rules_and_parse_match_the_contract() {
         .iter()
         .map(|value| value.as_f64().unwrap())
         .collect();
+    for row in pollen["signal"].as_array().unwrap() {
+        let species = PollenSpecies {
+            key: "k".into(),
+            name: "K".into(),
+            band: pollen_band(row["band"].as_str().unwrap()).expect("signal band"),
+            value: row["value"].as_f64(),
+        };
+        assert_eq!(
+            pollen_species_has_signal(&species),
+            row["visible"].as_bool().unwrap(),
+            "signal row {:?}",
+            row
+        );
+    }
+
     let values: Vec<f64> = today
         .species
         .iter()

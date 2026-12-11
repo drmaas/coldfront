@@ -16,6 +16,7 @@ function body(days = 5) {
       birch: { value: 12, risk_level: "very_high", display_name: "Birch", category: "tree" },
       timothy: { value: 4, risk_level: "moderate", display_name: "Timothy Grass", category: "grass" },
       oak: { value: 2, risk_level: "low", display_name: "Oak", category: "tree" },
+      alder: { value: 2, risk_level: "low", display_name: "Alder", category: "tree" },
       ambrosia: { value: 0, risk_level: "low", display_name: "Ragweed", category: "weed" },
       cladosporium: { value: 900, risk_level: "high", display_name: "Cladosporium", category: "mold" },
     },
@@ -40,9 +41,10 @@ describe("parsePollen", () => {
     ]);
   });
 
-  it("lists the three strongest real species and skips totals and mould", () => {
+  it("lists every real species strongest first and skips totals and mould", () => {
     const species = parsePollen(body()).days[0].species;
-    expect(species.map((entry) => entry.key)).toEqual(["birch", "timothy", "oak"]);
+    // Alder and Oak tie on band and grains, so the key decides.
+    expect(species.map((entry) => entry.key)).toEqual(["birch", "timothy", "alder", "oak", "ambrosia"]);
     expect(species[0]).toMatchObject({ name: "Birch", band: "very_high" });
     expect(species.some((entry) => entry.key === "cladosporium")).toBe(false);
     expect(species.some((entry) => entry.key === "tree_tot")).toBe(false);

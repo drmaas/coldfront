@@ -32,7 +32,7 @@ export interface PollenDay {
   date: string;
   overall: PollenBand | null;
   readings: PollenReading[];
-  /** Up to three strongest species for the day. */
+  /** Every species for the day, strongest first. Totals and unmapped categories are skipped. */
   species: PollenSpecies[];
 }
 
@@ -54,8 +54,6 @@ const TOTAL_KEYS: Record<PollenType, string> = {
   grass: "grass_tot",
   weed: "weed_tot",
 };
-
-const SPECIES_LIMIT = 3;
 
 export function parsePollen(body: unknown): PollenForecast {
   const root = record(body);
@@ -80,7 +78,7 @@ export function parsePollen(body: unknown): PollenForecast {
       date,
       overall: pollenBand(entry.overall_risk),
       readings,
-      species: topSpecies(species),
+      species: rankedSpecies(species),
     });
   }
   if (days.length === 0) throw new Error("empty pollen data");
@@ -101,7 +99,7 @@ export async function loadPollenForecast(
   return parsePollen(await response.json());
 }
 
-function topSpecies(species: Record<string, unknown>): PollenSpecies[] {
+function rankedSpecies(species: Record<string, unknown>): PollenSpecies[] {
   const out: PollenSpecies[] = [];
   for (const [key, raw] of Object.entries(species)) {
     if (Object.values(TOTAL_KEYS).includes(key)) continue;
@@ -117,13 +115,15 @@ function topSpecies(species: Record<string, unknown>): PollenSpecies[] {
       value: grains(raw.value),
     });
   }
-  return out
-    .sort((left, right) => {
-      const rank = pollenBandRank(right.band) - pollenBandRank(left.band);
-      if (rank !== 0) return rank;
-      return (right.value ?? 0) - (left.value ?? 0);
-    })
-    .slice(0, SPECIES_LIMIT);
+  // Rust reads JSON into a sorted map and JavaScript keeps insertion order,
+  // so ties need an explicit key order for parity.
+  return out.sort((left, right) => {
+    const rank = pollenBandRank(right.band) - pollenBandRank(left.band);
+    if (rank !== 0) return rank;
+    const byGrains = (right.value ?? 0) - (left.value ?? 0);
+    if (byGrains !== 0) return byGrains;
+    return left.key < right.key ? -1 : left.key > right.key ? 1 : 0;
+  });
 }
 
 function pollenType(value: unknown): PollenType | null {

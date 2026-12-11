@@ -24,6 +24,7 @@ Change a shared rule in Rust, in TypeScript, and in `fixtures/contract.json` in 
 | Painted map | `compose_radar_map`, `compose_viewport`, or `RadarMap.tsx` | no |
 | Relief echo bands and ortho fit | `band_height` / `bandHeight`, `fit_ortho_half_extents` / `fitOrthoHalfExtents` | yes |
 | Hourly chart and daily range bar | `chart_points` / `chartPoints`, `range_placement` / `rangePlacement` | yes |
+| Pollen bands, advice, parse, and species order | `pollen_band`, `pollen_worst_band`, `parse_pollen`, `pollen_species_has_signal` and the TypeScript twins | yes |
 | Panel icon names | `symbolic_icon` | no |
 
 Both contract tests load `fixtures/contract.json`, `zippopotam-55115.json`, `open-meteo-55115.json`, and the NWS alert fixtures. Rust: `crates/coldfront-core/tests/contract.rs`. Web: `apps/coldfront-web/lib/contract.test.ts`.

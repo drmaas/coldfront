@@ -43,7 +43,7 @@ describe("parsePollen", () => {
   it("lists the three strongest real species and skips totals and mould", () => {
     const species = parsePollen(body()).days[0].species;
     expect(species.map((entry) => entry.key)).toEqual(["birch", "timothy", "oak"]);
-    expect(species[0]).toMatchObject({ name: "Birch", band: "very_high", category: "tree" });
+    expect(species[0]).toMatchObject({ name: "Birch", band: "very_high" });
     expect(species.some((entry) => entry.key === "cladosporium")).toBe(false);
     expect(species.some((entry) => entry.key === "tree_tot")).toBe(false);
   });

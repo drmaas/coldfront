@@ -458,6 +458,7 @@ function ForecastBody({
               forecast={pollen}
               status={pollenStatus}
               placeLabel={placeLine}
+              today={forecast.current.time.slice(0, 10)}
             />
           </section>
         )}

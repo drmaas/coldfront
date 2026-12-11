@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use coldfront_core::air::{AirQuality, AirReading, Pollutant};
 use coldfront_core::forecast::{Current, Forecast, Hour};
+use coldfront_core::pollen::{PollenBand, PollenType};
 use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, PLAYBACK_PENDING_STALL_MS, RadarLookback, RadarSpeed, RouteTarget,
     air_daily_peaks, air_hourly_next24, air_quality_url, applet_radar_frames_at,
@@ -15,13 +16,14 @@ use coldfront_core::{
     chart_points, cloud_cover_category, compass_direction_16, current_display_condition,
     day_header_label, day_label, day_list_label, daytime_display_condition, daytime_summary,
     describe, display_icon, display_temperature, display_wind_mph, dominant_pollutant,
-    fit_ortho_half_extents, forecast_url, format_as_of, format_clock_time, format_radar_clock,
-    hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile,
-    location_path, next_hours, nighttime_summary, parse_air_quality, parse_alerts,
-    parse_geocode_search, parse_open_meteo, parse_route_path, parse_zippopotam,
-    place_from_geocode_hit, range_placement, round_air_coordinates, round_aqi,
-    round_half_away_from_zero, tile_fallbacks, tile_window, web_radar_frames_at,
-    web_radar_frames_for, web_radar_interval_ms, wind_vane_rotation_degrees,
+    fit_ortho_half_extents, forecast_url, format_as_of, format_clock_time, format_pollen_grains,
+    format_radar_clock, hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup,
+    lat_lon_to_tile, location_path, next_hours, nighttime_summary, parse_air_quality, parse_alerts,
+    parse_geocode_search, parse_open_meteo, parse_pollen, parse_route_path, parse_zippopotam,
+    place_from_geocode_hit, pollen_band, pollen_url, pollen_worst_band, range_placement,
+    round_air_coordinates, round_aqi, round_half_away_from_zero, round_pollen_grains,
+    tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
+    wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -676,6 +678,148 @@ fn radar_tiles_and_frames_match_the_contract() {
         PLAYBACK_PENDING_STALL_MS,
         contract["playback_pending_stall_ms"].as_u64().unwrap() as u32
     );
+}
+
+#[test]
+fn pollen_rules_and_parse_match_the_contract() {
+    let contract = contract();
+    let pollen = &contract["pollen"];
+    assert_eq!(
+        coldfront_core::ATMOSPORE_HOME,
+        pollen["home"].as_str().unwrap()
+    );
+
+    let bands = pollen["bands"].as_array().unwrap();
+    assert_eq!(bands.len(), PollenBand::ALL.len());
+    for (band, row) in PollenBand::ALL.iter().zip(bands) {
+        assert_eq!(band.id(), row["id"].as_str().unwrap());
+        assert_eq!(band.name(), row["label"].as_str().unwrap());
+        assert_eq!(u64::from(band.rank()), row["rank"].as_u64().unwrap());
+        let swatch = row["swatch"].as_array().unwrap();
+        let (red, green, blue) = band.swatch_rgb();
+        assert_eq!(
+            vec![u64::from(red), u64::from(green), u64::from(blue)],
+            swatch
+                .iter()
+                .map(|value| value.as_u64().unwrap())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(band.advice(), row["advice"].as_str().unwrap());
+    }
+
+    for row in pollen["normalization"].as_array().unwrap() {
+        let band = pollen_band(row["raw"].as_str().unwrap()).expect("band");
+        assert_eq!(band.id(), row["band"].as_str().unwrap());
+    }
+    for raw in pollen["unknown"].as_array().unwrap() {
+        assert!(pollen_band(raw.as_str().unwrap()).is_none(), "{raw}");
+    }
+
+    let types = pollen["types"].as_array().unwrap();
+    for (pollen_type, row) in PollenType::ALL.iter().zip(types) {
+        assert_eq!(pollen_type.label(), row["label"].as_str().unwrap());
+    }
+
+    let worst = &pollen["worst"];
+    let bands: Vec<Option<PollenBand>> = worst["bands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().and_then(pollen_band))
+        .collect();
+    assert_eq!(
+        pollen_worst_band(&bands).map(PollenBand::id),
+        Some(worst["worst"].as_str().unwrap())
+    );
+
+    for row in pollen["grains"].as_array().unwrap() {
+        let input = row["input"].as_f64().unwrap();
+        assert_eq!(
+            round_pollen_grains(input).unwrap(),
+            row["rounded"].as_f64().unwrap()
+        );
+    }
+    assert_eq!(format_pollen_grains(5.0), "5");
+    assert_eq!(format_pollen_grains(12.46), "12.5");
+
+    let spec = &pollen["url"];
+    let url = pollen_url(
+        spec["latitude"].as_f64().unwrap(),
+        spec["longitude"].as_f64().unwrap(),
+        spec["date"].as_str().unwrap(),
+    );
+    let (base, query) = url.split_once('?').expect("pollen query");
+    assert_eq!(base, spec["base"].as_str().unwrap());
+    let params = query_params(query);
+    assert_eq!(
+        params.get("lat").unwrap(),
+        &spec["rounded_latitude"].as_f64().unwrap().to_string()
+    );
+    assert_eq!(
+        params.get("lon").unwrap(),
+        &spec["rounded_longitude"].as_f64().unwrap().to_string()
+    );
+    assert_eq!(params.get("dt").unwrap(), spec["date"].as_str().unwrap());
+    for (key, value) in spec["params"].as_object().unwrap() {
+        assert_eq!(params.get(key.as_str()).map(String::as_str), value.as_str());
+    }
+
+    let forecast = parse_pollen(&fixture("atmospore-pollen-55115.json")).expect("parse pollen");
+    let parsed = &pollen["parse"];
+    assert_eq!(
+        forecast.days.len(),
+        parsed["days"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        forecast.generated_at.as_deref(),
+        parsed["generated_at"].as_str()
+    );
+    let today = &forecast.days[0];
+    assert_eq!(today.date, parsed["day0_date"].as_str().unwrap());
+    assert_eq!(
+        today.overall.map(PollenBand::id),
+        parsed["day0_overall"].as_str()
+    );
+    assert_eq!(
+        today.worst_band().map(PollenBand::id),
+        parsed["day0_worst"].as_str()
+    );
+    let expected_values = [
+        parsed["day0_tree_value"].as_f64().unwrap(),
+        parsed["day0_grass_value"].as_f64().unwrap(),
+        parsed["day0_weed_value"].as_f64().unwrap(),
+    ];
+    for (reading, expected) in today.readings.iter().zip(expected_values) {
+        assert_eq!(reading.value, Some(expected));
+    }
+    let names: Vec<&str> = today.species.iter().map(|row| row.name.as_str()).collect();
+    let expected_names: Vec<&str> = parsed["species"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    assert_eq!(names, expected_names);
+    let expected_bands: Vec<&str> = parsed["species_bands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    let bands: Vec<&str> = today.species.iter().map(|row| row.band.id()).collect();
+    assert_eq!(bands, expected_bands);
+    let expected_values: Vec<f64> = parsed["species_values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_f64().unwrap())
+        .collect();
+    let values: Vec<f64> = today
+        .species
+        .iter()
+        .map(|row| row.value.unwrap_or_default())
+        .collect();
+    assert_eq!(values, expected_values);
 }
 
 #[test]

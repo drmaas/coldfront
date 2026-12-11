@@ -6,7 +6,7 @@ use cosmic::cosmic_config::{self, CosmicConfigEntry, cosmic_config_derive::Cosmi
 use crate::app::APP_ID;
 
 #[derive(Debug, Clone, CosmicConfigEntry, PartialEq)]
-#[version = 1]
+#[version = 2]
 pub struct Config {
     pub zip: String,
     /// Resolved city name when the location came from geocoding.
@@ -21,6 +21,9 @@ pub struct Config {
     /// Off by default: the OSMF tile policy disallows using the public servers
     /// as the backend of a distributed app. Turn this on for a personal install.
     pub allow_osm_basemap: bool,
+    /// Optional Atmospore key for the pollen forecast. `ATMOSPORE_API_KEY` in the
+    /// environment wins over this.
+    pub atmospore_api_key: String,
 }
 
 impl Default for Config {
@@ -34,6 +37,7 @@ impl Default for Config {
             fahrenheit: true,
             maptiler_api_key: String::new(),
             allow_osm_basemap: false,
+            atmospore_api_key: String::new(),
         }
     }
 }
@@ -109,6 +113,41 @@ mod tests {
         };
         assert!(config.has_weather_location());
         assert!(config.saved_place().is_none());
+    }
+
+    #[test]
+    fn version_1_config_keeps_saved_zip_and_keys() {
+        use cosmic::cosmic_config::ConfigSet;
+
+        let root = std::env::temp_dir().join(format!("coldfront-config-v1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let v1 = cosmic_config::Config::with_custom_path(APP_ID, 1, root.clone())
+            .expect("version 1 config");
+        v1.set("zip", "54016").unwrap();
+        v1.set("city", "Hudson").unwrap();
+        v1.set("state_abbreviation", "WI").unwrap();
+        v1.set("latitude", 44.9747).unwrap();
+        v1.set("longitude", -92.7569).unwrap();
+        v1.set("fahrenheit", true).unwrap();
+        v1.set("maptiler_api_key", "map-key").unwrap();
+        v1.set("allow_osm_basemap", true).unwrap();
+
+        let v2 = cosmic_config::Config::with_custom_path(APP_ID, Config::VERSION, root.clone())
+            .expect("version 2 config");
+        let loaded = Config::get_entry(&v2).expect("version 1 should load as version 2");
+
+        assert_eq!(loaded.zip, "54016");
+        assert_eq!(loaded.city, "Hudson");
+        assert_eq!(loaded.state_abbreviation, "WI");
+        assert!((loaded.latitude - 44.9747).abs() < f64::EPSILON);
+        assert!((loaded.longitude + 92.7569).abs() < f64::EPSILON);
+        assert!(loaded.fahrenheit);
+        assert_eq!(loaded.maptiler_api_key, "map-key");
+        assert!(loaded.allow_osm_basemap);
+        assert!(loaded.atmospore_api_key.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

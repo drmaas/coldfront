@@ -16,16 +16,17 @@ use cosmic::widget;
 use cosmic::widget::svg;
 
 use coldfront_core::{
-    Day, Forecast, POLLUTANTS, Place, SnapshotTransform, aqi_category, aqi_oneliner, chart_points,
-    current_display_condition, day_header_label, day_list_label, daytime_display_condition,
-    daytime_summary, daytime_wind_direction_degrees, display_icon_for_condition,
-    display_temperature, dominant_pollutant, format_air_caption, format_as_of, format_clock_time,
-    format_geocode_label, format_hour_wind_strip, format_precip_amount_mm, format_wind_readout,
+    Day, Forecast, POLLUTANTS, Place, PollenBand, PollenDay, PollenForecast, SnapshotTransform,
+    aqi_category, aqi_oneliner, chart_points, current_display_condition, day_header_label,
+    day_label, day_list_label, daytime_display_condition, daytime_summary,
+    daytime_wind_direction_degrees, display_icon_for_condition, display_temperature,
+    dominant_pollutant, format_air_caption, format_as_of, format_clock_time, format_geocode_label,
+    format_hour_wind_strip, format_pollen_grains, format_precip_amount_mm, format_wind_readout,
     hour_display_condition, hour_label, next_hours, nighttime_summary, range_placement, round_aqi,
     wind_vane_rotation_degrees,
 };
 
-use crate::app::{AppModel, Message, PopupTab, RadarMode};
+use crate::app::{AppModel, Message, PollenRequest, PopupTab, RadarMode};
 use crate::fl;
 use crate::stage::{DrawTile, StagePlan};
 
@@ -518,60 +519,279 @@ fn current_tab(app: &AppModel) -> Element<'_, Message> {
 
 fn air_tab(app: &AppModel) -> Element<'_, Message> {
     let spacing = cosmic::theme::spacing();
-    if app.air_unavailable || app.air.is_none() {
-        return widget::Column::new()
-            .spacing(spacing.space_xs)
-            .push(widget::text::title4(fl!("air-title")))
+    let mut col = widget::Column::new()
+        .spacing(spacing.space_s)
+        .push(widget::text::title4(fl!("air-title")));
+    if let Some(air) = app.air.as_ref().filter(|_| !app.air_unavailable) {
+        let anchor = app
+            .forecast
+            .as_ref()
+            .map(|forecast| forecast.current.time.as_str())
+            .unwrap_or("");
+        if let Some(current) = &air.current
+            && let Some(rounded) = round_aqi(current.us_aqi)
+        {
+            let category = aqi_category(rounded);
+            col = col.push(widget::text::title3(format!(
+                "{rounded}   {}",
+                category.name()
+            )));
+            if let Some(pollutant) = dominant_pollutant(current) {
+                col = col.push(widget::text::caption(format!(
+                    "{} · {}",
+                    fl!("air-model"),
+                    pollutant.label()
+                )));
+            } else {
+                col = col.push(widget::text::caption(fl!("air-model")));
+            }
+            col = col.push(widget::text::body(aqi_oneliner(category, false)));
+        }
+        if let Some(current) = &air.current {
+            col = col.push(pollutant_pairs(current));
+        }
+        for day in &air.daily {
+            if let Some(max) = day.max_aqi {
+                let label = if anchor.starts_with(&day.date) {
+                    fl!("air-today")
+                } else {
+                    day.date.clone()
+                };
+                col = col.push(widget::text::body(format!(
+                    "{label}   {max} {}",
+                    aqi_category(max).name()
+                )));
+            }
+        }
+        col = col.push(widget::text::caption(fl!("air-attribution")));
+        col = col.push(widget::button::link(fl!("airnow-map")).on_press(Message::OpenAirNow));
+    } else {
+        col = col
             .push(widget::text::body(fl!("air-unavailable")))
-            .push(widget::text::caption(fl!("air-forecast-unchanged")))
-            .into();
+            .push(widget::text::caption(fl!("air-forecast-unchanged")));
     }
-    let air = app.air.as_ref().unwrap();
-    let anchor = app
+    col = col.push(widget::divider::horizontal::default());
+    col = col.push(pollen_section(app));
+    col.into()
+}
+
+/// Pollen forecast under air quality. Regional model, one reading per place.
+fn pollen_section(app: &AppModel) -> Element<'_, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut col = widget::Column::new()
+        .spacing(spacing.space_xs)
+        .padding([0.0, 8.0, 0.0, 0.0])
+        .push(widget::text::title4(fl!("pollen-title")));
+    let Some(forecast) = &app.pollen.forecast else {
+        let (line, note) = if app.pollen.request == PollenRequest::Idle && !app.weather_loading {
+            (fl!("pollen-unavailable"), fl!("pollen-unavailable-note"))
+        } else {
+            pollen_placeholder(app.pollen.request)
+        };
+        col = col
+            .push(widget::text::body(line))
+            .push(widget::text::caption(note));
+        if app.pollen.request == PollenRequest::NoKey {
+            col = col.push(
+                widget::Row::new()
+                    .spacing(spacing.space_xs)
+                    .push(
+                        widget::button::link(fl!("pollen-open-settings"))
+                            .on_press(Message::SelectTab(PopupTab::Settings)),
+                    )
+                    .push(
+                        widget::button::link(fl!("pollen-link")).on_press(Message::OpenAtmospore),
+                    ),
+            );
+        }
+        return col.into();
+    };
+
+    let local_today = app
         .forecast
         .as_ref()
         .map(|forecast| forecast.current.time.as_str())
+        .and_then(|time| time.get(..10))
         .unwrap_or("");
-    let mut col = widget::Column::new().spacing(spacing.space_s);
-    if let Some(current) = &air.current
-        && let Some(rounded) = round_aqi(current.us_aqi)
-    {
-        let category = aqi_category(rounded);
-        col = col.push(widget::text::title3(format!(
-            "{rounded}   {}",
-            category.name()
-        )));
-        if let Some(pollutant) = dominant_pollutant(current) {
-            col = col.push(widget::text::caption(format!(
-                "{} · {}",
-                fl!("air-model"),
-                pollutant.label()
-            )));
-        } else {
-            col = col.push(widget::text::caption(fl!("air-model")));
+    let today = forecast.days.first();
+    col = col.push(widget::text::caption(fl!("pollen-regional")));
+    if let Some(today) = today {
+        col = col.push(pollen_current(today, local_today));
+        col = col.push(pollen_type_rows(today));
+    }
+    col = col.push(widget::text::body(fl!("pollen-next-days")));
+    col = col.push(pollen_day_table(forecast, local_today));
+    if let Some(today) = today.filter(|today| !today.species.is_empty()) {
+        col = col.push(widget::text::body(fl!("pollen-top-species")));
+        let mut list = widget::Column::new().spacing(spacing.space_xxxs);
+        for species in &today.species {
+            list = list.push(
+                widget::Row::new()
+                    .spacing(spacing.space_xs)
+                    .align_y(Alignment::Center)
+                    .push(widget::text::caption(species.name.clone()).width(Length::Fill))
+                    .push(pollen_swatch(species.band))
+                    .push(widget::text::caption(species.band.name())),
+            );
         }
-        col = col.push(widget::text::body(aqi_oneliner(category, false)));
+        col = col.push(list);
     }
-    if let Some(current) = &air.current {
-        col = col.push(pollutant_pairs(current));
-    }
-    for day in &air.daily {
-        if let Some(max) = day.max_aqi {
-            let label = if anchor.starts_with(&day.date) {
-                fl!("air-today")
-            } else {
-                day.date.clone()
-            };
-            col = col.push(widget::text::body(format!(
-                "{label}   {max} {}",
-                aqi_category(max).name()
-            )));
+    match app.pollen.request {
+        PollenRequest::Quota => {
+            col = col.push(widget::text::caption(fl!("pollen-quota-note")));
         }
+        PollenRequest::Error => {
+            col = col.push(widget::text::caption(fl!("pollen-error-kept")));
+        }
+        _ => {}
     }
-    col = col.push(widget::divider::horizontal::default());
-    col = col.push(widget::text::caption(fl!("air-attribution")));
-    col = col.push(widget::button::link(fl!("airnow-map")).on_press(Message::OpenAirNow));
+    col = col.push(widget::text::caption(fl!("pollen-attribution")));
+    col = col.push(widget::button::link(fl!("pollen-link")).on_press(Message::OpenAtmospore));
     col.into()
+}
+
+fn pollen_placeholder(request: PollenRequest) -> (String, String) {
+    match request {
+        PollenRequest::Quota => (fl!("pollen-quota"), fl!("pollen-quota-note")),
+        PollenRequest::Error => (fl!("pollen-unavailable"), fl!("pollen-unavailable-note")),
+        PollenRequest::NoKey => (fl!("pollen-no-key"), fl!("pollen-no-key-note")),
+        PollenRequest::Idle | PollenRequest::Loading => {
+            (fl!("pollen-loading"), fl!("pollen-loading-note"))
+        }
+    }
+}
+
+fn pollen_current(today: &PollenDay, local_today: &str) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let worst = today.worst_band();
+    let mut head = widget::Row::new()
+        .spacing(spacing.space_xxs)
+        .align_y(Alignment::Center);
+    if let Some(band) = worst {
+        head = head
+            .push(pollen_swatch(band))
+            .push(widget::text::title3(band.name()));
+    } else {
+        head = head.push(widget::text::title3(fl!("pollen-no-signal")));
+    }
+    head = head.push(widget::text::caption(day_label(&today.date, local_today)));
+    let advice = worst
+        .map(PollenBand::advice)
+        .map(str::to_string)
+        .unwrap_or_else(|| fl!("pollen-no-signal-note"));
+    widget::Column::new()
+        .spacing(spacing.space_xxxs)
+        .push(head)
+        .push(widget::text::body(advice))
+        .into()
+}
+
+fn pollen_type_rows(today: &PollenDay) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut col = widget::Column::new()
+        .spacing(spacing.space_xxxs)
+        .width(Length::Fill);
+    for reading in &today.readings {
+        let mut row = widget::Row::new()
+            .spacing(spacing.space_xs)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .push(widget::text::caption(reading.pollen_type.label()).width(Length::Fixed(64.0)));
+        if let Some(band) = reading.band {
+            row = row
+                .push(pollen_swatch(band))
+                .push(widget::text::body(band.name()));
+        } else {
+            row = row.push(widget::text::caption(fl!("pollen-unavailable-value")));
+        }
+        if let Some(value) = reading.value {
+            row = row
+                .push(widget::Space::new().width(Length::Fill))
+                .push(widget::text::caption(fl!(
+                    "pollen-grains",
+                    value = format_pollen_grains(value)
+                )));
+        }
+        col = col.push(row);
+    }
+    col.into()
+}
+
+fn pollen_day_table(forecast: &PollenForecast, local_today: &str) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut table = widget::Column::new().spacing(spacing.space_xxxs);
+    let mut head = widget::Row::new()
+        .spacing(spacing.space_xxs)
+        .width(Length::Fill)
+        .push(widget::text::caption("").width(Length::Fixed(56.0)));
+    for label in [
+        fl!("pollen-day-all"),
+        fl!("pollen-day-trees"),
+        fl!("pollen-day-grass"),
+        fl!("pollen-day-weeds"),
+    ] {
+        head = head.push(widget::text::caption(label).width(Length::FillPortion(1)));
+    }
+    table = table.push(head);
+    for day in &forecast.days {
+        let mut row = widget::Row::new()
+            .spacing(spacing.space_xxs)
+            .width(Length::Fill)
+            .push(
+                widget::text::caption(day_label(&day.date, local_today)).width(Length::Fixed(56.0)),
+            )
+            .push(pollen_day_cell(day.overall, fl!("pollen-no-data")));
+        for reading in &day.readings {
+            row = row.push(pollen_day_cell(reading.band, fl!("pollen-no-reading")));
+        }
+        table = table.push(row);
+    }
+    table.into()
+}
+
+fn pollen_day_cell(band: Option<PollenBand>, missing: String) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let row = widget::Row::new()
+        .spacing(spacing.space_xxxs)
+        .align_y(Alignment::Center)
+        .width(Length::FillPortion(1));
+    match band {
+        Some(band) => row
+            .push(pollen_swatch(band))
+            .push(widget::text::caption(band.name()))
+            .into(),
+        None => row.push(widget::text::caption(missing)).into(),
+    }
+}
+
+fn pollen_swatch(band: PollenBand) -> Element<'static, Message> {
+    let (red, green, blue) = band.swatch_rgb();
+    widget::container(
+        widget::Space::new()
+            .width(Length::Fixed(8.0))
+            .height(Length::Fixed(8.0)),
+    )
+    .width(Length::Fixed(8.0))
+    .height(Length::Fixed(8.0))
+    .style(
+        move |theme: &cosmic::Theme| cosmic::widget::container::Style {
+            background: Some(
+                Color::from_rgb(
+                    f32::from(red) / 255.0,
+                    f32::from(green) / 255.0,
+                    f32::from(blue) / 255.0,
+                )
+                .into(),
+            ),
+            border: cosmic::iced::Border {
+                width: 1.0,
+                radius: 4.0.into(),
+                color: Color::from(theme.cosmic().background(false).divider),
+            },
+            ..Default::default()
+        },
+    )
+    .into()
 }
 
 fn pollutant_pairs(current: &coldfront_core::AirReading) -> Element<'_, Message> {
@@ -1223,6 +1443,21 @@ fn settings_tab(app: &AppModel) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .push(key)
                 .push(widget::button::standard(fl!("save-key")).on_press(Message::SaveKey)),
+        )
+        .push(widget::text::caption(fl!("atmospore-key")))
+        .push(
+            widget::Row::new()
+                .spacing(spacing.space_xs)
+                .width(Length::Fill)
+                .push(
+                    widget::text_input(fl!("atmospore-placeholder"), &app.atmospore_key_draft)
+                        .on_input(Message::AtmosporeKeyDraft)
+                        .on_submit(|_| Message::SaveAtmosporeKey)
+                        .width(Length::Fill),
+                )
+                .push(
+                    widget::button::standard(fl!("save-key")).on_press(Message::SaveAtmosporeKey),
+                ),
         )
         .push(widget::settings::item(
             fl!("osm-basemap"),

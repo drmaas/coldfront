@@ -15,6 +15,7 @@ pub mod forecast;
 pub mod geocode;
 pub mod location;
 pub mod place;
+pub mod pollen;
 pub mod radar;
 pub mod relief;
 pub mod units;
@@ -52,6 +53,11 @@ pub use location::{
     parse_route_path, place_from_coordinates,
 };
 pub use place::{Place, parse_zippopotam};
+pub use pollen::{
+    ATMOSPORE_BASE, ATMOSPORE_HOME, PollenBand, PollenDay, PollenForecast, PollenReading,
+    PollenSpecies, PollenType, format_pollen_grains, parse_pollen, pollen_band, pollen_today_utc,
+    pollen_url, pollen_worst_band, round_pollen_grains,
+};
 pub use radar::{
     APPLET_RADAR_INTERVAL_MS, APPLET_RADAR_STEP_MINUTES, APPLET_ZOOM_MAX, APPLET_ZOOM_MIN,
     DecodedTile, GestureCamera, IEM_TILE_ORIGIN, LIVE_TILE_MARGIN, MAP_DISPLAY_HEIGHT,

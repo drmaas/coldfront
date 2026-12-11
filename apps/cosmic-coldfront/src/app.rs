@@ -80,6 +80,100 @@ pub enum RadarMode {
     Relief,
 }
 
+/// Last pollen request outcome. The forecast itself lives in `PollenState`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PollenRequest {
+    /// Nothing in flight, and no failure to report.
+    #[default]
+    Idle,
+    Loading,
+    Error,
+    Quota,
+    NoKey,
+}
+
+/// Rounded place plus the UTC day the request was made for.
+#[derive(Debug, Clone, PartialEq)]
+struct PollenKey {
+    latitude: f64,
+    longitude: f64,
+    day: String,
+}
+
+/// One owner for the pollen forecast, request state, and stale-result token.
+#[derive(Debug, Default)]
+pub(crate) struct PollenState {
+    pub(crate) forecast: Option<coldfront_core::PollenForecast>,
+    pub(crate) request: PollenRequest,
+    /// Bumped on every reset or new request. Old results are dropped.
+    generation: u64,
+    /// Slot of the forecast on screen.
+    loaded: Option<PollenKey>,
+    /// Slot of the request in flight, captured when it starts.
+    pending: Option<PollenKey>,
+}
+
+impl PollenState {
+    /// Drop a request that a place, key, or weather change made stale.
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = None;
+        if self.request == PollenRequest::Loading {
+            self.request = PollenRequest::Idle;
+        }
+    }
+
+    /// Clear the forecast and every request marker.
+    fn reset(&mut self) {
+        self.forecast = None;
+        self.loaded = None;
+        self.request = PollenRequest::Idle;
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = None;
+    }
+
+    fn has_loaded(&self, key: &PollenKey) -> bool {
+        self.loaded.as_ref() == Some(key)
+    }
+
+    /// Start a request and return its generation token.
+    fn begin(&mut self, key: PollenKey) -> u64 {
+        self.pending = Some(key);
+        self.request = PollenRequest::Loading;
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn apply_ready(
+        &mut self,
+        task_generation: u64,
+        forecast: coldfront_core::PollenForecast,
+    ) -> bool {
+        if task_generation != self.generation {
+            return false;
+        }
+        self.forecast = Some(forecast);
+        self.request = PollenRequest::Idle;
+        self.loaded = self.pending.take();
+        true
+    }
+
+    fn apply_failed(&mut self, task_generation: u64, quota: bool) -> bool {
+        if task_generation != self.generation {
+            return false;
+        }
+        self.request = if quota {
+            PollenRequest::Quota
+        } else {
+            PollenRequest::Error
+        };
+        // A quota lasts until 00:00 UTC. Do not spend another call today.
+        self.loaded = if quota { self.pending.take() } else { None };
+        self.pending = None;
+        true
+    }
+}
+
 pub struct AppModel {
     pub(crate) core: cosmic::Core,
     pub(crate) popup: Option<Id>,
@@ -99,6 +193,8 @@ pub struct AppModel {
     pub(crate) alerts: Vec<Alert>,
     pub(crate) air: Option<coldfront_core::AirQuality>,
     pub(crate) air_unavailable: bool,
+    pub(crate) pollen: PollenState,
+    pub(crate) atmospore_key_draft: String,
     pub(crate) weather_loading: bool,
     pub(crate) refresh_failed: bool,
     pub(crate) map_error: Option<String>,
@@ -283,7 +379,18 @@ pub enum Message {
     AirFailed {
         generation: u64,
     },
+    PollenReady {
+        pollen_generation: u64,
+        forecast: coldfront_core::PollenForecast,
+    },
+    PollenFailed {
+        pollen_generation: u64,
+        quota: bool,
+    },
     OpenAirNow,
+    OpenAtmospore,
+    AtmosporeKeyDraft(String),
+    SaveAtmosporeKey,
     MapReady {
         generation: u64,
         cache_epoch: u64,
@@ -354,6 +461,7 @@ impl cosmic::Application for AppModel {
             geocode_error: None,
             geocode_generation: 0,
             key_draft: config.maptiler_api_key.clone(),
+            atmospore_key_draft: config.atmospore_api_key.clone(),
             tab_model: build_tab_model(active_tab),
             unit_model: build_unit_model(config.fahrenheit),
             config,
@@ -365,6 +473,7 @@ impl cosmic::Application for AppModel {
             alerts: Vec::new(),
             air: None,
             air_unavailable: false,
+            pollen: PollenState::default(),
             weather_loading: false,
             refresh_failed: false,
             map_error: None,
@@ -520,16 +629,25 @@ impl cosmic::Application for AppModel {
                 let location_changed = location_changed(&self.config, &config);
                 let key_changed = config.maptiler_api_key != self.config.maptiler_api_key;
                 let osm_changed = config.allow_osm_basemap != self.config.allow_osm_basemap;
+                let pollen_key_changed = config.atmospore_api_key != self.config.atmospore_api_key;
                 self.config = config;
                 self.zip_draft = location_draft(&self.config);
                 self.key_draft.clone_from(&self.config.maptiler_api_key);
+                self.atmospore_key_draft
+                    .clone_from(&self.config.atmospore_api_key);
                 self.unit_model = build_unit_model(self.config.fahrenheit);
                 if location_changed {
                     return self.start_weather_load(true);
                 }
-                if (key_changed || osm_changed) && self.radar_opened {
-                    return self.reload_map(true);
+                let mut tasks = Vec::new();
+                if pollen_key_changed {
+                    self.pollen.reset();
+                    tasks.push(self.load_pollen_if_stale());
                 }
+                if (key_changed || osm_changed) && self.radar_opened {
+                    tasks.push(self.reload_map(true));
+                }
+                return Task::batch(tasks);
             }
             Message::StartupFetch => {
                 if self.startup_fetch_done {
@@ -592,6 +710,22 @@ impl cosmic::Application for AppModel {
                 let _ = std::process::Command::new("xdg-open")
                     .arg(coldfront_core::AIRNOW_HOME)
                     .spawn();
+            }
+            Message::OpenAtmospore => {
+                let _ = std::process::Command::new("xdg-open")
+                    .arg(coldfront_core::ATMOSPORE_HOME)
+                    .spawn();
+            }
+            Message::AtmosporeKeyDraft(value) => self.atmospore_key_draft = value,
+            Message::SaveAtmosporeKey => {
+                let key = self.atmospore_key_draft.trim().to_string();
+                if self.config.atmospore_api_key == key {
+                    return Task::none();
+                }
+                self.config.atmospore_api_key = key;
+                config::save(&self.config);
+                self.pollen.reset();
+                return self.load_pollen_if_stale();
             }
             Message::ZipDraft(value) => {
                 self.zip_draft = value;
@@ -962,10 +1096,12 @@ impl cosmic::Application for AppModel {
                 self.refresh_failed = false;
                 self.map_error = None;
                 self.selected_forecast_day = None;
+                let pollen = self.load_pollen_if_stale();
                 if self.active_tab == PopupTab::Radar || self.radar_opened {
                     let clear_cache = place_changed || !self.map_ready();
-                    return self.reload_map(clear_cache);
+                    return Task::batch([pollen, self.reload_map(clear_cache)]);
                 }
+                return pollen;
             }
             Message::WeatherFailed {
                 generation,
@@ -997,6 +1133,18 @@ impl cosmic::Application for AppModel {
                     &mut self.air,
                     &mut self.air_unavailable,
                 );
+            }
+            Message::PollenReady {
+                pollen_generation,
+                forecast,
+            } => {
+                self.pollen.apply_ready(pollen_generation, forecast);
+            }
+            Message::PollenFailed {
+                pollen_generation,
+                quota,
+            } => {
+                self.pollen.apply_failed(pollen_generation, quota);
             }
             Message::MapReady {
                 generation,
@@ -1311,6 +1459,9 @@ impl AppModel {
         self.weather_loading = true;
         self.refresh_failed = false;
         self.map_error = None;
+        // A pollen request from the old generation will be dropped. Allow the
+        // next weather load to start a fresh one.
+        self.pollen.invalidate();
         if zip_changed {
             self.reset_map_state();
             self.place = None;
@@ -1318,6 +1469,7 @@ impl AppModel {
             self.alerts.clear();
             self.air = None;
             self.air_unavailable = false;
+            self.pollen.reset();
         }
         if !self.config.has_weather_location() {
             self.weather_loading = false;
@@ -1381,6 +1533,75 @@ impl AppModel {
             }
         });
         Task::batch([weather, air])
+    }
+
+    /// Environment key wins over the saved key, like the MapTiler order.
+    fn atmospore_key(&self) -> Option<String> {
+        if let Ok(value) = std::env::var("ATMOSPORE_API_KEY") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        let trimmed = self.config.atmospore_api_key.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    /// One Atmospore call per rounded place and UTC day.
+    fn pollen_key(&self) -> Option<PollenKey> {
+        let place = self.place.as_ref()?;
+        let (latitude, longitude) =
+            coldfront_core::round_air_coordinates(place.latitude, place.longitude);
+        Some(PollenKey {
+            latitude,
+            longitude,
+            day: coldfront_core::pollen_today_utc(),
+        })
+    }
+
+    fn load_pollen_if_stale(&mut self) -> Task<cosmic::Action<Message>> {
+        if self.place.is_none() || self.forecast.is_none() {
+            return Task::none();
+        }
+        let Some(key) = self.pollen_key() else {
+            return Task::none();
+        };
+        if self.pollen.has_loaded(&key) || self.pollen.request == PollenRequest::Loading {
+            return Task::none();
+        }
+        let Some(api_key) = self.atmospore_key() else {
+            self.pollen.request = PollenRequest::NoKey;
+            return Task::none();
+        };
+        let pollen_generation = self.pollen.begin(key.clone());
+        cosmic::task::future(async move {
+            let client = match HttpClient::new() {
+                Ok(client) => client,
+                Err(_) => {
+                    return Message::PollenFailed {
+                        pollen_generation,
+                        quota: false,
+                    };
+                }
+            };
+            match client
+                .pollen(key.latitude, key.longitude, &key.day, &api_key)
+                .await
+            {
+                Ok(forecast) => Message::PollenReady {
+                    pollen_generation,
+                    forecast,
+                },
+                Err(coldfront_core::Error::Upstream(429)) => Message::PollenFailed {
+                    pollen_generation,
+                    quota: true,
+                },
+                Err(_) => Message::PollenFailed {
+                    pollen_generation,
+                    quota: false,
+                },
+            }
+        })
     }
 
     fn run_geocode_search(&mut self, generation: u64) -> Task<cosmic::Action<Message>> {
@@ -3176,17 +3397,17 @@ mod tests {
 
     use coldfront_core::{PLAYBACK_PENDING_STALL_MS, RadarSpeed, applet_radar_interval_ms};
 
-    use coldfront_core::{AirDay, AirQuality, AirReading};
+    use coldfront_core::{AirDay, AirQuality, AirReading, PollenBand, PollenDay, PollenForecast};
 
     use super::{
-        GESTURE_FRAME, MAP_SETTLE, PlaybackStep, advance_radar_tick_allowed,
-        allow_radar_zoom_fallbacks, apply_air_failed, apply_air_ready, apply_frame_slider_scrub,
-        apply_motion_settings_playback, apply_popup_dismissed, apply_toggle_play,
-        cache_absorb_allowed, format_panel_temperature, lookback_clears_playback_wait,
-        merge_lookback_offsets, next_playback_step, playback_advance_during_gesture,
-        playback_advance_tick, popup_live_settings, prefetch_absorb_allowed,
-        relief_orbit_paint_due, revalidate_ready_offsets, should_adopt_shown_offset,
-        stalled_pending_offset, wait_blocking_pending_offset,
+        GESTURE_FRAME, MAP_SETTLE, PlaybackStep, PollenKey, PollenRequest, PollenState,
+        advance_radar_tick_allowed, allow_radar_zoom_fallbacks, apply_air_failed, apply_air_ready,
+        apply_frame_slider_scrub, apply_motion_settings_playback, apply_popup_dismissed,
+        apply_toggle_play, cache_absorb_allowed, format_panel_temperature,
+        lookback_clears_playback_wait, merge_lookback_offsets, next_playback_step,
+        playback_advance_during_gesture, playback_advance_tick, popup_live_settings,
+        prefetch_absorb_allowed, relief_orbit_paint_due, revalidate_ready_offsets,
+        should_adopt_shown_offset, stalled_pending_offset, wait_blocking_pending_offset,
     };
 
     #[test]
@@ -3628,6 +3849,93 @@ mod tests {
         assert!(apply_air_failed(2, 2, &mut air, &mut unavailable));
         assert!(unavailable);
         assert!(air.is_some());
+    }
+
+    fn sample_pollen() -> PollenForecast {
+        PollenForecast {
+            generated_at: None,
+            days: vec![PollenDay {
+                date: "2026-12-05".into(),
+                overall: Some(PollenBand::Moderate),
+                readings: Vec::new(),
+                species: Vec::new(),
+            }],
+        }
+    }
+
+    fn sample_pollen_key(day: &str) -> PollenKey {
+        PollenKey {
+            latitude: 45.07,
+            longitude: -92.94,
+            day: day.into(),
+        }
+    }
+
+    #[test]
+    fn pollen_ready_ignores_stale_generation() {
+        let mut pollen = PollenState::default();
+        let generation = pollen.begin(sample_pollen_key("2026-12-05"));
+        assert!(!pollen.apply_ready(generation.wrapping_sub(1), sample_pollen()));
+        assert!(pollen.forecast.is_none());
+        assert_eq!(pollen.request, PollenRequest::Loading);
+    }
+
+    #[test]
+    fn pollen_ready_stores_the_request_slot() {
+        let mut pollen = PollenState::default();
+        let key = sample_pollen_key("2026-12-05");
+        let generation = pollen.begin(key.clone());
+        assert!(pollen.apply_ready(generation, sample_pollen()));
+        assert_eq!(pollen.request, PollenRequest::Idle);
+        assert!(pollen.has_loaded(&key));
+        assert_eq!(pollen.forecast.unwrap().days[0].date, "2026-12-05");
+    }
+
+    #[test]
+    fn pollen_failure_keeps_loaded_forecast() {
+        let mut pollen = PollenState::default();
+        let first = sample_pollen_key("2026-12-05");
+        let generation = pollen.begin(first.clone());
+        assert!(pollen.apply_ready(generation, sample_pollen()));
+        let next = sample_pollen_key("2026-12-06");
+        let generation = pollen.begin(next.clone());
+        assert!(pollen.apply_failed(generation, false));
+        assert_eq!(pollen.request, PollenRequest::Error);
+        assert!(pollen.forecast.is_some());
+        // No slot is cached after an error, so the next weather refresh retries.
+        assert!(!pollen.has_loaded(&first));
+        assert!(!pollen.has_loaded(&next));
+    }
+
+    #[test]
+    fn cold_quota_blocks_retries_for_the_slot() {
+        let mut pollen = PollenState::default();
+        let key = sample_pollen_key("2026-12-05");
+        let generation = pollen.begin(key.clone());
+        assert!(pollen.apply_failed(generation, true));
+        assert_eq!(pollen.request, PollenRequest::Quota);
+        assert!(pollen.forecast.is_none());
+        assert!(pollen.has_loaded(&key));
+    }
+
+    #[test]
+    fn pollen_failure_ignores_stale_generation() {
+        let mut pollen = PollenState::default();
+        let generation = pollen.begin(sample_pollen_key("2026-12-05"));
+        assert!(!pollen.apply_failed(generation.wrapping_sub(1), false));
+        assert_eq!(pollen.request, PollenRequest::Loading);
+    }
+
+    #[test]
+    fn pollen_reset_clears_the_forecast_and_slot() {
+        let mut pollen = PollenState::default();
+        let key = sample_pollen_key("2026-12-05");
+        let generation = pollen.begin(key.clone());
+        assert!(pollen.apply_ready(generation, sample_pollen()));
+        pollen.reset();
+        assert!(pollen.forecast.is_none());
+        assert!(!pollen.has_loaded(&key));
+        assert_eq!(pollen.request, PollenRequest::Idle);
     }
 
     #[test]

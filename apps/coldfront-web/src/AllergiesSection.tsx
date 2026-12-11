@@ -13,10 +13,13 @@ export function AllergiesSection({
   forecast,
   status,
   placeLabel,
+  today,
 }: {
   forecast: PollenForecast | null;
   status: PollenStatus;
   placeLabel: string;
+  /** Local date from the weather forecast. Pollen days start at 00:00 UTC. */
+  today: string;
 }) {
   if (status !== "ready" || !forecast) {
     const message = pollenMessage(status);
@@ -28,8 +31,9 @@ export function AllergiesSection({
     );
   }
 
-  const today = forecast.days[0];
-  const worst = pollenWorstBand(today.readings.map((reading) => reading.band));
+  const current = forecast.days[0];
+  const currentLabel = dayLabel(current.date, today);
+  const worst = pollenWorstBand(current.readings.map((reading) => reading.band));
   return (
     <section className="allergies-section" aria-label="Pollen forecast">
       <p className="air-model-line">{placeLabel} · Regional forecast</p>
@@ -49,15 +53,15 @@ export function AllergiesSection({
           ) : (
             <span className="allergy-current-band">No pollen signal</span>
           )}
-          <span className="air-model-line">today</span>
+          <span className="air-model-line">{currentLabel}</span>
         </p>
         <p className="air-oneliner">
-          {worst ? pollenAdvice(worst) : "The model shows no pollen for today."}
+          {worst ? pollenAdvice(worst) : "The model shows no pollen for this day."}
         </p>
       </div>
 
       <div className="allergy-types">
-        {today.readings.map((reading) => (
+        {current.readings.map((reading) => (
           <div className="allergy-type" key={reading.type}>
             <span className="allergy-type-label">{pollenTypeLabel(reading.type)}</span>
             {reading.band ? (
@@ -95,7 +99,7 @@ export function AllergiesSection({
         <ol className="allergy-days" aria-label="Pollen outlook for the next five days">
           {forecast.days.map((day) => (
             <li key={day.date}>
-              <span className="allergy-day-name">{dayLabel(day.date, today.date)}</span>
+              <span className="allergy-day-name">{dayLabel(day.date, today)}</span>
               <span className="allergy-day-cell allergy-day-overall">
                 <span
                   className="air-swatch allergy-swatch"
@@ -135,11 +139,11 @@ export function AllergiesSection({
         </ol>
       </div>
 
-      {today.species.length > 0 ? (
+      {current.species.length > 0 ? (
         <>
-          <h3 className="air-subheading">Top allergens today</h3>
+          <h3 className="air-subheading">Top allergens</h3>
           <ul className="allergy-species">
-            {today.species.map((species) => (
+            {current.species.map((species) => (
               <li key={species.key}>
                 <span>{species.name}</span>
                 <span>{pollenBandLabel(species.band)}</span>

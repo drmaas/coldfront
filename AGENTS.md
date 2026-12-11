@@ -22,8 +22,8 @@ Do not treat the web app and the applet as one program. They do not share a bina
 ## Rules
 
 - Keep shared display rules in `crates/coldfront-core` and `apps/coldfront-web/lib/domain.ts`. Do not put those rules only in a React component or an iced view.
-- When you change ZIP checks, parsers, rounding, labels, chart math, tile math, IEM URLs, or radar frame lists, change Rust, TypeScript, and `fixtures/contract.json` in the same change. Both contract tests must pass.
-- Keep chart helpers (`chart_points` / `chartPoints`, `range_placement` / `rangePlacement`) and day/night icons (`display_icon` / `displayIcon`) in Rust and TypeScript together. Keep relief band and ortho rules in `coldfront-core` and `radarRelief.ts` together. Leave applet compositing (`compose_radar_map`, `compose_viewport`, `render_relief`) and `symbolic_icon` in Rust.
+- When you change ZIP checks, parsers, rounding, labels, chart math, tile math, IEM URLs, pollen bands, or radar frame lists, change Rust, TypeScript, and `fixtures/contract.json` in the same change. Both contract tests must pass.
+- Keep chart helpers (`chart_points` / `chartPoints`, `range_placement` / `rangePlacement`) and day/night icons (`display_icon` / `displayIcon`) in Rust and TypeScript together. Keep pollen band, label, advice, and swatch rules in Rust and TypeScript together. Keep relief band and ortho rules in `coldfront-core` and `radarRelief.ts` together. Leave applet compositing (`compose_radar_map`, `compose_viewport`, `render_relief`) and `symbolic_icon` in Rust.
 - Request Open-Meteo in Celsius and km/h with `forecast_days=10`. Convert only at display time.
 - Round display values half away from zero. `-1.5` becomes `-2`. Non-finite input becomes `0`.
 - A US ZIP code is five ASCII digits. Leading zeros count. Reject ZIP+4.
@@ -32,7 +32,7 @@ Do not treat the web app and the applet as one program. They do not share a bina
 - Do not commit `MAPTILER_API_KEY`, `AIRNOW_API_KEY`, or `ATMOSPORE_API_KEY`. Do not put them in `wrangler.jsonc`, source, or a tracked env file.
 - Do not fetch OpenStreetMap tiles unless the applet user turns that setting on. Do not use OSM as the web basemap.
 - Show at most three alerts. A failed alert request must not hide a forecast that already loaded. See [Failures](docs/architecture.md#failures) for the current split.
-- The applet popup tabs are Current, Radar, Hourly, and 10-day, with Settings and Alerts from the header. Radar uses the interactive viewport, not a stacked image above the facts.
+- The applet popup tabs are Current, Radar, Hourly, and 10-day, with Refresh, Air & allergies, Settings, and Alerts from the header. Radar uses the interactive viewport, not a stacked image above the facts.
 - Do not create a `v*` tag to try the release workflow. Site deploy is the `deploy` job in `ci.yml` after checks on a push to `main`, not a `v*` tag.
 - New Rust source keeps `SPDX-License-Identifier: GPL-3.0-only`. Crates stay `publish = false`.
 - Do not lower `rust-version` below 1.93. libcosmic requires it. CI uses the stable toolchain in `rust-toolchain.toml`.
@@ -41,7 +41,7 @@ Do not treat the web app and the applet as one program. They do not share a bina
 
 | Change | Edit |
 | --- | --- |
-| Shared parse, units, chart math, tile math, frame lists, relief bands | `crates/coldfront-core` and `apps/coldfront-web/lib/domain.ts` (relief helpers stay in `radarRelief.ts`), then `fixtures/contract.json` |
+| Shared parse, units, chart math, tile math, frame lists, pollen bands, relief bands | `crates/coldfront-core` and `apps/coldfront-web/lib/domain.ts` (relief helpers stay in `radarRelief.ts`), then `fixtures/contract.json` |
 | Worker routes, cache, upstream URLs | `apps/coldfront-web/lib/server/proxy.ts` and `worker/index.ts` |
 | Web page behavior | `apps/coldfront-web/src` |
 | Applet popup behavior | `apps/cosmic-coldfront/src/app.rs` |
@@ -70,6 +70,7 @@ just check
 - Invalid ZIP: do not call upstream. Say to enter a 5-digit US ZIP code.
 - Unknown ZIP: Zippopotam 404 becomes "no place found for that ZIP code".
 - Forecast failure: show the error. Do not render a partial forecast.
+- Pollen failure: keep weather and air quality. Name the cause and keep a prior reading on a same-place refresh.
 - Stale applet loads: ignore results whose `generation` is not current.
 
 ## Examples

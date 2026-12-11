@@ -411,6 +411,86 @@
     "night_summary_low_fragment": "Low around",
     "day0_summary_high_f": "55F"
   },
+  "pollen": {
+    "home": "https://atmospore.com/",
+    "bands": [
+      {
+        "id": "low",
+        "label": "Low",
+        "rank": 1,
+        "swatch": [158, 255, 145],
+        "advice": "Pollen is low. Most people can be outside as usual."
+      },
+      {
+        "id": "moderate",
+        "label": "Moderate",
+        "rank": 2,
+        "swatch": [255, 201, 5],
+        "advice": "Pollen is moderate. Sensitive people may get symptoms."
+      },
+      {
+        "id": "high",
+        "label": "High",
+        "rank": 3,
+        "swatch": [255, 130, 5],
+        "advice": "Pollen is high. Allergy sufferers should limit time outside."
+      },
+      {
+        "id": "very_high",
+        "label": "Very high",
+        "rank": 4,
+        "swatch": [240, 34, 0],
+        "advice": "Pollen is very high. Stay indoors if pollen triggers your symptoms."
+      }
+    ],
+    "normalization": [
+      { "raw": "Very High", "band": "very_high" },
+      { "raw": " very-high ", "band": "very_high" },
+      { "raw": "MODERATE", "band": "moderate" }
+    ],
+    "unknown": ["", "extreme", "none"],
+    "types": [
+      { "id": "tree", "label": "Trees" },
+      { "id": "grass", "label": "Grass" },
+      { "id": "weed", "label": "Weeds" }
+    ],
+    "worst": {
+      "bands": ["low", null, "high", "moderate"],
+      "worst": "high"
+    },
+    "grains": [
+      { "input": 12.46, "rounded": 12.5 },
+      { "input": 5, "rounded": 5 },
+      { "input": -1.25, "rounded": -1.3 }
+    ],
+    "url": {
+      "base": "https://pollenapi.com/v1/pollen",
+      "latitude": 45.0712,
+      "longitude": -92.9391,
+      "rounded_latitude": 45.07,
+      "rounded_longitude": -92.94,
+      "date": "2026-12-11",
+      "params": {
+        "lat": "45.07",
+        "lon": "-92.94",
+        "forecast_days": "4",
+        "species": "tree_tot,grass_tot,weed_tot,tree,grass,weed"
+      }
+    },
+    "parse": {
+      "days": 2,
+      "generated_at": "2026-12-11T09:00:00Z",
+      "day0_date": "2026-12-11",
+      "day0_overall": "moderate",
+      "day0_worst": "moderate",
+      "day0_tree_value": 12.5,
+      "day0_grass_value": 5,
+      "day0_weed_value": 0,
+      "species": ["Birch", "Ragweed", "Oak"],
+      "species_bands": ["high", "moderate", "low"],
+      "species_values": [14, 4.2, 9]
+    }
+  },
   "zips": {
     "valid": [
       "94110",

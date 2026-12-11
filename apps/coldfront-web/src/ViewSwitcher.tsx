@@ -31,7 +31,6 @@ export function nextForecastView(view: ForecastView, key: string): ForecastView 
 }
 
 const POLLEN_TAB_DETAIL: Record<PollenStatus, string> = {
-  idle: "—",
   loading: "Loading…",
   ready: "—",
   error: "Unavailable",

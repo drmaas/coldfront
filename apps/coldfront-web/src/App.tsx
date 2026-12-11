@@ -211,8 +211,7 @@ function ForecastBody({
   const [view, setView] = useState<ForecastView>("weather");
   const [mapCamera, setMapCamera] = useState<Camera>(resetMapCamera);
   const [pollen, setPollen] = useState<PollenForecast | null>(null);
-  const [pollenStatus, setPollenStatus] = useState<PollenStatus>("idle");
-  const [pollenRequested, setPollenRequested] = useState(false);
+  const [pollenStatus, setPollenStatus] = useState<PollenStatus>("loading");
   const { forecast, place } = data;
   const [cameraPlaceKey, setCameraPlaceKey] = useState(
     () => `${place.latitude},${place.longitude}`,
@@ -224,15 +223,11 @@ function ForecastBody({
     setCameraPlaceKey(nextCameraPlaceKey);
     setMapCamera(resetMapCamera());
     setPollen(null);
-    setPollenStatus("idle");
+    setPollenStatus("loading");
   }
   useEffect(() => setSelectedDay(null), [forecast.current.time]);
-  // Pollen loads on the first visit to its tab, then stays for this place.
+  // Pollen loads with the page, so the tab is ready when the user opens it.
   useEffect(() => {
-    if (view === "allergies") setPollenRequested(true);
-  }, [view]);
-  useEffect(() => {
-    if (!pollenRequested) return;
     const controller = new AbortController();
     setPollenStatus("loading");
     void loadPollenForecast(place.latitude, place.longitude, controller.signal)
@@ -246,7 +241,7 @@ function ForecastBody({
         setPollenStatus(reason instanceof PollenQuotaError ? "quota" : "error");
       });
     return () => controller.abort();
-  }, [pollenRequested, place.latitude, place.longitude]);
+  }, [place.latitude, place.longitude]);
   const hours = useMemo(() => nextHours(forecast, 24), [forecast]);
   const today = forecast.current.time.slice(0, 10);
   const temps = hours.map((hour) => displayTemperature(hour.temperatureC, fahrenheit));

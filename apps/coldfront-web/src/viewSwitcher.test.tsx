@@ -70,9 +70,9 @@ describe("ViewSwitcher", () => {
     expect(airTab).not.toContain("view-tab-swatch");
   });
 
-  it("shows a dash for pollen before the tab is opened", () => {
-    const tab = allergiesTab(render("weather", 32, { band: null, status: "idle" }));
-    expect(tab).toContain("—");
+  it("shows Loading, not Unavailable, while the pollen request runs", () => {
+    const tab = allergiesTab(render("weather", 32, { band: null, status: "loading" }));
+    expect(tab).toContain("Loading…");
     expect(tab).not.toContain("Unavailable");
   });
 

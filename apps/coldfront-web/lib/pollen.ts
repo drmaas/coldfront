@@ -11,7 +11,7 @@ import {
   type PollenType,
 } from "./domain";
 
-export type PollenStatus = "idle" | "loading" | "ready" | "error" | "quota";
+export type PollenStatus = "loading" | "ready" | "error" | "quota";
 
 export interface PollenReading {
   type: PollenType;

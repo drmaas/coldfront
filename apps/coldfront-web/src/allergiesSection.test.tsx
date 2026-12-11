@@ -38,8 +38,8 @@ afterEach(() => {
 });
 
 describe("AllergiesSection", () => {
-  it("shows a loading line, not Unavailable, before the tab loads", () => {
-    const html = render("idle", null);
+  it("shows a loading line, not Unavailable, while pollen loads", () => {
+    const html = render("loading", null);
     expect(html).toContain("Loading pollen forecast…");
     expect(html).toContain("One request for this place, cached for a day.");
     expect(html).not.toContain("Pollen forecast is unavailable right now.");
@@ -68,6 +68,9 @@ describe("AllergiesSection", () => {
     expect(html).toContain("12.5 grains/m³");
     expect(html).toContain('aria-label="Pollen outlook for the next five days"');
     expect(html.match(/class="allergy-day-name"/g)).toHaveLength(5);
+    expect(html.match(/allergy-day-overall/g)).toHaveLength(5);
+    expect(html).toContain('class="allergy-day-head"');
+    expect(html).toContain("All types: ");
     expect(html).toContain("Birch");
     expect(html).toContain('href="https://atmospore.com/"');
     expect(html).toContain("Pollen forecast by");

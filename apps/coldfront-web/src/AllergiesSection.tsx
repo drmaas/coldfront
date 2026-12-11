@@ -6,7 +6,6 @@ import {
   pollenSwatchRgb,
   pollenTypeLabel,
   pollenWorstBand,
-  type PollenBand,
 } from "../lib/domain";
 import type { PollenForecast, PollenStatus } from "../lib/pollen";
 
@@ -83,33 +82,58 @@ export function AllergiesSection({
       </div>
 
       <h3 className="air-subheading">Next 5 days</h3>
-      <ol className="allergy-days" aria-label="Pollen outlook for the next five days">
-        {forecast.days.map((day) => (
-          <li key={day.date}>
-            <span className="allergy-day-name">{dayLabel(day.date, today.date)}</span>
-            <span className="allergy-day-bands">
-              {day.readings.map((reading) => (
-                <span className="allergy-day-type" key={reading.type}>
-                  <span className="allergy-day-type-label">{pollenTypeLabel(reading.type)}</span>
-                  <span
-                    className="air-swatch allergy-swatch"
-                    style={{
-                      backgroundColor: reading.band
-                        ? `rgb(${pollenSwatchRgb(reading.band).join(", ")})`
-                        : "var(--border)",
-                    }}
-                    aria-hidden="true"
-                  />
-                  <span className="visually-hidden">
-                    {reading.band ? pollenBandLabel(reading.band) : "No reading"}
-                  </span>
+      <div className="allergy-day-table">
+        <div className="allergy-day-head" aria-hidden="true">
+          <span />
+          <span>All</span>
+          <span className="allergy-day-types">
+            <span>Trees</span>
+            <span>Grass</span>
+            <span>Weeds</span>
+          </span>
+        </div>
+        <ol className="allergy-days" aria-label="Pollen outlook for the next five days">
+          {forecast.days.map((day) => (
+            <li key={day.date}>
+              <span className="allergy-day-name">{dayLabel(day.date, today.date)}</span>
+              <span className="allergy-day-cell allergy-day-overall">
+                <span
+                  className="air-swatch allergy-swatch"
+                  style={{
+                    backgroundColor: day.overall
+                      ? `rgb(${pollenSwatchRgb(day.overall).join(", ")})`
+                      : "var(--border)",
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="allergy-day-band allergy-day-total">
+                  <span className="visually-hidden">All types: </span>
+                  {day.overall ? pollenBandLabel(day.overall) : "No data"}
                 </span>
-              ))}
-            </span>
-            <DayBand band={day.overall} />
-          </li>
-        ))}
-      </ol>
+              </span>
+              <span className="allergy-day-types">
+                {day.readings.map((reading) => (
+                  <span className="allergy-day-cell" key={reading.type}>
+                    <span
+                      className="air-swatch allergy-swatch"
+                      style={{
+                        backgroundColor: reading.band
+                          ? `rgb(${pollenSwatchRgb(reading.band).join(", ")})`
+                          : "var(--border)",
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span className="allergy-day-band">
+                      <span className="visually-hidden">{pollenTypeLabel(reading.type)}: </span>
+                      {reading.band ? pollenBandLabel(reading.band) : "No reading"}
+                    </span>
+                  </span>
+                ))}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </div>
 
       {today.species.length > 0 ? (
         <>
@@ -152,18 +176,4 @@ function pollenMessage(status: PollenStatus): { line: string; note: string } {
   return { line: "Loading pollen forecast…", note: "One request for this place, cached for a day." };
 }
 
-function DayBand({ band }: { band: PollenBand | null }) {
-  return (
-    <span className="allergy-band">
-      <span
-        className="air-swatch allergy-swatch"
-        style={{
-          backgroundColor: band ? `rgb(${pollenSwatchRgb(band).join(", ")})` : "var(--border)",
-        }}
-        aria-hidden="true"
-      />
-      {band ? pollenBandLabel(band) : "No data"}
-    </span>
-  );
-}
 

@@ -93,7 +93,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 
 `planApi` chooses the upstream. `proxyApi` performs it. Response headers are `content-type` and `cache-control` only. The upstream URL is not copied into the response. Thrown failures return 502 and a log line with the path and error message, not the upstream URL.
 
-`MAPTILER_API_KEY` and `AIRNOW_API_KEY` are optional. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key.
+`MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` are optional. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key. An empty Atmospore key means `/api/pollen` returns 404 without calling Atmospore.
 
 | Path | Result | Cache-Control |
 | --- | --- | --- |
@@ -110,6 +110,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 | `/api/air-frame/hours?pollutant=` | JSON `{ "hours": [epoch seconds, …] }` for the retained hours of one layer, oldest first. Empty array when no bucket is bound or nothing is archived yet. | `public, max-age=60` |
 | `/api/air-now?latitude&longitude` | AirNow current observations JSON (coords rounded like Open-Meteo air). Successes use Worker Cache API for one hour. Non-OK responses are `no-store`. | `public, max-age=` remaining UTC hour (60–3600) |
 | `/api/air-stations?bbox=` | AirNow `/aq/data/` monitor observations for one `west,south,east,north` box, trimmed to site name, state, country code, latitude, longitude, AQI, parameter, and observed UTC. Needs `AIRNOW_API_KEY`; without one, 404 `air quality observations unavailable`. Malformed, inverted, or too-wide boxes are 400. One Worker Cache API slot per tenth-degree box and UTC hour. | `public, max-age=` remaining UTC hour (60–3600) |
+| `/api/pollen?latitude&longitude` | Atmospore `/v1/pollen` point forecast: 5 days, tree/grass/weed totals plus species. Needs `ATMOSPORE_API_KEY`; without one, 404 `pollen forecast unavailable`. One Worker Cache API slot per rounded coordinate and UTC day; a stale day is never served. A 429 from Atmospore becomes 429 `pollen forecast rate limited`; other failures are 502 and `no-store`. Neither the key nor the upstream URL reaches a client. | `public, max-age=` remaining UTC day (60–86400) |
 | `/api/map/{z}/{x}/{y}.png` | MapTiler `dataviz-v4-light` PNG (`dataviz-v4-dark` when `?dark=1`). The client appends its own `?v=` tile-cache token. | `public, max-age=86400` |
 | Anything else under `/api/` | 404, `not found` | `no-store` |
 
@@ -117,7 +118,7 @@ Latitude must be finite and from -90 to 90. Longitude must be finite and from -1
 
 Map tiles reject zoom above 18, or x or y outside `2 ** zoom`, with 400. With no key, `/api/map/...` returns 404 `basemap unavailable`. Cross-origin or direct off-site use without a same-site `Origin` or `Referer` returns 403 and never reaches MapTiler. Per-IP rate limits return 429 when exceeded (Wrangler rate-limit binding at the edge; counts are approximate per PoP).
 
-`/api/air-frame`, `/api/air-now`, and `/api/air-stations` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. `/api/air-frame` needs no credential, so the heatmap renders with `AIRNOW_API_KEY` unset. Bad coordinates on `/api/air-now` return 400; without `AIRNOW_API_KEY` it returns 404 `air quality observations unavailable`.
+`/api/air-frame`, `/api/air-now`, `/api/air-stations`, and `/api/pollen` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. `/api/air-frame` needs no credential, so the heatmap renders with `AIRNOW_API_KEY` unset. Bad coordinates on `/api/air-now` return 400; without `AIRNOW_API_KEY` it returns 404 `air quality observations unavailable`.
 
 Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/coldfront)` and `accept` to `application/json`, `image/png`, or `application/octet-stream`.
 
@@ -185,8 +186,15 @@ Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatib
 3. `GET /api/forecast?latitude=&longitude=`, `GET /api/alerts?latitude=&longitude=`, `GET /api/air-quality?latitude=&longitude=`, and `GET /api/air-now?latitude=&longitude=` together.
 4. A failed forecast response rejects the page. A non-OK alerts response becomes an empty list. Alerts JSON that fails `parseAlerts` still rejects the page. A non-OK air-quality response or JSON that fails `parseAirQuality` marks the air section unavailable and leaves the forecast on screen. A usable AirNow observation replaces only `air.current`; a missing key, empty list, or failed observation keeps the Open-Meteo current.
 5. `basemap` is `maptiler` only when `/api/config` says `maptiler`. Otherwise it is `none`.
+6. The Allergies tab requests `/api/pollen?latitude=&longitude=` on its first visit for the place, not with the forecast bundle. A failed or missing key shows "pollen forecast unavailable" and leaves the forecast and air panel alone.
 
 The conditions column then uses `describe`, `nextHours`, `hourLabel`, `dayLabel`, `displayTemperature`, and `displayWindMph`. Weather mounts `RadarMap`. Air quality mounts `AirQualityMap`, which loads one AQI frame from `/api/air-frame` and paints it under the pin, with the caption showing the frame's data hour. The frame is upscaled four times with bilinear smoothing and each AQI band carries its own opacity, so clean air reads as a wash over the basemap while the warning bands stay strong; cells without a reading stay transparent and fade out at the edge of coverage. A Combined / PM2.5 / Ozone / PM10 control above the legend switches the layer without reloading the basemap or pin; the caption names the shown pollutant and its data hour. A failed pollutant falls back to the combined grid with a note, and a failed combined frame keeps the last frame on screen. An hour timeline under the map lists the retained archive hours from `/api/air-frame/hours` and pins to the live frame; picking an hour fetches `/api/air-frame?hour=`, and a 404 for that hour shows a not-archived note instead of the unavailable state. The timeline stays hidden while nothing is archived.
+
+### Pollen forecast
+
+`/api/pollen` calls `https://pollenapi.com/v1/pollen` with the rounded latitude and longitude, today's UTC date as `dt`, `forecast_days=4` (today plus four days), and `species=tree_tot,grass_tot,weed_tot,tree,grass,weed`. The key goes in an `x-api-key` header at fetch time, never in the URL. The Worker caches one body per rounded coordinate and UTC day for at most 24 hours, which is the maximum the Atmospore terms allow, and validates that the body holds a non-empty `data` array before it stores it.
+
+The free plan allows 100 calls a day and resets at 00:00 UTC; the 24-hour cache is what keeps normal use inside that quota. Broader use needs a paid plan. Atmospore returns four bands (`low`, `moderate`, `high`, `very_high`). The model is regional (about 25 km), so a ZIP reading is an area value, not a local count. The panel must keep the link to `atmospore.com`. Pollen loads on the tab's first visit, so the tab shows a dash until then, never `Unavailable`. A 429 shows `Daily pollen limit reached.` and names the 00:00 UTC reset; any other failure shows `Pollen forecast is unavailable right now.`. Weather and air quality keep working in both cases.
 
 ## Radar
 

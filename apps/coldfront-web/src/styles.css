@@ -218,7 +218,7 @@ a { color: inherit; text-decoration: none; }
 
 .view-switcher {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   margin: 0 0 18px;
   padding: 6px;
@@ -300,6 +300,50 @@ a { color: inherit; text-decoration: none; }
   white-space: nowrap;
   border: 0;
 }
+.allergies-panel {
+  grid-column: 1 / -1;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.allergy-current { margin-top: 4px; }
+.allergy-current-main { display: flex; align-items: center; gap: 10px; margin: 0; flex-wrap: wrap; }
+.allergy-current-band { font-size: 28px; font-weight: 650; }
+.allergy-types {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 14px 0 0;
+}
+.allergy-type {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.allergy-type-label { color: var(--muted); font-size: 13px; }
+.allergy-band { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.allergy-value { color: var(--muted-strong); font-size: 13px; font-variant-numeric: tabular-nums; }
+.allergy-swatch { width: 12px; height: 12px; }
+.allergy-days { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; }
+.allergy-days li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--border);
+}
+.allergy-days li:first-child { border-top: 0; }
+.allergy-day-name { color: var(--muted-strong); min-width: 4ch; }
+.allergy-day-bands { display: inline-flex; gap: 12px; margin-left: auto; }
+.allergy-day-type { display: inline-flex; align-items: center; gap: 5px; }
+.allergy-day-type-label { color: var(--muted); font-size: 12px; }
+.allergy-species { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+.allergy-species li { display: flex; justify-content: space-between; gap: 12px; }
+.allergy-species span:last-child { color: var(--muted-strong); }
 .air-panel {
   padding: 18px 20px;
   border: 1px solid var(--border);

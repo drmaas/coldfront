@@ -121,6 +121,8 @@ Routes are `/`, `/:zip`, and `/@{lat},{lon}` via `history.pushState` (no router 
 
 `loadForecast`: ZIP + config together, then forecast + alerts together. Forecast failure rejects the page. Non-OK alerts become `[]`. Alerts JSON that fails `parseAlerts` still rejects the page. Browser never sees the MapTiler key. Worker adds the NWS-required User-Agent.
 
+The Allergies tab loads `/api/pollen` on its first visit for the current place. The Worker caches one Atmospore point forecast per rounded coordinate and UTC day, so a place costs at most one call a day. The tab has no map: it shows the three pollen totals, five days, and the strongest species. Pollen is web only; the applet keeps Open-Meteo air quality and has no pollen request.
+
 Worker details, cache headers, and validation: [Worker API](reference.md#worker-api).
 
 ### Applet path (short)
@@ -191,6 +193,7 @@ flowchart TD
 | Archived hour missing (`/api/air-frame?hour=` 404) | Last frame stays; caption note says that hour is not archived | (web only) |
 | Forecast or daily-max grid not published (`grid not published` 404) | Last frame stays; note names the missing grid | (web only) |
 | Archive bucket missing or failing | Live frame still loads from AirNow; timeline stays hidden or shows no hours | (web only) |
+| Atmospore key missing, quota 429, or upstream failure | Allergies tab says pollen is unavailable; weather and air stay | (web only; applet has no pollen) |
 | Worker same-site rate limit on air-frame | Basemap and pin stay; map says unavailable | (web only) |
 | Stale in-flight load | AbortController on ZIP change | Drop messages with an old `generation` |
 

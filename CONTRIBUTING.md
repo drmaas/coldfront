@@ -24,7 +24,7 @@ pnpm install
 pnpm run dev
 ```
 
-Open `http://localhost:5173`. Leave `MAPTILER_API_KEY` empty to show radar without streets. Leave `AIRNOW_API_KEY` empty to skip AirNow current observations (the AQI heatmap still renders, and the air panel keeps the Open-Meteo model). `.dev.vars` and `.env` are gitignored. Do not commit them.
+Open `http://localhost:5173`. Leave `MAPTILER_API_KEY` empty to show radar without streets. Leave `AIRNOW_API_KEY` empty to skip AirNow current observations (the AQI heatmap still renders, and the air panel keeps the Open-Meteo model). Leave `ATMOSPORE_API_KEY` empty to skip the pollen request; the Allergies tab then says the forecast is unavailable. `.dev.vars` and `.env` are gitignored. Do not commit them.
 
 Other scripts in that package:
 
@@ -111,13 +111,14 @@ From `apps/coldfront-web`, copy `.dev.vars.example` to `.dev.vars` and `.env.exa
 ```bash
 pnpm exec wrangler secret put MAPTILER_API_KEY
 pnpm exec wrangler secret put AIRNOW_API_KEY
+pnpm exec wrangler secret put ATMOSPORE_API_KEY
 pnpm run build && pnpm exec wrangler deploy
 ```
 
 Skip the MapTiler secret when the site should serve radar without a street map. The key is not in `wrangler.jsonc`. A missing MapTiler secret must not fail the deploy. Worker secrets survive later deploys.
 
 > [!WARNING]
-> Do not put `MAPTILER_API_KEY`, `AIRNOW_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_ACCOUNT_ID` in source, `wrangler.jsonc`, or any env file you commit.
+> Do not put `MAPTILER_API_KEY`, `AIRNOW_API_KEY`, `ATMOSPORE_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_ACCOUNT_ID` in source, `wrangler.jsonc`, or any env file you commit.
 
 `compatibility_date` is `2026-11-17`. Workers Logs are enabled. Traces are sampled at 1 percent. The Worker name is `coldfront`. Live URL: `https://coldfront.drmaas.workers.dev`.
 

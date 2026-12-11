@@ -30,7 +30,7 @@ pnpm install
 pnpm run dev
 ```
 
-The dev server is `http://localhost:5173`. An empty `MAPTILER_API_KEY` means radar without streets. An empty `AIRNOW_API_KEY` skips AirNow current observations; the AQI heatmap still renders because its GRIB2 grid is public. Do not commit `.dev.vars`.
+The dev server is `http://localhost:5173`. An empty `MAPTILER_API_KEY` means radar without streets. An empty `AIRNOW_API_KEY` skips AirNow current observations; the AQI heatmap still renders because its GRIB2 grid is public. An empty `ATMOSPORE_API_KEY` shows "pollen forecast unavailable" in the Allergies tab. Do not commit `.dev.vars`.
 
 ```bash
 pnpm test

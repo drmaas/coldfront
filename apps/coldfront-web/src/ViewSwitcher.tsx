@@ -1,20 +1,42 @@
 import { useRef, type KeyboardEvent } from "react";
-import { aqiSwatchRgb, type AqiCategoryName } from "../lib/domain";
+import {
+  aqiSwatchRgb,
+  pollenBandLabel,
+  pollenSwatchRgb,
+  type AqiCategoryName,
+  type PollenBand,
+} from "../lib/domain";
+import type { PollenStatus } from "../lib/pollen";
 import { WeatherIcon } from "./icons";
 
-export type ForecastView = "weather" | "air";
+export type ForecastView = "weather" | "air" | "allergies";
+
+const VIEW_ORDER: ForecastView[] = ["weather", "air", "allergies"];
 
 export const FORECAST_TAB_WEATHER_ID = "forecast-tab-weather";
 export const FORECAST_TAB_AIR_ID = "forecast-tab-air";
+export const FORECAST_TAB_ALLERGIES_ID = "forecast-tab-allergies";
 export const FORECAST_PANEL_WEATHER_ID = "forecast-panel-weather";
 export const FORECAST_PANEL_AIR_ID = "forecast-panel-air";
+export const FORECAST_PANEL_ALLERGIES_ID = "forecast-panel-allergies";
 
 export function nextForecastView(view: ForecastView, key: string): ForecastView | null {
   if (key === "Home") return "weather";
-  if (key === "End") return "air";
-  if (key === "ArrowRight") return view === "weather" ? "air" : "weather";
-  if (key === "ArrowLeft") return view === "air" ? "weather" : "air";
+  if (key === "End") return "allergies";
+  if (key === "ArrowRight" || key === "ArrowLeft") {
+    const step = key === "ArrowRight" ? 1 : -1;
+    return VIEW_ORDER[(VIEW_ORDER.indexOf(view) + step + VIEW_ORDER.length) % VIEW_ORDER.length];
+  }
   return null;
+}
+
+/** Tab summary. A band is only missing after a load, never before it. */
+export function pollenTabDetail(band: PollenBand | null, status: PollenStatus): string {
+  if (band) return pollenBandLabel(band);
+  if (status === "error") return "Unavailable";
+  if (status === "quota") return "Daily limit reached";
+  if (status === "loading") return "Loading…";
+  return "—";
 }
 
 export function ViewSwitcher({
@@ -22,17 +44,21 @@ export function ViewSwitcher({
   onView,
   weather,
   air,
+  pollen,
 }: {
   view: ForecastView;
   onView: (view: ForecastView) => void;
   weather: { icon: string; temperature: number; condition: string };
   air: { aqi: number | null; category: AqiCategoryName | null };
+  pollen: { band: PollenBand | null; status: PollenStatus };
 }) {
   const tabRefs = useRef<Record<ForecastView, HTMLButtonElement | null>>({
     weather: null,
     air: null,
+    allergies: null,
   });
   const airSwatch = air.category ? aqiSwatchRgb(air.category) : null;
+  const pollenSwatch = pollen.band ? pollenSwatchRgb(pollen.band) : null;
 
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, current: ForecastView) {
     const next = nextForecastView(current, event.key);
@@ -93,6 +119,38 @@ export function ViewSwitcher({
         <span className="view-tab-text">
           <span className="view-tab-title">Air quality</span>
           <span className="view-tab-detail">{air.category ?? "Unavailable"}</span>
+        </span>
+      </button>
+      <button
+        ref={(node) => {
+          tabRefs.current.allergies = node;
+        }}
+        id={FORECAST_TAB_ALLERGIES_ID}
+        type="button"
+        role="tab"
+        aria-selected={view === "allergies"}
+        aria-controls={FORECAST_PANEL_ALLERGIES_ID}
+        tabIndex={view === "allergies" ? 0 : -1}
+        className="view-tab"
+        onClick={() => onView("allergies")}
+        onKeyDown={(event) => handleKeyDown(event, "allergies")}
+      >
+        <span className="view-tab-air-mark">
+          {pollenSwatch ? (
+            <span
+              className="air-swatch view-tab-swatch"
+              style={{
+                backgroundColor: `rgb(${pollenSwatch[0]}, ${pollenSwatch[1]}, ${pollenSwatch[2]})`,
+              }}
+              aria-hidden="true"
+            />
+          ) : (
+            <span className="view-tab-aqi">—</span>
+          )}
+        </span>
+        <span className="view-tab-text">
+          <span className="view-tab-title">Allergies</span>
+          <span className="view-tab-detail">{pollenTabDetail(pollen.band, pollen.status)}</span>
         </span>
       </button>
     </div>

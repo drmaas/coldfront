@@ -14,6 +14,9 @@ import {
   AIR_FRAME_UPSTREAM_TIMEOUT_MS,
   GEOCODE_UPSTREAM_TIMEOUT_MS,
   planApi,
+  pollenBrowserMaxAgeSec,
+  pollenCacheKey,
+  POLLEN_FORECAST_DAYS,
   proxyApi,
   USER_AGENT,
 } from "./proxy";
@@ -841,7 +844,7 @@ describe("api proxy", () => {
   it("resolves forecast and daily-max grids by valid date", () => {
     const now = new Date("2026-12-08T05:20:00Z");
     const plan = (query: string) =>
-      planApi(new URL(`https://coldfront.local/api/air-frame${query}`), undefined, undefined, now);
+      planApi(new URL(`https://coldfront.local/api/air-frame${query}`), undefined, undefined, undefined, now);
 
     const today = plan("?kind=forecast-today&date=2026-12-08");
     expect(today.type).toBe("upstream");
@@ -1072,6 +1075,162 @@ describe("api proxy", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+});
+
+const POLLEN_URL = "https://coldfront.fyi/api/pollen?latitude=45.0712&longitude=-92.9391";
+
+function pollenBody(): string {
+  const species = {
+    tree_tot: { value: 12.5, risk_level: "low", display_name: "Tree Pollen (Total)", category: "tree" },
+    grass_tot: { value: 4, risk_level: "moderate", display_name: "Grass Pollen (Total)", category: "grass" },
+    weed_tot: { value: 0, risk_level: "low", display_name: "Weed Pollen (Total)", category: "weed" },
+    birch: { value: 12, risk_level: "very_high", display_name: "Birch", category: "tree" },
+  };
+  return JSON.stringify({
+    meta: { location: { lat: 45.07, lon: -92.94 }, units: "grains/m³", generated_at: "2026-12-11T07:00:00Z" },
+    data: Array.from({ length: 5 }, (_value, index) => ({
+      date: `2026-12-${String(11 + index).padStart(2, "0")}`,
+      overall_risk: "moderate",
+      species,
+    })),
+  });
+}
+
+function pollenResponse(): Response {
+  return new Response(pollenBody(), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("pollen proxy", () => {
+  it("plans one point forecast per day without a key and refuses without one", () => {
+    expect(planApi(new URL(POLLEN_URL), undefined)).toMatchObject({ type: "response", status: 404 });
+    expect(
+      planApi(
+        new URL("https://coldfront.fyi/api/pollen?latitude=999&longitude=0"),
+        undefined,
+        undefined,
+        "pollen-secret",
+      ),
+    ).toMatchObject({ type: "response", status: 400 });
+
+    const plan = planApi(new URL(POLLEN_URL), undefined, undefined, "pollen-secret");
+    expect(plan.type).toBe("upstream");
+    if (plan.type !== "upstream") return;
+    expect(plan.kind).toBe("pollen");
+    const target = new URL(plan.upstream.url);
+    expect(target.origin).toBe("https://pollenapi.com");
+    expect(target.pathname).toBe("/v1/pollen");
+    expect(target.searchParams.get("lat")).toBe("45.07");
+    expect(target.searchParams.get("lon")).toBe("-92.94");
+    expect(target.searchParams.get("dt")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(target.searchParams.get("forecast_days")).toBe(String(POLLEN_FORECAST_DAYS));
+    expect(target.searchParams.get("species")).toContain("tree_tot");
+    // The key is a header added at fetch time, never a plan URL part.
+    expect(plan.upstream.url).not.toContain("pollen-secret");
+  });
+
+  it("serves one place and UTC day from the cache and never leaks the key", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-11T12:00:00Z"));
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      expect((init?.headers as Record<string, string>)["x-api-key"]).toBe("pollen-secret");
+      return Promise.resolve(pollenResponse());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const request = () =>
+      proxyApi(new Request(POLLEN_URL, { headers: ORIGIN }), undefined, { edgeCache }, undefined, "pollen-secret");
+
+    const first = await request();
+    expect(first.status).toBe(200);
+    expect(first.headers.get("content-type")).toContain("application/json");
+    const age = Number((first.headers.get("cache-control") ?? "").slice("public, max-age=".length));
+    expect(age).toBeGreaterThanOrEqual(60);
+    expect(age).toBeLessThanOrEqual(86_400);
+    const body = await first.text();
+    expect(body).toContain("tree_tot");
+    expect(body).not.toContain("pollen-secret");
+
+    // Rounded coordinates share one slot, and a repeat never calls upstream again.
+    const second = await request();
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe(body);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date("2026-12-12T00:00:05Z"));
+    expect((await request()).status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await edgeCache.match(pollenCacheKey(new URL(POLLEN_URL), "2026-12-11"))).toBeDefined();
+  });
+
+  it("maps a quota 429 and caches nothing", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("quota", { status: 429 })));
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const request = () =>
+      proxyApi(new Request(POLLEN_URL, { headers: ORIGIN }), undefined, { edgeCache }, undefined, "pollen-secret");
+    const first = await request();
+    expect(first.status).toBe(429);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    expect(await first.text()).toBe("pollen forecast rate limited");
+    expect((await request()).status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a body with no data and does not cache it", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response('{"data":[]}', { status: 200, headers: { "content-type": "application/json" } })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const edgeCache = createMemoryEdgeCache();
+    const request = () =>
+      proxyApi(new Request(POLLEN_URL, { headers: ORIGIN }), undefined, { edgeCache }, undefined, "pollen-secret");
+    const first = await request();
+    expect(first.status).toBe(502);
+    expect(await first.text()).toBe("pollen forecast unavailable");
+    expect((await request()).status).toBe(502);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns 502 when the upstream fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("nope", { status: 500 }))));
+    const response = await proxyApi(
+      new Request(POLLEN_URL, { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache() },
+      undefined,
+      "pollen-secret",
+    );
+    expect(response.status).toBe(502);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("requires a same-site origin without calling upstream", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await proxyApi(
+      new Request(POLLEN_URL),
+      undefined,
+      undefined,
+      undefined,
+      "pollen-secret",
+    );
+    expect(response.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shrinks browser max-age to the rest of the UTC day", () => {
+    expect(pollenBrowserMaxAgeSec(new Date(Date.UTC(2026, 4, 1, 23, 59, 30)))).toBe(60);
+    expect(pollenBrowserMaxAgeSec(new Date(Date.UTC(2026, 4, 1, 0, 0, 0)))).toBe(86_400);
+    expect(pollenBrowserMaxAgeSec(new Date(Date.UTC(2026, 4, 1, 12, 0, 0)))).toBe(43_200);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 });

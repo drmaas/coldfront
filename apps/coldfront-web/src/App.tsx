@@ -19,6 +19,7 @@ import {
   hourLabel,
   nighttimeSummary,
   nextHours,
+  pollenWorstBand,
   rangePlacement,
   roundAqi,
   type Day,
@@ -28,6 +29,13 @@ import {
 import { loadForecastByZip, loadForecastForPlace, type ForecastBundle } from "../lib/forecastLoad";
 import { AirQualityMap } from "./AirQualityMap";
 import { AirSection } from "./AirSection";
+import { AllergiesSection } from "./AllergiesSection";
+import {
+  loadPollenForecast,
+  PollenQuotaError,
+  type PollenForecast,
+  type PollenStatus,
+} from "../lib/pollen";
 import { parseRoutePath, placeFromCoordinates, type RouteTarget } from "../lib/location";
 import {
   FORECAST_DAY_DETAILS_ID,
@@ -42,8 +50,10 @@ import { readStoredPlace, writeStoredPlace } from "./locationStorage";
 import type { Camera } from "./radarCamera";
 import {
   FORECAST_PANEL_AIR_ID,
+  FORECAST_PANEL_ALLERGIES_ID,
   FORECAST_PANEL_WEATHER_ID,
   FORECAST_TAB_AIR_ID,
+  FORECAST_TAB_ALLERGIES_ID,
   FORECAST_TAB_WEATHER_ID,
   ViewSwitcher,
   type ForecastView,
@@ -79,8 +89,8 @@ export function App() {
       )}
       <footer className="site-footer">
         Forecast data by Open-Meteo. Air-quality model by Open-Meteo and CAMS. Official US readings are on AirNow.
-        Radar tiles by Iowa Environmental Mesonet, NOAA NEXRAD. Alerts by the National Weather Service. MapTiler
-        basemap when a key is configured.
+        Pollen forecast by Atmospore. Radar tiles by Iowa Environmental Mesonet, NOAA NEXRAD. Alerts by the
+        National Weather Service. MapTiler basemap when a key is configured.
       </footer>
     </>
   );
@@ -200,6 +210,9 @@ function ForecastBody({
   const [airMaxDate, setAirMaxDate] = useState<string | null>(null);
   const [view, setView] = useState<ForecastView>("weather");
   const [mapCamera, setMapCamera] = useState<Camera>(resetMapCamera);
+  const [pollen, setPollen] = useState<PollenForecast | null>(null);
+  const [pollenStatus, setPollenStatus] = useState<PollenStatus>("idle");
+  const [pollenRequested, setPollenRequested] = useState(false);
   const { forecast, place } = data;
   const [cameraPlaceKey, setCameraPlaceKey] = useState(
     () => `${place.latitude},${place.longitude}`,
@@ -210,8 +223,30 @@ function ForecastBody({
   if (nextCameraPlaceKey !== cameraPlaceKey) {
     setCameraPlaceKey(nextCameraPlaceKey);
     setMapCamera(resetMapCamera());
+    setPollen(null);
+    setPollenStatus("idle");
   }
   useEffect(() => setSelectedDay(null), [forecast.current.time]);
+  // Pollen loads on the first visit to its tab, then stays for this place.
+  useEffect(() => {
+    if (view === "allergies") setPollenRequested(true);
+  }, [view]);
+  useEffect(() => {
+    if (!pollenRequested) return;
+    const controller = new AbortController();
+    setPollenStatus("loading");
+    void loadPollenForecast(place.latitude, place.longitude, controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setPollen(next);
+        setPollenStatus("ready");
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setPollenStatus(reason instanceof PollenQuotaError ? "quota" : "error");
+      });
+    return () => controller.abort();
+  }, [pollenRequested, place.latitude, place.longitude]);
   const hours = useMemo(() => nextHours(forecast, 24), [forecast]);
   const today = forecast.current.time.slice(0, 10);
   const temps = hours.map((hour) => displayTemperature(hour.temperatureC, fahrenheit));
@@ -237,6 +272,10 @@ function ForecastBody({
   const placeLine = formatPlaceLine(place);
   const airAqi = data.air?.current ? roundAqi(data.air.current.usAqi) : null;
   const airCategory = airAqi === null ? null : aqiCategory(airAqi);
+  const pollenToday = pollen?.days[0] ?? null;
+  const pollenBandToday = pollenToday
+    ? pollenWorstBand(pollenToday.readings.map((reading) => reading.band))
+    : null;
 
   return (
     <>
@@ -250,6 +289,7 @@ function ForecastBody({
           condition: condition.label,
         }}
         air={{ aqi: airAqi, category: airCategory }}
+        pollen={{ band: pollenBandToday, status: pollenStatus }}
       />
       <div className="forecast-grid">
         {view === "weather" ? (
@@ -394,7 +434,7 @@ function ForecastBody({
               })}
             </ol>
           </section>
-        ) : (
+        ) : view === "air" ? (
           <section
             className="air-panel"
             id={FORECAST_PANEL_AIR_ID}
@@ -412,6 +452,19 @@ function ForecastBody({
               onSelectMaxDate={setAirMaxDate}
             />
           </section>
+        ) : (
+          <section
+            className="allergies-panel"
+            id={FORECAST_PANEL_ALLERGIES_ID}
+            role="tabpanel"
+            aria-labelledby={FORECAST_TAB_ALLERGIES_ID}
+          >
+            <AllergiesSection
+              forecast={pollen}
+              status={pollenStatus}
+              placeLabel={placeLine}
+            />
+          </section>
         )}
         {view === "weather" ? (
           <RadarMap
@@ -423,7 +476,7 @@ function ForecastBody({
             camera={mapCamera}
             onCameraSettle={setMapCamera}
           />
-        ) : (
+        ) : view === "air" ? (
           <AirQualityMap
             latitude={place.latitude}
             longitude={place.longitude}
@@ -433,7 +486,7 @@ function ForecastBody({
             onCameraSettle={setMapCamera}
             maxDate={airMaxDate}
           />
-        )}
+        ) : null}
       </div>
     </>
   );

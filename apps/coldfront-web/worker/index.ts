@@ -18,7 +18,13 @@ export default {
       return new Response(null, { status: 404 });
     }
     try {
-      return await proxyApi(request, maptilerKey(env), proxyContext(env, ctx), airnowKey(env));
+      return await proxyApi(
+        request,
+        maptilerKey(env),
+        proxyContext(env, ctx),
+        airnowKey(env),
+        atmosporeKey(env),
+      );
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -70,6 +76,12 @@ function airnowKey(env: Env): string | undefined {
 
 function airFrames(env: Env) {
   return (env as Env & { AIR_FRAMES?: R2Bucket }).AIR_FRAMES;
+}
+
+function atmosporeKey(env: Env): string | undefined {
+  // Optional secret, same pattern as MAPTILER_API_KEY.
+  const value = (env as Env & { ATMOSPORE_API_KEY?: string }).ATMOSPORE_API_KEY;
+  return value && value.length > 0 ? value : undefined;
 }
 
 function proxyContext(env: Env, ctx: ExecutionContext): ProxyContext {

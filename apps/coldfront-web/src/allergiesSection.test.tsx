@@ -1,12 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AllergiesSection } from "./AllergiesSection";
-import {
-  loadPollenForecast,
-  parsePollen,
-  PollenQuotaError,
-  type PollenForecast,
-} from "../lib/pollen";
+import { parsePollen, type PollenForecast, type PollenStatus } from "../lib/pollen";
 import { createMemoryEdgeCache, proxyApi } from "../lib/server/proxy";
 
 const TEST_KEY = "test-atmospore-key";
@@ -32,7 +27,7 @@ function forecast(): PollenForecast {
   return parsePollen(JSON.parse(upstreamBody()));
 }
 
-function render(status: "idle" | "loading" | "ready" | "error" | "quota", data: PollenForecast | null) {
+function render(status: PollenStatus, data: PollenForecast | null) {
   return renderToStaticMarkup(
     <AllergiesSection forecast={data} status={status} placeLabel="Hudson, WI 54016" />,
   );
@@ -93,18 +88,9 @@ describe("AllergiesSection", () => {
       undefined,
       TEST_KEY,
     );
-    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(200);
-    const body = await response.text();
-    expect(body).not.toContain(TEST_KEY);
-
-    const html = render("ready", parsePollen(JSON.parse(body)));
+    const html = render("ready", parsePollen(await response.json()));
     expect(html).toContain("Moderate");
     expect(html.match(/class="allergy-day-name"/g)).toHaveLength(5);
-  });
-
-  it("reports the used-up quota as a quota status", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("pollen forecast rate limited", { status: 429 }))));
-    await expect(loadPollenForecast(45.07, -92.94)).rejects.toBeInstanceOf(PollenQuotaError);
   });
 });

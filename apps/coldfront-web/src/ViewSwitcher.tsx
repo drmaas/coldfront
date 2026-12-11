@@ -30,13 +30,17 @@ export function nextForecastView(view: ForecastView, key: string): ForecastView 
   return null;
 }
 
+const POLLEN_TAB_DETAIL: Record<PollenStatus, string> = {
+  idle: "—",
+  loading: "Loading…",
+  ready: "—",
+  error: "Unavailable",
+  quota: "Daily limit reached",
+};
+
 /** Tab summary. A band is only missing after a load, never before it. */
-export function pollenTabDetail(band: PollenBand | null, status: PollenStatus): string {
-  if (band) return pollenBandLabel(band);
-  if (status === "error") return "Unavailable";
-  if (status === "quota") return "Daily limit reached";
-  if (status === "loading") return "Loading…";
-  return "—";
+function pollenTabDetail(band: PollenBand | null, status: PollenStatus): string {
+  return band ? pollenBandLabel(band) : POLLEN_TAB_DETAIL[status];
 }
 
 export function ViewSwitcher({

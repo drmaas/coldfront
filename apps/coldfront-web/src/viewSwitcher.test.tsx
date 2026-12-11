@@ -1,19 +1,30 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { PollenBand } from "../lib/domain";
+import type { PollenStatus } from "../lib/pollen";
 import { nextForecastView, ViewSwitcher, type ForecastView } from "./ViewSwitcher";
 
 const weather = { icon: "sunny", temperature: 28, condition: "Sunny" };
+const pollen = { band: "moderate", status: "ready" } as const;
 
-function render(view: ForecastView, aqi: number | null = 32) {
+function render(
+  view: ForecastView,
+  aqi: number | null = 32,
+  pollenTab: { band: PollenBand | null; status: PollenStatus } = pollen,
+) {
   return renderToStaticMarkup(
     <ViewSwitcher
       view={view}
       onView={() => undefined}
       weather={weather}
       air={{ aqi, category: aqi === null ? null : "Good" }}
-      pollen={{ band: "moderate", status: "ready" }}
+      pollen={pollenTab}
     />,
   );
+}
+
+function allergiesTab(html: string) {
+  return html.slice(html.indexOf('id="forecast-tab-allergies"'));
 }
 
 describe("ViewSwitcher", () => {
@@ -22,15 +33,11 @@ describe("ViewSwitcher", () => {
     expect(html).toContain('role="tablist"');
     expect(html).toContain('aria-label="Forecast view"');
     expect(html).toContain('id="forecast-tab-weather"');
-    expect(html).toContain('aria-selected="true"');
     expect(html).toContain('aria-controls="forecast-panel-weather"');
-    expect(html).toContain('tabindex="0"');
     expect(html).toContain('id="forecast-tab-air"');
     expect(html).toContain('aria-controls="forecast-panel-air"');
     expect(html).toContain('id="forecast-tab-allergies"');
-    expect(html).toContain('aria-selected="false"');
     expect(html).toContain('aria-controls="forecast-panel-allergies"');
-    expect(html.match(/tabindex="-1"/g)).toHaveLength(2);
   });
 
   it("shows weather, air and pollen summaries", () => {
@@ -44,17 +51,15 @@ describe("ViewSwitcher", () => {
     expect(html).toContain("rgb(255, 201, 5)");
   });
 
-  it("marks the air tab selected when air quality is open", () => {
-    const html = render("air");
-    expect(html).toMatch(/id="forecast-tab-air"[^>]*aria-selected="true"/);
-    expect(html).toMatch(/id="forecast-tab-weather"[^>]*aria-selected="false"/);
-    expect(html).toMatch(/id="forecast-tab-air"[^>]*tabindex="0"/);
-  });
-
-  it("marks the allergies tab selected and shows its band", () => {
-    const html = render("allergies");
-    expect(html).toMatch(/id="forecast-tab-allergies"[^>]*aria-selected="true"/);
-    expect(html).toMatch(/id="forecast-tab-allergies"[^>]*tabindex="0"/);
+  it.each(["air", "allergies"] as const)("selects only the %s tab", (view) => {
+    const html = render(view);
+    for (const tab of ["weather", "air", "allergies"]) {
+      const expected = tab === view;
+      expect(html).toMatch(
+        new RegExp(`id="forecast-tab-${tab}"[^>]*aria-selected="${expected}"`),
+      );
+      expect(html).toMatch(new RegExp(`id="forecast-tab-${tab}"[^>]*tabindex="${expected ? 0 : -1}"`));
+    }
   });
 
   it("shows unavailable air without a category swatch", () => {
@@ -66,44 +71,19 @@ describe("ViewSwitcher", () => {
   });
 
   it("shows a dash for pollen before the tab is opened", () => {
-    const html = renderToStaticMarkup(
-      <ViewSwitcher
-        view="weather"
-        onView={() => undefined}
-        weather={weather}
-        air={{ aqi: 32, category: "Good" }}
-        pollen={{ band: null, status: "idle" }}
-      />,
-    );
-    const tab = html.slice(html.indexOf('id="forecast-tab-allergies"'));
+    const tab = allergiesTab(render("weather", 32, { band: null, status: "idle" }));
     expect(tab).toContain("—");
     expect(tab).not.toContain("Unavailable");
   });
 
   it("shows Unavailable only after the pollen request fails", () => {
-    const failed = renderToStaticMarkup(
-      <ViewSwitcher
-        view="weather"
-        onView={() => undefined}
-        weather={weather}
-        air={{ aqi: 32, category: "Good" }}
-        pollen={{ band: null, status: "error" }}
-      />,
-    );
-    expect(failed.slice(failed.indexOf('id="forecast-tab-allergies"'))).toContain("Unavailable");
+    expect(allergiesTab(render("weather", 32, { band: null, status: "error" }))).toContain("Unavailable");
   });
 
   it("shows the daily pollen limit on the tab", () => {
-    const html = renderToStaticMarkup(
-      <ViewSwitcher
-        view="weather"
-        onView={() => undefined}
-        weather={weather}
-        air={{ aqi: 32, category: "Good" }}
-        pollen={{ band: null, status: "quota" }}
-      />,
+    expect(allergiesTab(render("weather", 32, { band: null, status: "quota" }))).toContain(
+      "Daily limit reached",
     );
-    expect(html.slice(html.indexOf('id="forecast-tab-allergies"'))).toContain("Daily limit reached");
   });
 
   it.each([

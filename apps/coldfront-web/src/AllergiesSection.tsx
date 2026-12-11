@@ -10,8 +10,6 @@ import {
 } from "../lib/domain";
 import type { PollenForecast, PollenStatus } from "../lib/pollen";
 
-export type { PollenStatus };
-
 export function AllergiesSection({
   forecast,
   status,
@@ -22,10 +20,11 @@ export function AllergiesSection({
   placeLabel: string;
 }) {
   if (status !== "ready" || !forecast) {
+    const message = pollenMessage(status);
     return (
       <section className="allergies-section" aria-label="Pollen forecast">
-        <p className="air-unavailable">{statusLine(status)}</p>
-        <p className="air-unavailable-note">{statusNote(status)}</p>
+        <p className="air-unavailable">{message.line}</p>
+        <p className="air-unavailable-note">{message.note}</p>
       </section>
     );
   }
@@ -137,18 +136,20 @@ export function AllergiesSection({
   );
 }
 
-function statusLine(status: PollenStatus): string {
-  if (status === "quota") return "Daily pollen limit reached.";
-  if (status === "error") return "Pollen forecast is unavailable right now.";
-  return "Loading pollen forecast…";
-}
-
-function statusNote(status: PollenStatus): string {
+function pollenMessage(status: PollenStatus): { line: string; note: string } {
   if (status === "quota") {
-    return "The daily pollen request limit is used up. Pollen forecast returns after 00:00 UTC. Weather and air quality are unaffected.";
+    return {
+      line: "Daily pollen limit reached.",
+      note: "The daily pollen request limit is used up. Pollen forecast returns after 00:00 UTC. Weather and air quality are unaffected.",
+    };
   }
-  if (status === "error") return "The weather forecast is unaffected.";
-  return "One request for this place, cached for a day.";
+  if (status === "error") {
+    return {
+      line: "Pollen forecast is unavailable right now.",
+      note: "The weather forecast is unaffected.",
+    };
+  }
+  return { line: "Loading pollen forecast…", note: "One request for this place, cached for a day." };
 }
 
 function DayBand({ band }: { band: PollenBand | null }) {

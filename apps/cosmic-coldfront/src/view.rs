@@ -187,6 +187,7 @@ pub fn popup(app: &AppModel) -> Element<'_, Message> {
         tab_body
     } else {
         widget::scrollable(tab_body)
+            .id(cosmic::iced::widget::Id::new("tab-body"))
             .direction(ScrollDir::Vertical(
                 Scrollbar::new()
                     .width(8)

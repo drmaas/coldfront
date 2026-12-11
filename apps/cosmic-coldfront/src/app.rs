@@ -297,6 +297,8 @@ pub enum Message {
     VerifyExpandRadar,
     /// Dev-only: nudge pan for screenshot proof when `COLDFRONT_VERIFY_PAN` is set.
     VerifyNudgePan,
+    /// Dev-only: scroll the popup body down when `COLDFRONT_VERIFY_SCROLL` is set.
+    VerifyScrollPopup,
     RefreshWeather,
     ZipDraft(String),
     SaveZip,
@@ -671,7 +673,7 @@ impl cosmic::Application for AppModel {
                 if self.popup.is_none() {
                     tasks.push(self.toggle_popup());
                 }
-                tasks.push(self.select_tab(PopupTab::Radar));
+                tasks.push(self.select_tab(verify_tab_from_env()));
                 if std::env::var_os("COLDFRONT_VERIFY_EXPAND").is_some() {
                     tasks.push(cosmic::task::future(async {
                         tokio::time::sleep(Duration::from_millis(5000)).await;
@@ -684,7 +686,23 @@ impl cosmic::Application for AppModel {
                         Message::VerifyNudgePan
                     }));
                 }
+                if std::env::var_os("COLDFRONT_VERIFY_SCROLL").is_some() {
+                    tasks.push(cosmic::task::future(async {
+                        tokio::time::sleep(Duration::from_millis(6000)).await;
+                        Message::VerifyScrollPopup
+                    }));
+                }
                 return Task::batch(tasks);
+            }
+            Message::VerifyScrollPopup => {
+                return cosmic::iced::widget::scrollable::scroll_to(
+                    cosmic::iced::widget::Id::new("tab-body"),
+                    cosmic::iced::widget::scrollable::AbsoluteOffset {
+                        x: None,
+                        y: Some(10_000.0),
+                    },
+                )
+                .map(cosmic::Action::App);
             }
             Message::VerifyExpandRadar => {
                 if self.radar_expanded {
@@ -3381,6 +3399,19 @@ pub(crate) fn revalidate_ready_offsets(
         if !pending_offsets.contains(&offset) {
             pending_offsets.push(offset);
         }
+    }
+}
+
+/// Tab the verification popup opens on: `COLDFRONT_VERIFY_TAB`, else Radar.
+fn verify_tab_from_env() -> PopupTab {
+    match std::env::var("COLDFRONT_VERIFY_TAB").as_deref() {
+        Ok("current") => PopupTab::Current,
+        Ok("hourly") => PopupTab::Hourly,
+        Ok("forecast") => PopupTab::Forecast,
+        Ok("alerts") => PopupTab::Alerts,
+        Ok("air") => PopupTab::Air,
+        Ok("settings") => PopupTab::Settings,
+        _ => PopupTab::Radar,
     }
 }
 

@@ -133,12 +133,39 @@ export const AIR_FRAME_ARCHIVE_CACHE_CONTROL = "public, max-age=31536000, immuta
 /** The retained hour list grows hourly; a minute of caching is enough. */
 export const AIR_ARCHIVE_HOURS_CACHE_CONTROL = "public, max-age=60";
 
+/** Atmospore point pollen forecast. A place and a UTC day map to one slot. */
+export const POLLEN_UPSTREAM = "https://pollenapi.com/v1/pollen";
+/** Three per-type totals plus the individual species (groups expand, totals do not). */
+export const POLLEN_SPECIES = "tree_tot,grass_tot,weed_tot,tree,grass,weed";
+/** `forecast_days` counts days after `dt`, so 4 gives today plus four days. */
+export const POLLEN_FORECAST_DAYS = 4;
+/** Terms allow cached responses for at most 24 hours. */
+export const POLLEN_CACHE_MAX_AGE_SEC = 86_400;
+
+/** Browser max-age: remaining seconds in the current UTC day, min 60. */
+export function pollenBrowserMaxAgeSec(now: Date = new Date()): number {
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  const remaining = Math.ceil((midnight - now.getTime()) / 1000);
+  return Math.max(60, Math.min(POLLEN_CACHE_MAX_AGE_SEC, remaining));
+}
+
+export function pollenBrowserCacheControl(now: Date = new Date()): string {
+  return `public, max-age=${pollenBrowserMaxAgeSec(now)}`;
+}
+
+/** UTC day stamp for `dt` and for the cache key. */
+export function pollenUtcDay(now: Date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}`;
+}
+
 const MAP_TILE_PATH = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/;
 const AIR_SAME_SITE_PATHS = new Set([
   "/api/air-frame",
   "/api/air-frame/hours",
   "/api/air-now",
   "/api/air-stations",
+  "/api/pollen",
 ]);
 /** Worker Cache API routes: AirNow observations plus Open-Meteo air quality. */
 const EDGE_CACHE_PATHS = new Set(["/api/air-now", "/api/air-quality"]);
@@ -209,7 +236,7 @@ export interface Upstream {
   cacheControl: string;
 }
 
-export type UpstreamKind = "json" | "png" | "grib2" | "stations";
+export type UpstreamKind = "json" | "png" | "grib2" | "stations" | "pollen";
 
 export type ApiPlan =
   | { type: "ignore" }
@@ -221,6 +248,7 @@ export function planApi(
   url: URL,
   maptilerKey: string | undefined,
   airnowKey?: string | undefined,
+  atmosporeKey?: string | undefined,
   now: Date = new Date(),
 ): ApiPlan {
   const path = url.pathname;
@@ -323,6 +351,21 @@ export function planApi(
     target.searchParams.set("API_KEY", airnowKey);
     return upstream(target.toString(), airNowBrowserCacheControl(), "json");
   }
+  if (path === "/api/pollen") {
+    // Point forecast: a model reading per place, key required, one call per day.
+    const latitude = numberParam(url, "latitude", -90, 90);
+    const longitude = numberParam(url, "longitude", -180, 180);
+    if (latitude === null || longitude === null) return text(400, "latitude and longitude are required");
+    if (!atmosporeKey) return text(404, "pollen forecast unavailable");
+    const rounded = roundAirCoordinates(latitude, longitude);
+    const target = new URL(POLLEN_UPSTREAM);
+    target.searchParams.set("lon", String(rounded.longitude));
+    target.searchParams.set("lat", String(rounded.latitude));
+    target.searchParams.set("dt", pollenUtcDay(now));
+    target.searchParams.set("forecast_days", String(POLLEN_FORECAST_DAYS));
+    target.searchParams.set("species", POLLEN_SPECIES);
+    return upstream(target.toString(), pollenBrowserCacheControl(), "pollen");
+  }
   const tile = /^\/api\/map\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(path);
   if (tile) {
     const zoom = Number(tile[1]);
@@ -347,6 +390,7 @@ export async function proxyApi(
   maptilerKey: string | undefined,
   context?: ProxyContext,
   airnowKey?: string | undefined,
+  atmosporeKey?: string | undefined,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("method not allowed", { status: 405 });
@@ -362,7 +406,7 @@ export async function proxyApi(
       if (!allowed) return denySameSite(429, "rate limit exceeded");
     }
   }
-  const plan = planApi(requestUrl, maptilerKey, airnowKey);
+  const plan = planApi(requestUrl, maptilerKey, airnowKey, atmosporeKey);
   if (plan.type === "ignore") return new Response("not found", { status: 404 });
   if (plan.type === "air-frame-hours") {
     return serveAirFrameHours(requestUrl, context);
@@ -378,6 +422,9 @@ export async function proxyApi(
   }
   if (plan.kind === "stations") {
     return serveAirStations(requestUrl, plan.upstream.url, context);
+  }
+  if (plan.kind === "pollen") {
+    return servePollen(requestUrl, plan.upstream.url, context, atmosporeKey);
   }
 
   const airNowPath = requestUrl.pathname === "/api/air-now";
@@ -504,6 +551,92 @@ export async function serveAirStations(
     status: 200,
     headers: { ...headers, "cache-control": airNowBrowserCacheControl() },
   });
+}
+
+/**
+ * Serve one point pollen forecast.
+ * One upstream call and one Worker Cache API slot per rounded coordinate and
+ * UTC day. The free plan allows 100 calls a day; a place must never cost more
+ * than that. A missing key never reaches Atmospore, and the key never reaches a
+ * client or a log (it is only a fetch header).
+ */
+export async function servePollen(
+  requestUrl: URL,
+  upstreamUrl: string,
+  context?: ProxyContext,
+  atmosporeKey?: string,
+  now: Date = new Date(),
+): Promise<Response> {
+  if (!atmosporeKey) return pollenUnavailable(404);
+  const edgeCache = resolveEdgeCache(context);
+  const day = pollenUtcDay(now);
+  const cacheKey = pollenCacheKey(requestUrl, day);
+  if (edgeCache) {
+    const hit = await edgeCache.match(cacheKey);
+    if (hit) {
+      const headers = new Headers(hit.headers);
+      headers.set("cache-control", pollenBrowserCacheControl(now));
+      return new Response(hit.body, { status: hit.status, headers });
+    }
+  }
+
+  let body: string;
+  try {
+    const response = await fetch(upstreamUrl, {
+      headers: { "user-agent": USER_AGENT, accept: "application/json", "x-api-key": atmosporeKey },
+      redirect: "follow",
+    });
+    if (!response.ok) return pollenUnavailable(response.status === 429 ? 429 : 502);
+    body = await response.text();
+    const parsed = JSON.parse(body) as { data?: unknown };
+    if (!Array.isArray(parsed.data) || parsed.data.length === 0) return pollenUnavailable(502);
+  } catch {
+    return pollenUnavailable(502);
+  }
+
+  const headers = { "content-type": "application/json; charset=utf-8", vary: "Origin" };
+  if (edgeCache) {
+    await edgeCache.put(
+      cacheKey,
+      new Response(body, {
+        status: 200,
+        headers: { ...headers, "cache-control": `public, max-age=${POLLEN_CACHE_MAX_AGE_SEC}` },
+      }),
+    );
+  }
+  return new Response(body, {
+    status: 200,
+    headers: { ...headers, "cache-control": pollenBrowserCacheControl(now) },
+  });
+}
+
+/**
+ * Cache API key for one place and UTC day. Coordinates are rounded like the air
+ * routes, and the day is explicit so a midnight rollover cannot serve yesterday.
+ */
+export function pollenCacheKey(requestUrl: URL, day: string): Request {
+  const key = new URL(requestUrl.href);
+  key.pathname = "/api/pollen";
+  key.search = "";
+  const latitude = numberParam(requestUrl, "latitude", -90, 90);
+  const longitude = numberParam(requestUrl, "longitude", -180, 180);
+  if (latitude !== null && longitude !== null) {
+    const rounded = roundAirCoordinates(latitude, longitude);
+    key.searchParams.set("latitude", String(rounded.latitude));
+    key.searchParams.set("longitude", String(rounded.longitude));
+  }
+  key.searchParams.set("day", day);
+  return new Request(key.toString(), { method: "GET" });
+}
+
+function pollenUnavailable(status: 404 | 429 | 502): Response {
+  return new Response(
+    status === 429 ? "pollen forecast rate limited" : "pollen forecast unavailable",
+    {
+      status,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+    },
+  );
 }
 
 function airStationsUnavailable(status: 429 | 502): Response {

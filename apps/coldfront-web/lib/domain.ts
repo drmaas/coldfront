@@ -200,6 +200,98 @@ export function aqiOneliner(category: AqiCategoryName, sensitive = false): strin
   }
 }
 
+export type PollenBand = "low" | "moderate" | "high" | "very_high";
+export type PollenType = "tree" | "grass" | "weed";
+
+export const ATMOSPORE_HOME = "https://atmospore.com/";
+
+export const POLLEN_TYPES: Array<{ id: PollenType; label: string }> = [
+  { id: "tree", label: "Trees" },
+  { id: "grass", label: "Grass" },
+  { id: "weed", label: "Weeds" },
+];
+
+/** Atmospore risk levels, normalized to one spelling. Unknown values are null. */
+export function pollenBand(value: unknown): PollenBand | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (
+    normalized === "low" ||
+    normalized === "moderate" ||
+    normalized === "high" ||
+    normalized === "very_high"
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
+export function pollenBandLabel(band: PollenBand): string {
+  switch (band) {
+    case "low":
+      return "Low";
+    case "moderate":
+      return "Moderate";
+    case "high":
+      return "High";
+    default:
+      return "Very high";
+  }
+}
+
+export function pollenBandRank(band: PollenBand | null): number {
+  switch (band) {
+    case "low":
+      return 1;
+    case "moderate":
+      return 2;
+    case "high":
+      return 3;
+    case "very_high":
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+export function pollenWorstBand(bands: ReadonlyArray<PollenBand | null>): PollenBand | null {
+  let worst: PollenBand | null = null;
+  for (const band of bands) {
+    if (pollenBandRank(band) > pollenBandRank(worst)) worst = band;
+  }
+  return worst;
+}
+
+export function pollenSwatchRgb(band: PollenBand): [number, number, number] {
+  switch (band) {
+    case "low":
+      return [158, 255, 145];
+    case "moderate":
+      return [255, 201, 5];
+    case "high":
+      return [255, 130, 5];
+    default:
+      return [240, 34, 0];
+  }
+}
+
+export function pollenAdvice(band: PollenBand): string {
+  switch (band) {
+    case "low":
+      return "Pollen is low. Most people can be outside as usual.";
+    case "moderate":
+      return "Pollen is moderate. Sensitive people may get symptoms.";
+    case "high":
+      return "Pollen is high. Allergy sufferers should limit time outside.";
+    default:
+      return "Pollen is very high. Stay indoors if pollen triggers your symptoms.";
+  }
+}
+
+export function pollenTypeLabel(type: PollenType): string {
+  return POLLEN_TYPES.find((entry) => entry.id === type)?.label ?? type;
+}
+
 export function dominantPollutant(reading: AirReading): (typeof POLLUTANT_ORDER)[number] | null {
   const target = roundAqi(reading.usAqi);
   if (target === null) return null;

@@ -59,6 +59,10 @@ flowchart LR
 
 Web page: a Weather / Air quality switcher at the top swaps the main column between current conditions, the next 24 hours, the 10-day list, alerts, and air-quality detail. Weather shows the radar map beside the forecast. Air quality shows an AirNow GRIB2 AQI heatmap (about 10 km cells from the 2.5 km national grid) on the same basemap, with small ring markers for AirNow's monitor stations (a popover names the site, AQI, pollutant, and observed time) when a key is set, an hour timeline for the hours Coldfront archived itself (with Play/Pause and 1× / 2× / 4× speed that loop those archived hours once two or more exist), a Now / Today / Tomorrow / Daily max grid control that also follows a day picked in the daily-peak list, and prefers AirNow current observations for the headline AQI when a monitor answers. Pollutants AirNow omits keep Open-Meteo current values. Hourly and daily air peaks stay on the Open-Meteo model. Up to three alerts show, or "No active alerts" when the list is empty. Applet popup: tabbed Current, Radar, Hourly, and 10-day views, with Refresh, Air & allergies, Settings, and Alerts from the header. Up to three alerts show in the Alerts view. The applet keeps Open-Meteo for air quality and adds an Atmospore pollen forecast under it in the Air & allergies view.
 
+## No shared backend
+
+The applet calls upstream hosts itself. Routing the applet's requests through the web Worker would mean pooling the deployment keys across every user, or forwarding each user's key to the Worker. Per-user keys scale with users; one deployment key is shared, and Atmospore allows 100 calls a day per key. The applet also has to keep working when coldfront.fyi is down or being deployed. A public Worker route cannot prove that a request came from the applet, because the applet source is public. Shared rules travel through `fixtures/contract.json`, so they do not need a server.
+
 ## Shared rules
 
 Change a shared rule in Rust, TypeScript, and `fixtures/contract.json` in one change. Both contract tests load the same fixtures. See [Contract lock](reference.md#contract-lock) for the full rule table.

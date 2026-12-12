@@ -3482,12 +3482,12 @@ mod tests {
         PollenState, advance_radar_tick_allowed, allow_radar_zoom_fallbacks, apply_air_failed,
         apply_air_ready, apply_atmospore_key_draft, apply_frame_slider_scrub,
         apply_maptiler_key_draft, apply_motion_settings_playback, apply_popup_dismissed,
-        apply_toggle_play, cache_absorb_allowed,
-        clear_api_key_draft, format_panel_temperature, lookback_clears_playback_wait,
-        maptiler_key_change_needs_reload, merge_lookback_offsets, next_playback_step,
-        playback_advance_during_gesture, playback_advance_tick, popup_live_settings,
-        prefetch_absorb_allowed, relief_orbit_paint_due, revalidate_ready_offsets,
-        should_adopt_shown_offset, stalled_pending_offset, wait_blocking_pending_offset,
+        apply_toggle_play, cache_absorb_allowed, clear_api_key_draft, format_panel_temperature,
+        lookback_clears_playback_wait, maptiler_key_change_needs_reload, merge_lookback_offsets,
+        next_playback_step, playback_advance_during_gesture, playback_advance_tick,
+        popup_live_settings, prefetch_absorb_allowed, relief_orbit_paint_due,
+        revalidate_ready_offsets, should_adopt_shown_offset, stalled_pending_offset,
+        wait_blocking_pending_offset,
     };
     use crate::config::Config;
 

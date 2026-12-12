@@ -10,6 +10,7 @@ save-location = Save
 save-zip = Save
 searching-cities = Searching cities…
 save-key = Save key
+clear-key = Clear
 feels-like = Feels like
 wind = Wind
 humidity = Humidity

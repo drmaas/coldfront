@@ -316,6 +316,7 @@ pub enum Message {
     PickGeocode(usize),
     KeyDraft(String),
     SaveKey,
+    ClearMaptilerKey,
     ToggleOsm(bool),
     SelectTab(PopupTab),
     TabActivated(segmented_button::Entity),
@@ -393,6 +394,7 @@ pub enum Message {
     OpenAtmospore,
     AtmosporeKeyDraft(String),
     SaveAtmosporeKey,
+    ClearAtmosporeKey,
     MapReady {
         generation: u64,
         cache_epoch: u64,
@@ -735,15 +737,10 @@ impl cosmic::Application for AppModel {
                     .spawn();
             }
             Message::AtmosporeKeyDraft(value) => self.atmospore_key_draft = value,
-            Message::SaveAtmosporeKey => {
-                let key = self.atmospore_key_draft.trim().to_string();
-                if self.config.atmospore_api_key == key {
-                    return Task::none();
-                }
-                self.config.atmospore_api_key = key;
-                config::save(&self.config);
-                self.pollen.reset();
-                return self.load_pollen_if_stale();
+            Message::SaveAtmosporeKey => return self.commit_atmospore_key(),
+            Message::ClearAtmosporeKey => {
+                clear_api_key_draft(&mut self.atmospore_key_draft);
+                return self.commit_atmospore_key();
             }
             Message::ZipDraft(value) => {
                 self.zip_draft = value;
@@ -814,12 +811,10 @@ impl cosmic::Application for AppModel {
                 return self.start_weather_load(true);
             }
             Message::KeyDraft(value) => self.key_draft = value,
-            Message::SaveKey => {
-                self.config.maptiler_api_key = self.key_draft.trim().to_string();
-                config::save(&self.config);
-                if self.radar_opened {
-                    return self.reload_map(true);
-                }
+            Message::SaveKey => return self.commit_maptiler_key(),
+            Message::ClearMaptilerKey => {
+                clear_api_key_draft(&mut self.key_draft);
+                return self.commit_maptiler_key();
             }
             Message::ToggleOsm(enabled) => {
                 self.config.allow_osm_basemap = enabled;
@@ -1336,6 +1331,26 @@ impl cosmic::Application for AppModel {
 }
 
 impl AppModel {
+    fn commit_maptiler_key(&mut self) -> Task<cosmic::Action<Message>> {
+        apply_maptiler_key_draft(&mut self.config, &self.key_draft);
+        config::save(&self.config);
+        if maptiler_key_change_needs_reload(self.radar_opened) {
+            return self.reload_map(true);
+        }
+        Task::none()
+    }
+
+    fn commit_atmospore_key(&mut self) -> Task<cosmic::Action<Message>> {
+        if apply_atmospore_key_draft(&mut self.config, &self.atmospore_key_draft)
+            == AtmosporeKeySave::Unchanged
+        {
+            return Task::none();
+        }
+        config::save(&self.config);
+        self.pollen.reset();
+        self.load_pollen_if_stale()
+    }
+
     fn toggle_popup(&mut self) -> Task<cosmic::Action<Message>> {
         if let Some(id) = self.popup.take() {
             self.radar_expanded = false;
@@ -3278,6 +3293,38 @@ pub(crate) fn apply_popup_dismissed(playback_wait_started: &mut Option<Instant>)
     clear_playback_wait_clock(playback_wait_started);
 }
 
+pub(crate) fn apply_maptiler_key_draft(config: &mut Config, key_draft: &str) {
+    config.maptiler_api_key = key_draft.trim().to_string();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AtmosporeKeySave {
+    Unchanged,
+    Saved,
+}
+
+pub(crate) fn apply_atmospore_key_draft(
+    config: &mut Config,
+    atmospore_key_draft: &str,
+) -> AtmosporeKeySave {
+    let key = atmospore_key_draft.trim().to_string();
+    if config.atmospore_api_key == key {
+        AtmosporeKeySave::Unchanged
+    } else {
+        config.atmospore_api_key = key;
+        AtmosporeKeySave::Saved
+    }
+}
+
+pub(crate) fn clear_api_key_draft(draft: &mut String) {
+    draft.clear();
+}
+
+#[must_use]
+pub(crate) fn maptiler_key_change_needs_reload(radar_opened: bool) -> bool {
+    radar_opened
+}
+
 #[must_use]
 pub(crate) fn advance_radar_tick_allowed(
     popup_open: bool,
@@ -3431,19 +3478,53 @@ mod tests {
     use coldfront_core::{AirDay, AirQuality, AirReading, PollenBand, PollenDay, PollenForecast};
 
     use super::{
-        GESTURE_FRAME, MAP_SETTLE, PlaybackStep, PollenKey, PollenRequest, PollenState,
-        advance_radar_tick_allowed, allow_radar_zoom_fallbacks, apply_air_failed, apply_air_ready,
-        apply_frame_slider_scrub, apply_motion_settings_playback, apply_popup_dismissed,
-        apply_toggle_play, cache_absorb_allowed, format_panel_temperature,
-        lookback_clears_playback_wait, merge_lookback_offsets, next_playback_step,
+        AtmosporeKeySave, GESTURE_FRAME, MAP_SETTLE, PlaybackStep, PollenKey, PollenRequest,
+        PollenState, advance_radar_tick_allowed, allow_radar_zoom_fallbacks, apply_air_failed,
+        apply_air_ready, apply_atmospore_key_draft, apply_frame_slider_scrub,
+        apply_maptiler_key_draft, apply_motion_settings_playback, apply_popup_dismissed,
+        apply_toggle_play, cache_absorb_allowed,
+        clear_api_key_draft, format_panel_temperature, lookback_clears_playback_wait,
+        maptiler_key_change_needs_reload, merge_lookback_offsets, next_playback_step,
         playback_advance_during_gesture, playback_advance_tick, popup_live_settings,
         prefetch_absorb_allowed, relief_orbit_paint_due, revalidate_ready_offsets,
         should_adopt_shown_offset, stalled_pending_offset, wait_blocking_pending_offset,
     };
+    use crate::config::Config;
 
     #[test]
     fn popup_live_settings_leaves_blur_unset() {
         assert_eq!(popup_live_settings().blur, None);
+    }
+
+    #[test]
+    fn clear_maptiler_key_draft_empties_config_and_can_reload_map() {
+        let mut config = Config {
+            maptiler_api_key: "stored".into(),
+            ..Config::default()
+        };
+        let mut draft = "typed".into();
+        clear_api_key_draft(&mut draft);
+        apply_maptiler_key_draft(&mut config, &draft);
+        assert!(draft.is_empty());
+        assert!(config.maptiler_api_key.is_empty());
+        assert!(maptiler_key_change_needs_reload(true));
+        assert!(!maptiler_key_change_needs_reload(false));
+    }
+
+    #[test]
+    fn clear_atmospore_key_draft_empties_config_and_triggers_pollen_reload() {
+        let mut config = Config {
+            atmospore_api_key: "stored".into(),
+            ..Config::default()
+        };
+        let mut draft = "typed".into();
+        clear_api_key_draft(&mut draft);
+        let save = apply_atmospore_key_draft(&mut config, &draft);
+        assert_eq!(save, AtmosporeKeySave::Saved);
+        assert!(config.atmospore_api_key.is_empty());
+
+        let again = apply_atmospore_key_draft(&mut config, &draft);
+        assert_eq!(again, AtmosporeKeySave::Unchanged);
     }
 
     #[test]

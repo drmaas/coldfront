@@ -1426,6 +1426,7 @@ fn settings_tab(app: &AppModel) -> Element<'_, Message> {
         .on_submit(|_| Message::SaveZip)
         .width(Length::Fill);
     let key = widget::text_input(fl!("maptiler-placeholder"), &app.key_draft)
+        .password()
         .on_input(Message::KeyDraft)
         .on_submit(|_| Message::SaveKey)
         .width(Length::Fill);
@@ -1466,7 +1467,10 @@ fn settings_tab(app: &AppModel) -> Element<'_, Message> {
                 .spacing(spacing.space_xs)
                 .width(Length::Fill)
                 .push(key)
-                .push(widget::button::standard(fl!("save-key")).on_press(Message::SaveKey)),
+                .push(widget::button::standard(fl!("save-key")).on_press(Message::SaveKey))
+                .push(
+                    widget::button::standard(fl!("clear-key")).on_press(Message::ClearMaptilerKey),
+                ),
         )
         .push(widget::text::caption(fl!("atmospore-key")))
         .push(
@@ -1475,12 +1479,14 @@ fn settings_tab(app: &AppModel) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .push(
                     widget::text_input(fl!("atmospore-placeholder"), &app.atmospore_key_draft)
+                        .password()
                         .on_input(Message::AtmosporeKeyDraft)
                         .on_submit(|_| Message::SaveAtmosporeKey)
                         .width(Length::Fill),
                 )
+                .push(widget::button::standard(fl!("save-key")).on_press(Message::SaveAtmosporeKey))
                 .push(
-                    widget::button::standard(fl!("save-key")).on_press(Message::SaveAtmosporeKey),
+                    widget::button::standard(fl!("clear-key")).on_press(Message::ClearAtmosporeKey),
                 ),
         )
         .push(widget::settings::item(

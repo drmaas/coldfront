@@ -1124,6 +1124,9 @@ impl cosmic::Application for AppModel {
                 let pollen = self.load_pollen_if_stale();
                 if self.active_tab == PopupTab::Radar || self.radar_opened {
                     let clear_cache = place_changed || !self.map_ready();
+                    // Radar keys carry an offset, not the scan instant, so a
+                    // same-place reload would keep old scans without this.
+                    self.invalidate_radar_tiles();
                     return Task::batch([pollen, self.reload_map(clear_cache)]);
                 }
                 return pollen;
@@ -2140,6 +2143,21 @@ impl AppModel {
             painted.height,
             painted.pixels,
         ));
+    }
+
+    /// Drop cached radar tiles and their playback state before a map reload.
+    ///
+    /// Radar tiles are cached by offset only, so a same-place reload would
+    /// reuse the old scans and never request a new scan instant. Basemap tiles
+    /// and the painted map stay.
+    fn invalidate_radar_tiles(&mut self) {
+        self.tile_cache.clear_radar();
+        // In-flight tasks hold a pre-clear cache clone and must not merge it.
+        self.tile_cache_epoch = self.tile_cache_epoch.wrapping_add(1);
+        self.tile_inflight.clear();
+        self.frames_ready.clear();
+        self.pending_offsets.clear();
+        self.playback_wait_started = None;
     }
 
     /// Fetch tiles for the current camera without blanking the shown map.

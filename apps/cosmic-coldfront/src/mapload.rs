@@ -139,6 +139,17 @@ impl TileCache {
         self.basemap_order.clear();
     }
 
+    /// Drop radar tiles and keep basemap tiles.
+    ///
+    /// Radar keys carry an offset, not the scan instant, so a cached offset
+    /// would keep an old scan forever. A same-place refresh wants the newest
+    /// scans and the same basemap.
+    pub fn clear_radar(&mut self) {
+        self.tiles
+            .retain(|key, _| !matches!(key.layer, TileLayer::Radar { .. }));
+        self.denoise_order.clear();
+    }
+
     /// Keep successful tiles from `other` without dropping entries already cached.
     ///
     /// Stale fetch tasks still contribute edge tiles when their generation no
@@ -976,5 +987,21 @@ mod tests {
             Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([2; 4]))),
         );
         assert_eq!(cache.tiles.len(), 2);
+    }
+
+    #[test]
+    fn clear_radar_keeps_basemap_tiles() {
+        let mut cache = TileCache::default();
+        cache.insert_ok(
+            basemap_key(0),
+            Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([1; 4]))),
+        );
+        cache.insert_ok(
+            radar_key(0, 0),
+            Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([2; 4]))),
+        );
+        cache.clear_radar();
+        assert!(cache.lookup(basemap_key(0)).is_some());
+        assert!(cache.lookup(radar_key(0, 0)).is_none());
     }
 }

@@ -1077,6 +1077,7 @@ dependencies = [
  "libcosmic",
  "rust-embed",
  "serde",
+ "serde_json",
  "tokio",
 ]
 

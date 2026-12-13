@@ -5,6 +5,7 @@ mod config;
 mod i18n;
 mod mapload;
 mod motion_settings;
+mod pollen_cache;
 mod radar_autoplay;
 mod stage;
 mod view;

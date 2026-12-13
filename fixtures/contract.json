@@ -360,6 +360,67 @@
       "Very Unhealthy": "Avoid outdoor activity.",
       "Hazardous": "Stay indoors and keep windows closed."
     },
+    "pollen_outlook": {
+      "cases": [
+        { "air": "Good", "pollen": "low", "line": "Outdoor air is clean and pollen is low." },
+        { "air": "Good", "pollen": "moderate", "line": "Outdoor air is clean and pollen is moderate." },
+        { "air": "Good", "pollen": "high", "line": "Outdoor air is clean but pollen is high." },
+        { "air": "Good", "pollen": "very_high", "line": "Outdoor air is clean but pollen is very high." },
+        { "air": "Moderate", "pollen": "low", "line": "Air quality is moderate and pollen is low." },
+        { "air": "Moderate", "pollen": "moderate", "line": "Air quality is moderate and pollen is moderate." },
+        { "air": "Moderate", "pollen": "high", "line": "Air quality is moderate but pollen is high." },
+        { "air": "Moderate", "pollen": "very_high", "line": "Air quality is moderate but pollen is very high." },
+        {
+          "air": "Unhealthy for Sensitive Groups",
+          "pollen": "low",
+          "line": "Air is unhealthy for sensitive groups and pollen is low."
+        },
+        {
+          "air": "Unhealthy for Sensitive Groups",
+          "pollen": "moderate",
+          "line": "Air is unhealthy for sensitive groups and pollen is moderate."
+        },
+        {
+          "air": "Unhealthy for Sensitive Groups",
+          "pollen": "high",
+          "line": "Air is unhealthy for sensitive groups and pollen is high."
+        },
+        {
+          "air": "Unhealthy for Sensitive Groups",
+          "pollen": "very_high",
+          "line": "Air is unhealthy for sensitive groups and pollen is very high."
+        },
+        { "air": "Unhealthy", "pollen": "low", "line": "Air is unhealthy and pollen is low." },
+        { "air": "Unhealthy", "pollen": "moderate", "line": "Air is unhealthy and pollen is moderate." },
+        { "air": "Unhealthy", "pollen": "high", "line": "Air is unhealthy and pollen is high." },
+        { "air": "Unhealthy", "pollen": "very_high", "line": "Air is unhealthy and pollen is very high." },
+        { "air": "Very Unhealthy", "pollen": "low", "line": "Air is very unhealthy and pollen is low." },
+        {
+          "air": "Very Unhealthy",
+          "pollen": "moderate",
+          "line": "Air is very unhealthy and pollen is moderate."
+        },
+        { "air": "Very Unhealthy", "pollen": "high", "line": "Air is very unhealthy and pollen is high." },
+        {
+          "air": "Very Unhealthy",
+          "pollen": "very_high",
+          "line": "Air is very unhealthy and pollen is very high."
+        },
+        { "air": "Hazardous", "pollen": "low", "line": "Air is hazardous and pollen is low." },
+        { "air": "Hazardous", "pollen": "moderate", "line": "Air is hazardous and pollen is moderate." },
+        { "air": "Hazardous", "pollen": "high", "line": "Air is hazardous and pollen is high." },
+        { "air": "Hazardous", "pollen": "very_high", "line": "Air is hazardous and pollen is very high." }
+      ],
+      "pollen_unavailable": [
+        { "air": "Good" },
+        { "air": "Moderate" },
+        { "air": "Unhealthy for Sensitive Groups" },
+        { "air": "Unhealthy" },
+        { "air": "Very Unhealthy" },
+        { "air": "Hazardous" }
+      ],
+      "air_unavailable": ["low", "moderate", "high", "very_high"]
+    },
     "hourly_next24": {
       "anchor": "2026-11-17T16:45",
       "hourly": [

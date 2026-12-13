@@ -63,6 +63,17 @@ impl PollenBand {
         }
     }
 
+    /// Lowercase level word used in the combined air–pollen outlook sentence.
+    #[must_use]
+    pub fn outlook_level(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Moderate => "moderate",
+            Self::High => "high",
+            Self::VeryHigh => "very high",
+        }
+    }
+
     /// Short guidance line for the band.
     #[must_use]
     pub fn advice(self) -> &'static str {

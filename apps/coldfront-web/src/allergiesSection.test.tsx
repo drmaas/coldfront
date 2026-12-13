@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { aqiOneliner, pollenAdvice } from "../lib/domain";
 import { AllergiesSection } from "./AllergiesSection";
 import { parsePollen, type PollenForecast, type PollenStatus } from "../lib/pollen";
 import { createMemoryEdgeCache, proxyApi } from "../lib/server/proxy";
@@ -27,13 +28,23 @@ function forecast(): PollenForecast {
   return parsePollen(JSON.parse(upstreamBody()));
 }
 
-function render(status: PollenStatus, data: PollenForecast | null, today = "2026-12-11") {
+function render(
+  status: PollenStatus,
+  data: PollenForecast | null,
+  today = "2026-12-11",
+  air: {
+    category: "Good" | null;
+    unavailable?: boolean;
+  } = { category: "Good" },
+) {
   return renderToStaticMarkup(
     <AllergiesSection
       forecast={data}
       status={status}
       placeLabel="Hudson, WI 54016"
       today={today}
+      airCategory={air.category}
+      airUnavailable={air.unavailable ?? false}
     />,
   );
 }
@@ -43,6 +54,33 @@ afterEach(() => {
 });
 
 describe("AllergiesSection", () => {
+  it("shows the combined outlook when air and pollen are both known", () => {
+    const html = render("ready", forecast(), "2026-12-11", { category: "Good" });
+    expect(html).toContain("Outdoor air is clean and pollen is moderate.");
+    expect(html).toContain("Pollen is moderate. Sensitive people may get symptoms.");
+  });
+
+  it("falls back to the air verdict when pollen is unavailable", () => {
+    const html = render("quota", null, "2026-12-11", { category: "Good" });
+    expect(html).toContain(aqiOneliner("Good"));
+    expect(html).toContain("Daily pollen limit reached.");
+  });
+
+  it("shows the air oneliner on a pollen error when air is known", () => {
+    const html = render("error", null, "2026-12-11", { category: "Good" });
+    expect(html).toContain(aqiOneliner("Good"));
+    expect(html).toContain("Pollen forecast is unavailable right now.");
+    expect(html).toContain('class="air-pollen-outlook"');
+  });
+
+  it("does not repeat pollen advice in the outlook when air is unavailable", () => {
+    const data = forecast();
+    const advice = pollenAdvice("moderate");
+    const html = render("ready", data, "2026-12-11", { category: null, unavailable: true });
+    expect(html).not.toContain('class="air-pollen-outlook"');
+    expect(html.split(advice).length - 1).toBe(1);
+  });
+
   it("shows a loading line, not Unavailable, while pollen loads", () => {
     const html = render("loading", null);
     expect(html).toContain("Loading pollen forecast…");

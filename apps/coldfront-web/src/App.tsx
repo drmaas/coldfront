@@ -459,6 +459,8 @@ function ForecastBody({
               status={pollenStatus}
               placeLabel={placeLine}
               today={forecast.current.time.slice(0, 10)}
+              airCategory={airCategory}
+              airUnavailable={data.airUnavailable}
             />
           </section>
         )}

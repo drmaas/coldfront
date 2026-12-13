@@ -200,6 +200,56 @@ export function aqiOneliner(category: AqiCategoryName, sensitive = false): strin
   }
 }
 
+function airPollenPhrase(category: AqiCategoryName): string {
+  switch (category) {
+    case "Good":
+      return "Outdoor air is clean";
+    case "Moderate":
+      return "Air quality is moderate";
+    case "Unhealthy for Sensitive Groups":
+      return "Air is unhealthy for sensitive groups";
+    case "Unhealthy":
+      return "Air is unhealthy";
+    case "Very Unhealthy":
+      return "Air is very unhealthy";
+    default:
+      return "Air is hazardous";
+  }
+}
+
+function airPollenConnector(category: AqiCategoryName, pollen: PollenBand): "and" | "but" {
+  const cleanAir = category === "Good" || category === "Moderate";
+  const highPollen = pollen === "high" || pollen === "very_high";
+  return cleanAir && highPollen ? "but" : "and";
+}
+
+function airPollenOutlookLevel(band: PollenBand): string {
+  switch (band) {
+    case "low":
+      return "low";
+    case "moderate":
+      return "moderate";
+    case "high":
+      return "high";
+    default:
+      return "very high";
+  }
+}
+
+/** One-day outlook naming air quality and pollen when both are known. */
+export function airPollenOutlook(
+  air: AqiCategoryName | null,
+  pollen: PollenBand | null,
+): string | null {
+  if (air !== null && pollen !== null) {
+    const connector = airPollenConnector(air, pollen);
+    return `${airPollenPhrase(air)} ${connector} pollen is ${airPollenOutlookLevel(pollen)}.`;
+  }
+  if (air !== null) return aqiOneliner(air);
+  if (pollen !== null) return pollenAdvice(pollen);
+  return null;
+}
+
 export type PollenBand = "low" | "moderate" | "high" | "very_high";
 export type PollenType = "tree" | "grass" | "weed";
 

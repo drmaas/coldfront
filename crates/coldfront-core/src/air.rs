@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::error::Error;
+use crate::pollen::PollenBand;
 use crate::units::round_half_away_from_zero;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -123,6 +124,100 @@ pub fn aqi_oneliner(category: AqiCategory, sensitive: bool) -> &'static str {
         AqiCategory::Unhealthy => "Everyone should cut back on long outdoor exertion.",
         AqiCategory::VeryUnhealthy => "Avoid outdoor activity.",
         AqiCategory::Hazardous => "Stay indoors and keep windows closed.",
+    }
+}
+
+/// Pieces of the combined air–pollen outlook for Fluent assembly in the applet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AirPollenOutlookParts {
+    pub air: AirPollenOutlookAir,
+    pub connector: AirPollenConnector,
+    pub pollen: PollenBand,
+}
+
+/// Opening clause of the combined outlook, before the connector and pollen level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirPollenOutlookAir {
+    GoodClean,
+    Moderate,
+    UnhealthySensitive,
+    Unhealthy,
+    VeryUnhealthy,
+    Hazardous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirPollenConnector {
+    And,
+    But,
+}
+
+/// One-day outlook naming air quality and pollen when both are known.
+///
+/// When pollen is absent, falls back to [`aqi_oneliner`]. When air is absent,
+/// falls back to [`PollenBand::advice`].
+#[must_use]
+pub fn air_pollen_outlook(air: Option<AqiCategory>, pollen: Option<PollenBand>) -> Option<String> {
+    match (air, pollen) {
+        (Some(air_cat), Some(pollen_band)) => Some(air_pollen_outlook_line(air_cat, pollen_band)),
+        (Some(air_cat), None) => Some(aqi_oneliner(air_cat, false).to_string()),
+        (None, Some(pollen_band)) => Some(pollen_band.advice().to_string()),
+        (None, None) => None,
+    }
+}
+
+/// Builds fluent-ready parts for a combined outlook.
+#[must_use]
+pub fn air_pollen_outlook_parts(air: AqiCategory, pollen: PollenBand) -> AirPollenOutlookParts {
+    AirPollenOutlookParts {
+        air: air_pollen_outlook_air(air),
+        connector: air_pollen_connector(air, pollen),
+        pollen,
+    }
+}
+
+#[must_use]
+fn air_pollen_outlook_line(air: AqiCategory, pollen: PollenBand) -> String {
+    let air_phrase = air_pollen_phrase(air);
+    let connector = match air_pollen_connector(air, pollen) {
+        AirPollenConnector::And => "and",
+        AirPollenConnector::But => "but",
+    };
+    format!(
+        "{air_phrase} {connector} pollen is {}.",
+        pollen.outlook_level()
+    )
+}
+
+fn air_pollen_outlook_air(air: AqiCategory) -> AirPollenOutlookAir {
+    match air {
+        AqiCategory::Good => AirPollenOutlookAir::GoodClean,
+        AqiCategory::Moderate => AirPollenOutlookAir::Moderate,
+        AqiCategory::UnhealthySensitive => AirPollenOutlookAir::UnhealthySensitive,
+        AqiCategory::Unhealthy => AirPollenOutlookAir::Unhealthy,
+        AqiCategory::VeryUnhealthy => AirPollenOutlookAir::VeryUnhealthy,
+        AqiCategory::Hazardous => AirPollenOutlookAir::Hazardous,
+    }
+}
+
+fn air_pollen_connector(air: AqiCategory, pollen: PollenBand) -> AirPollenConnector {
+    let clean_air = matches!(air, AqiCategory::Good | AqiCategory::Moderate);
+    let high_pollen = matches!(pollen, PollenBand::High | PollenBand::VeryHigh);
+    if clean_air && high_pollen {
+        AirPollenConnector::But
+    } else {
+        AirPollenConnector::And
+    }
+}
+
+fn air_pollen_phrase(air: AqiCategory) -> &'static str {
+    match air {
+        AqiCategory::Good => "Outdoor air is clean",
+        AqiCategory::Moderate => "Air quality is moderate",
+        AqiCategory::UnhealthySensitive => "Air is unhealthy for sensitive groups",
+        AqiCategory::Unhealthy => "Air is unhealthy",
+        AqiCategory::VeryUnhealthy => "Air is very unhealthy",
+        AqiCategory::Hazardous => "Air is hazardous",
     }
 }
 
@@ -393,6 +488,24 @@ mod tests {
         assert_eq!(round_aqi(Some(-1.0)), None);
         assert_eq!(round_aqi(Some(f64::NAN)), None);
         assert_eq!(round_aqi(Some(f64::INFINITY)), None);
+    }
+
+    #[test]
+    fn air_pollen_outlook_contrasts_clean_air_with_high_pollen() {
+        use crate::pollen::PollenBand;
+
+        assert_eq!(
+            air_pollen_outlook(Some(AqiCategory::Good), Some(PollenBand::High)),
+            Some("Outdoor air is clean but pollen is high.".to_string())
+        );
+        assert_eq!(
+            air_pollen_outlook(Some(AqiCategory::Good), None),
+            Some(aqi_oneliner(AqiCategory::Good, false).to_string())
+        );
+        assert_eq!(
+            air_pollen_outlook(None, Some(PollenBand::High)),
+            Some(PollenBand::High.advice().to_string())
+        );
     }
 
     #[test]

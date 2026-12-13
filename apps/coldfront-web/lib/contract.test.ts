@@ -29,6 +29,7 @@ import {
   airHourlyNext24,
   airQualityUrl,
   aqiCategory,
+  airPollenOutlook,
   aqiOneliner,
   pollenAdvice,
   pollenBand,
@@ -214,6 +215,11 @@ const contract = fixture("contract.json") as {
       count: number;
     };
     oneliners: Record<string, string>;
+    pollen_outlook: {
+      cases: Array<{ air: string; pollen: string; line: string }>;
+      pollen_unavailable: Array<{ air: string }>;
+      air_unavailable: string[];
+    };
     parse: {
       current_aqi: number;
       current_category: string;
@@ -479,6 +485,27 @@ describe("shared fixtures", () => {
     );
 
     expect(aqiOneliner("Good")).toBe(air.oneliners.Good);
+
+    const pollenOutlook = air.pollen_outlook as {
+      cases: Array<{ air: string; pollen: string; line: string }>;
+      pollen_unavailable: Array<{ air: string }>;
+      air_unavailable: string[];
+    };
+    for (const row of pollenOutlook.cases) {
+      expect(
+        airPollenOutlook(row.air as import("./domain").AqiCategoryName, row.pollen as import("./domain").PollenBand),
+      ).toBe(row.line);
+    }
+    for (const row of pollenOutlook.pollen_unavailable) {
+      expect(airPollenOutlook(row.air as import("./domain").AqiCategoryName, null)).toBe(
+        air.oneliners[row.air],
+      );
+    }
+    for (const band of pollenOutlook.air_unavailable) {
+      expect(airPollenOutlook(null, band as import("./domain").PollenBand)).toBe(
+        contract.pollen.bands.find((entry) => entry.id === band)?.advice,
+      );
+    }
 
     expect(airHourAnchorHour("2026-11-17T16:45")).toBe("2026-11-17T16:00");
 

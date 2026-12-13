@@ -11,19 +11,20 @@ use coldfront_core::forecast::{Current, Forecast, Hour};
 use coldfront_core::pollen::{PollenBand, PollenSpecies, PollenType};
 use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, PLAYBACK_PENDING_STALL_MS, RadarLookback, RadarSpeed, RouteTarget,
-    air_daily_peaks, air_hourly_next24, air_quality_url, applet_radar_frames_at,
-    applet_radar_frames_for, applet_radar_interval_ms, aqi_category, aqi_oneliner, band_height,
-    chart_points, cloud_cover_category, compass_direction_16, current_display_condition,
-    day_header_label, day_label, day_list_label, daytime_display_condition, daytime_summary,
-    describe, display_icon, display_temperature, display_wind_mph, dominant_pollutant,
-    fit_ortho_half_extents, forecast_url, format_as_of, format_clock_time, format_pollen_grains,
-    format_radar_clock, hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup,
-    lat_lon_to_tile, location_path, next_hours, nighttime_summary, parse_air_quality, parse_alerts,
-    parse_geocode_search, parse_open_meteo, parse_pollen, parse_route_path, parse_zippopotam,
-    place_from_geocode_hit, pollen_band, pollen_species_has_signal, pollen_url, pollen_worst_band,
-    range_placement, round_air_coordinates, round_aqi, round_half_away_from_zero,
-    round_pollen_grains, tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for,
-    web_radar_interval_ms, wind_vane_rotation_degrees,
+    air_daily_peaks, air_hourly_next24, air_pollen_outlook, air_quality_url,
+    applet_radar_frames_at, applet_radar_frames_for, applet_radar_interval_ms, aqi_category,
+    aqi_oneliner, band_height, chart_points, cloud_cover_category, compass_direction_16,
+    current_display_condition, day_header_label, day_label, day_list_label,
+    daytime_display_condition, daytime_summary, describe, display_icon, display_temperature,
+    display_wind_mph, dominant_pollutant, fit_ortho_half_extents, forecast_url, format_as_of,
+    format_clock_time, format_pollen_grains, format_radar_clock, hour_display_condition,
+    hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours,
+    nighttime_summary, parse_air_quality, parse_alerts, parse_geocode_search, parse_open_meteo,
+    parse_pollen, parse_route_path, parse_zippopotam, place_from_geocode_hit, pollen_band,
+    pollen_species_has_signal, pollen_url, pollen_worst_band, range_placement,
+    round_air_coordinates, round_aqi, round_half_away_from_zero, round_pollen_grains,
+    tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
+    wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -1005,6 +1006,58 @@ fn air_quality_rules_match_the_contract() {
             _ => panic!("unknown category"),
         };
         assert_eq!(aqi_oneliner(category, false), line.as_str().unwrap());
+    }
+
+    let outlook = air["pollen_outlook"].as_object().unwrap();
+    for case in outlook["cases"].as_array().unwrap() {
+        let air_cat = match case["air"].as_str().unwrap() {
+            "Good" => aqi_category(0),
+            "Moderate" => aqi_category(51),
+            "Unhealthy for Sensitive Groups" => aqi_category(101),
+            "Unhealthy" => aqi_category(151),
+            "Very Unhealthy" => aqi_category(201),
+            "Hazardous" => aqi_category(301),
+            other => panic!("unknown air category {other}"),
+        };
+        let pollen_id = case["pollen"].as_str().unwrap();
+        let pollen_band =
+            pollen_band(pollen_id).unwrap_or_else(|| panic!("unknown pollen {pollen_id}"));
+        assert_eq!(
+            air_pollen_outlook(Some(air_cat), Some(pollen_band)),
+            Some(case["line"].as_str().unwrap().to_string())
+        );
+    }
+    for row in outlook["pollen_unavailable"].as_array().unwrap() {
+        let name = row["air"].as_str().unwrap();
+        let air_cat = match name {
+            "Good" => aqi_category(0),
+            "Moderate" => aqi_category(51),
+            "Unhealthy for Sensitive Groups" => aqi_category(101),
+            "Unhealthy" => aqi_category(151),
+            "Very Unhealthy" => aqi_category(201),
+            "Hazardous" => aqi_category(301),
+            other => panic!("unknown air category {other}"),
+        };
+        assert_eq!(
+            air_pollen_outlook(Some(air_cat), None),
+            Some(air["oneliners"][name].as_str().unwrap().to_string())
+        );
+    }
+    for pollen_id in outlook["air_unavailable"].as_array().unwrap() {
+        let pollen_id = pollen_id.as_str().unwrap();
+        let pollen_band =
+            pollen_band(pollen_id).unwrap_or_else(|| panic!("unknown pollen {pollen_id}"));
+        let advice = contract["pollen"]["bands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"].as_str() == Some(pollen_id))
+            .and_then(|row| row["advice"].as_str())
+            .unwrap_or_else(|| panic!("missing pollen advice for {pollen_id}"));
+        assert_eq!(
+            air_pollen_outlook(None, Some(pollen_band)),
+            Some(advice.to_string())
+        );
     }
 
     let parsed_air = parse_air_quality(&fixture("open-meteo-air-55115.json")).expect("parse air");

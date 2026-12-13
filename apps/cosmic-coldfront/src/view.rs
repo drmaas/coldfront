@@ -16,8 +16,9 @@ use cosmic::widget;
 use cosmic::widget::svg;
 
 use coldfront_core::{
-    Day, Forecast, POLLUTANTS, Place, PollenBand, PollenDay, PollenForecast, PollenSpecies,
-    SnapshotTransform, aqi_category, aqi_oneliner, chart_points, current_display_condition,
+    AirPollenConnector, AirPollenOutlookAir, AqiCategory, Day, Forecast, POLLUTANTS, Place,
+    PollenBand, PollenDay, PollenForecast, PollenSpecies, SnapshotTransform,
+    air_pollen_outlook_parts, aqi_category, aqi_oneliner, chart_points, current_display_condition,
     day_header_label, day_label, day_list_label, daytime_display_condition, daytime_summary,
     daytime_wind_direction_degrees, display_icon_for_condition, display_temperature,
     dominant_pollutant, format_air_caption, format_as_of, format_clock_time, format_geocode_label,
@@ -546,7 +547,25 @@ fn air_tab(app: &AppModel) -> Element<'_, Message> {
             } else {
                 col = col.push(widget::text::caption(fl!("air-model")));
             }
-            col = col.push(widget::text::body(aqi_oneliner(category, false)));
+            let pollen_band = app
+                .pollen
+                .forecast
+                .as_ref()
+                .and_then(|forecast| forecast.days.first())
+                .and_then(PollenDay::worst_band);
+            let pollen_blocks_air_oneliner = app.pollen.forecast.is_none()
+                && matches!(
+                    app.pollen.request,
+                    PollenRequest::NoKey | PollenRequest::Quota | PollenRequest::Error
+                );
+            if let Some(band) = pollen_band {
+                col = col.push(widget::text::body(aqi_oneliner(category, false)));
+                col = col.push(widget::text::body(fl_air_pollen_outlook(category, band)));
+            } else if pollen_blocks_air_oneliner {
+                col = col.push(widget::text::body(fl_air_oneliner(category)));
+            } else {
+                col = col.push(widget::text::body(aqi_oneliner(category, false)));
+            }
         }
         if let Some(current) = &air.current {
             col = col.push(pollutant_pairs(current));
@@ -574,6 +593,45 @@ fn air_tab(app: &AppModel) -> Element<'_, Message> {
     col = col.push(widget::divider::horizontal::default());
     col = col.push(pollen_section(app));
     col.into()
+}
+
+fn fl_air_oneliner(category: AqiCategory) -> String {
+    match category {
+        AqiCategory::Good => fl!("air-oneliner-good"),
+        AqiCategory::Moderate => fl!("air-oneliner-moderate"),
+        AqiCategory::UnhealthySensitive => fl!("air-oneliner-unhealthy-sensitive"),
+        AqiCategory::Unhealthy => fl!("air-oneliner-unhealthy"),
+        AqiCategory::VeryUnhealthy => fl!("air-oneliner-very-unhealthy"),
+        AqiCategory::Hazardous => fl!("air-oneliner-hazardous"),
+    }
+}
+
+fn fl_air_pollen_outlook(air: AqiCategory, pollen: PollenBand) -> String {
+    let parts = air_pollen_outlook_parts(air, pollen);
+    let air_phrase = match parts.air {
+        AirPollenOutlookAir::GoodClean => fl!("air-pollen-phrase-good"),
+        AirPollenOutlookAir::Moderate => fl!("air-pollen-phrase-moderate"),
+        AirPollenOutlookAir::UnhealthySensitive => fl!("air-pollen-phrase-unhealthy-sensitive"),
+        AirPollenOutlookAir::Unhealthy => fl!("air-pollen-phrase-unhealthy"),
+        AirPollenOutlookAir::VeryUnhealthy => fl!("air-pollen-phrase-very-unhealthy"),
+        AirPollenOutlookAir::Hazardous => fl!("air-pollen-phrase-hazardous"),
+    };
+    let connector = match parts.connector {
+        AirPollenConnector::And => fl!("air-pollen-connector-and"),
+        AirPollenConnector::But => fl!("air-pollen-connector-but"),
+    };
+    let level = match parts.pollen {
+        PollenBand::Low => fl!("air-pollen-level-low"),
+        PollenBand::Moderate => fl!("air-pollen-level-moderate"),
+        PollenBand::High => fl!("air-pollen-level-high"),
+        PollenBand::VeryHigh => fl!("air-pollen-level-very-high"),
+    };
+    fl!(
+        "air-pollen-outlook",
+        air = air_phrase,
+        connector = connector,
+        level = level
+    )
 }
 
 /// Pollen forecast under air quality. Regional model, one reading per place.

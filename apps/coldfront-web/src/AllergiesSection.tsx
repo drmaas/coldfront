@@ -1,7 +1,9 @@
 import {
   ATMOSPORE_HOME,
+  airPollenOutlook,
   dayLabel,
   pollenAdvice,
+  type AqiCategoryName,
   pollenBandLabel,
   pollenSpeciesHasSignal,
   pollenSwatchRgb,
@@ -15,17 +17,31 @@ export function AllergiesSection({
   status,
   placeLabel,
   today,
+  airCategory = null,
+  airUnavailable = false,
 }: {
   forecast: PollenForecast | null;
   status: PollenStatus;
   placeLabel: string;
   /** Local date from the weather forecast. Pollen days start at 00:00 UTC. */
   today: string;
+  airCategory?: AqiCategoryName | null;
+  airUnavailable?: boolean;
 }) {
+  const airForOutlook =
+    airUnavailable || airCategory === null ? null : airCategory;
+  const pollenForOutlook =
+    status === "ready" && forecast
+      ? pollenWorstBand(forecast.days[0].readings.map((reading) => reading.band))
+      : null;
+  const dayOutlook =
+    airForOutlook === null ? null : airPollenOutlook(airForOutlook, pollenForOutlook);
+
   if (status !== "ready" || !forecast) {
     const message = pollenMessage(status);
     return (
-      <section className="allergies-section" aria-label="Pollen forecast">
+      <section className="allergies-section" aria-label="Air and pollen">
+        {dayOutlook ? <p className="air-pollen-outlook">{dayOutlook}</p> : null}
         <p className="air-unavailable">{message.line}</p>
         <p className="air-unavailable-note">{message.note}</p>
       </section>
@@ -38,7 +54,8 @@ export function AllergiesSection({
   const species = current.species.filter(pollenSpeciesHasSignal);
   const quiet = current.species.filter((entry) => !pollenSpeciesHasSignal(entry));
   return (
-    <section className="allergies-section" aria-label="Pollen forecast">
+    <section className="allergies-section" aria-label="Air and pollen">
+      {dayOutlook ? <p className="air-pollen-outlook">{dayOutlook}</p> : null}
       <p className="air-model-line">{placeLabel} · Regional forecast</p>
       <div className="allergy-current">
         <p className="allergy-current-main">

@@ -327,6 +327,25 @@ a { color: inherit; text-decoration: none; }
 .allergy-band { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .allergy-value { color: var(--muted-strong); font-size: 13px; font-variant-numeric: tabular-nums; }
 .allergy-swatch { width: 12px; height: 12px; }
+.allergy-band-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 10px;
+}
+.allergy-band-strip li { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.allergy-band-swatch { display: block; height: 10px; border-radius: 999px; }
+.allergy-band-day {
+  color: var(--muted-strong);
+  font-size: 11px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.allergy-band-strip li:first-child .allergy-band-day { color: var(--fg); font-weight: 600; }
 .allergy-day-table { margin-top: 4px; }
 /* Three columns: day, the day total in the middle, then the pollen types. */
 .allergy-day-head,

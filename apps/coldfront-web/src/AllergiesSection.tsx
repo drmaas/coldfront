@@ -89,6 +89,25 @@ export function AllergiesSection({
       </div>
 
       <h3 className="air-subheading">Next 5 days</h3>
+      <ol className="allergy-band-strip" aria-label="Pollen band for the next five days">
+        {forecast.days.map((day) => (
+          <li key={day.date}>
+            <span
+              className="allergy-band-swatch"
+              style={{
+                backgroundColor: day.overall
+                  ? `rgb(${pollenSwatchRgb(day.overall).join(", ")})`
+                  : "var(--border)",
+              }}
+              aria-hidden="true"
+            />
+            <span className="allergy-band-day">{dayLabel(day.date, today)}</span>
+            <span className="visually-hidden">
+              {day.overall ? pollenBandLabel(day.overall) : "No data"}
+            </span>
+          </li>
+        ))}
+      </ol>
       <div className="allergy-day-table">
         <div className="allergy-day-head" aria-hidden="true">
           <span />

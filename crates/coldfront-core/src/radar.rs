@@ -784,7 +784,7 @@ fn compose_viewport_layers(
     if blit_basemap {
         blit_tiles(&mut image, &grid, basemap);
     }
-    blit_tiles(&mut image, &grid, radar);
+    blit_overlay_tiles(&mut image, &grid, radar);
 
     let crop_w = viewport.view_width.min(width);
     let crop_h = viewport.view_height.min(height);
@@ -828,7 +828,7 @@ pub fn compose_radar_map(
     }
     let mut image = RgbaImage::from_pixel(width, height, Rgba([213, 227, 236, 255]));
     blit_tiles(&mut image, grid, &basemap_decoded);
-    blit_tiles(&mut image, grid, &radar_decoded);
+    blit_overlay_tiles(&mut image, grid, &radar_decoded);
 
     let crop_w = 512.min(width);
     let crop_h = 340.min(height);
@@ -893,6 +893,54 @@ fn blit_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<DecodedT
             imageops::overlay(
                 image,
                 tile.as_ref(),
+                i64::from(col * TILE_SIZE),
+                i64::from(row * TILE_SIZE),
+            );
+        }
+    }
+}
+
+/// Fill that radar pixels blend onto before they cover the basemap.
+///
+/// The light fill is deliberate in both appearances. A translucent echo over a
+/// dark basemap would read darker than the same echo in light mode.
+fn overlay_base() -> Rgba<u8> {
+    map_background(false)
+}
+
+/// Resolve one radar tile's translucency against [`overlay_base`].
+///
+/// Wet pixels come out opaque, so the basemap under them cannot tint them.
+/// Clear pixels stay transparent, so the basemap still shows through.
+fn flatten_overlay_tile(tile: &RgbaImage) -> RgbaImage {
+    let base = overlay_base();
+    let mut out = tile.clone();
+    for pixel in out.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 {
+            continue;
+        }
+        for channel in 0..3 {
+            let source = u32::from(pixel[channel]);
+            let under = u32::from(base[channel]);
+            pixel[channel] = ((source * alpha + under * (255 - alpha)) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
+    out
+}
+
+fn blit_overlay_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<DecodedTile>]) {
+    for row in 0..grid.span_y {
+        for col in 0..grid.span_x {
+            let index = (row * grid.span_x + col) as usize;
+            let Some(tile) = tiles.get(index).and_then(Option::as_ref) else {
+                continue;
+            };
+            let flat = flatten_overlay_tile(tile.as_ref());
+            imageops::overlay(
+                image,
+                &flat,
                 i64::from(col * TILE_SIZE),
                 i64::from(row * TILE_SIZE),
             );
@@ -1060,6 +1108,20 @@ mod tests {
             .zoom,
             APPLET_ZOOM_MAX
         );
+    }
+
+    #[test]
+    fn radar_blends_onto_the_light_stage_fill() {
+        let mut tile = RgbaImage::from_pixel(2, 2, Rgba([0, 0, 0, 0]));
+        tile.put_pixel(0, 0, Rgba([200, 0, 0, 128]));
+        let flat = super::flatten_overlay_tile(&tile);
+        let base = map_background(false);
+        assert_eq!(flat.get_pixel(0, 0)[3], 255);
+        assert_eq!(
+            flat.get_pixel(0, 0)[0],
+            ((200 * 128 + u32::from(base[0]) * 127) / 255) as u8
+        );
+        assert_eq!(flat.get_pixel(1, 1)[3], 0);
     }
 
     #[test]

@@ -457,7 +457,8 @@ export function RadarMap({
     context.fillStyle = args.stageFill;
     context.fillRect(0, 0, view.viewWidth, view.viewHeight);
     drawPlacedTiles(context, placed, "base");
-    const drewRadar = paintRadar ? drawPlacedTiles(context, placed, "radar") : false;
+    // Echoes blend onto the light fill, so dark mode cannot dim the colours.
+    const drewRadar = paintRadar ? drawPlacedTiles(context, placed, "radar", true) : false;
     if (offsetReady) {
       if (!flatReadyRef.current) {
         flatReadyRef.current = true;

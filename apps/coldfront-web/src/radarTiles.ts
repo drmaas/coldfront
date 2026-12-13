@@ -4,6 +4,7 @@ import {
   LIVE_TILE_MARGIN,
   TILE_SIZE,
   iemTileUrl,
+  mapBackgroundCss,
   tileFallbacks,
   webMapTilePath,
 } from "../lib/domain";
@@ -42,6 +43,65 @@ export function setRadarTileGesturing(active: boolean) {
 }
 
 export type TileKind = "base" | "radar";
+
+/**
+ * Light stage fill that radar pixels blend onto.
+ *
+ * A translucent echo over a dark basemap reads darker than the same echo in
+ * light mode, so echoes resolve against this fixed fill instead.
+ */
+const OVERLAY_BASE = (() => {
+  const hex = mapBackgroundCss(false);
+  return [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16),
+  ] as const;
+})();
+
+/** Flattened copies, keyed by the decoded radar canvas they came from. */
+const flatOverlayCache = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
+
+/**
+ * Resolve radar pixels against the light stage fill.
+ *
+ * Wet pixels come out opaque, so the basemap under them cannot tint them.
+ * Clear pixels stay transparent, so the basemap still shows through.
+ */
+export function flattenOverlayPixels(image: ImageData): void {
+  const data = image.data;
+  for (let offset = 0; offset < data.length; offset += 4) {
+    const alpha = data[offset + 3] ?? 0;
+    if (alpha === 0 || alpha === 255) continue;
+    const under = 255 - alpha;
+    data[offset] = Math.round(((data[offset] ?? 0) * alpha + OVERLAY_BASE[0] * under) / 255);
+    data[offset + 1] = Math.round(
+      ((data[offset + 1] ?? 0) * alpha + OVERLAY_BASE[1] * under) / 255,
+    );
+    data[offset + 2] = Math.round(
+      ((data[offset + 2] ?? 0) * alpha + OVERLAY_BASE[2] * under) / 255,
+    );
+    data[offset + 3] = 255;
+  }
+}
+
+/** Opaque copy of a decoded radar tile; the source stays raw for Relief sampling. */
+function flattenOverlaySource(source: CanvasImageSource): CanvasImageSource {
+  if (!(source instanceof HTMLCanvasElement)) return source;
+  const hit = flatOverlayCache.get(source);
+  if (hit) return hit;
+  const canvas = document.createElement("canvas");
+  canvas.width = source.width;
+  canvas.height = source.height;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return source;
+  context.drawImage(source, 0, 0);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  flattenOverlayPixels(pixels);
+  context.putImageData(pixels, 0, 0);
+  flatOverlayCache.set(source, canvas);
+  return canvas;
+}
 
 export interface PlacedTile {
   source: CanvasImageSource | null;
@@ -409,17 +469,25 @@ export function placeCachedTiles(
   return placed;
 }
 
-/** Draw placed tiles into a 2D context already transformed to view CSS tile space. */
+/**
+ * Draw placed tiles into a 2D context already transformed to view CSS tile space.
+ *
+ * `flattenOverlay` blends radar pixels onto the light stage fill first, so a dark
+ * basemap cannot tint them. Relief sampling keeps the raw tiles.
+ */
 export function drawPlacedTiles(
   context: CanvasRenderingContext2D,
   placed: PlacedTile[],
   kind: TileKind,
+  flattenOverlay = false,
 ): boolean {
   let drew = false;
   for (const tile of placed) {
     if (tile.kind !== kind || !tile.source) continue;
+    const source =
+      flattenOverlay && tile.kind === "radar" ? flattenOverlaySource(tile.source) : tile.source;
     context.drawImage(
-      tile.source,
+      source,
       tile.sx,
       tile.sy,
       tile.sw,

@@ -76,8 +76,9 @@ const FRAME_RETRY_MS = 5 * 60 * 1000;
 /** Hold one frame for an hour, then ask for the next data hour. */
 const FRAME_MAX_AGE_MS = 60 * 60 * 1000;
 /**
- * Per-band opacity. Clean air is a wash so the basemap and its labels read
- * through; only the bands that carry a warning paint at full strength.
+ * Per-band strength of the wash. The wash blends onto the fixed light stage
+ * fill, not the basemap, so each band reads the same in both themes. Clean air
+ * stays pale; only the bands that carry a warning paint at full strength.
  */
 const FRAME_ALPHA: Record<AqiCategoryName, number> = {
   Good: 0.28,
@@ -1333,6 +1334,16 @@ function frameKey(
   return `${kind}|${pollutant}|${date ?? ""}|${hourSec ?? ""}`;
 }
 
+/** Light stage fill that painted cells blend onto; see `FRAME_ALPHA`. */
+const FRAME_BASE = (() => {
+  const hex = mapBackgroundCss(false);
+  return [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16),
+  ] as const;
+})();
+
 /** Painted AQI tiles, one byte per cell, mapped through the shared legend palette. */
 function renderFrameCanvas(frame: AirFrame): HTMLCanvasElement | null {
   const canvas = document.createElement("canvas");
@@ -1344,15 +1355,11 @@ function renderFrameCanvas(frame: AirFrame): HTMLCanvasElement | null {
   const swatches = new Uint8Array(256 * 3);
   for (let bucket = 1; bucket < 256; bucket += 1) {
     const [r, g, b] = aqiSwatchRgb(aqiCategory(aqiForBucket(bucket, frame.aqiMax)));
-    swatches[bucket * 3] = r;
-    swatches[bucket * 3 + 1] = g;
-    swatches[bucket * 3 + 2] = b;
-  }
-  const alphas = new Uint8Array(256);
-  for (let bucket = 1; bucket < 256; bucket += 1) {
-    alphas[bucket] = Math.round(
-      FRAME_ALPHA[aqiCategory(aqiForBucket(bucket, frame.aqiMax))] * 255,
-    );
+    const alpha = Math.round(FRAME_ALPHA[aqiCategory(aqiForBucket(bucket, frame.aqiMax))] * 255);
+    const under = 255 - alpha;
+    swatches[bucket * 3] = Math.round((r * alpha + FRAME_BASE[0] * under) / 255);
+    swatches[bucket * 3 + 1] = Math.round((g * alpha + FRAME_BASE[1] * under) / 255);
+    swatches[bucket * 3 + 2] = Math.round((b * alpha + FRAME_BASE[2] * under) / 255);
   }
   const data = image.data;
   for (let index = 0; index < frame.cells.length; index += 1) {
@@ -1362,7 +1369,7 @@ function renderFrameCanvas(frame: AirFrame): HTMLCanvasElement | null {
     data[offset] = swatches[bucket * 3];
     data[offset + 1] = swatches[bucket * 3 + 1];
     data[offset + 2] = swatches[bucket * 3 + 2];
-    data[offset + 3] = alphas[bucket];
+    data[offset + 3] = 255;
   }
   context.putImageData(image, 0, 0);
   return canvas;
@@ -1388,7 +1395,32 @@ function smoothFrameCanvas(source: HTMLCanvasElement | null): HTMLCanvasElement 
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
   context.drawImage(source, 0, 0, canvas.width, canvas.height);
+  flattenFrameEdges(canvas);
   return canvas;
+}
+
+/**
+ * Drop the semi-transparent rim the upscale leaves at the edge of coverage.
+ * Such a pixel would blend the band with the basemap under it, which differs by
+ * theme; resolve it against the same light fill as the cells instead.
+ */
+function flattenFrameEdges(canvas: HTMLCanvasElement): void {
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return;
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  const data = image.data;
+  for (let offset = 0; offset < data.length; offset += 4) {
+    const alpha = data[offset + 3] ?? 0;
+    if (alpha === 0 || alpha === 255) continue;
+    const under = 255 - alpha;
+    for (let channel = 0; channel < 3; channel += 1) {
+      data[offset + channel] = Math.round(
+        ((data[offset + channel] ?? 0) * alpha + FRAME_BASE[channel] * under) / 255,
+      );
+    }
+    data[offset + 3] = 255;
+  }
+  context.putImageData(image, 0, 0);
 }
 
 /** Reused layer that rows are composed into before one composite onto the map. */

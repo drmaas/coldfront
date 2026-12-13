@@ -72,6 +72,9 @@ describe("AllergiesSection", () => {
     expect(html).toContain("Weeds");
     expect(html).toContain("12.5 grains/m³");
     expect(html).toContain('aria-label="Pollen outlook for the next five days"');
+    expect(html).toContain('aria-label="Pollen band for the next five days"');
+    expect(html.match(/class="allergy-band-swatch"/g)).toHaveLength(5);
+    expect(html.match(/class="allergy-band-day"/g)).toHaveLength(5);
     expect(html.match(/class="allergy-day-name"/g)).toHaveLength(5);
     expect(html.match(/allergy-day-overall/g)).toHaveLength(5);
     expect(html).toContain('class="allergy-day-head"');

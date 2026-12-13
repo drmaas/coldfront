@@ -621,6 +621,7 @@ fn pollen_section(app: &AppModel) -> Element<'_, Message> {
         col = col.push(pollen_type_rows(today));
     }
     col = col.push(widget::text::body(fl!("pollen-next-days")));
+    col = col.push(pollen_band_strip(forecast, local_today));
     col = col.push(pollen_day_table(forecast, local_today));
     if let Some(today) = today.filter(|today| !today.species.is_empty()) {
         // A real payload can list dozens of species at zero grains. Keep the
@@ -739,6 +740,57 @@ fn pollen_type_rows(today: &PollenDay) -> Element<'static, Message> {
         col = col.push(row);
     }
     col.into()
+}
+
+/// Compact five-day band strip above the day table. Same colors as the swatches.
+fn pollen_band_strip(forecast: &PollenForecast, local_today: &str) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut strip = widget::Row::new()
+        .spacing(spacing.space_xxs)
+        .width(Length::Fill);
+    for day in forecast.days.iter().take(5) {
+        let mut column = widget::Column::new()
+            .spacing(spacing.space_xxxs)
+            .align_x(Alignment::Center)
+            .width(Length::FillPortion(1))
+            .push(pollen_band_bar(day.overall));
+        if day.overall.is_none() {
+            column = column.push(widget::text::caption(fl!("pollen-no-data")));
+        }
+        strip = strip.push(column.push(widget::text::caption(day_label(&day.date, local_today))));
+    }
+    strip.into()
+}
+
+fn pollen_band_bar(band: Option<PollenBand>) -> Element<'static, Message> {
+    let fill = band.map(PollenBand::swatch_rgb);
+    widget::container(
+        widget::Space::new()
+            .width(Length::Fill)
+            .height(Length::Fixed(8.0)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(8.0))
+    .style(move |theme: &cosmic::Theme| {
+        let color = match fill {
+            Some((red, green, blue)) => Color::from_rgb(
+                f32::from(red) / 255.0,
+                f32::from(green) / 255.0,
+                f32::from(blue) / 255.0,
+            ),
+            None => theme.cosmic().background(false).divider.into(),
+        };
+        cosmic::widget::container::Style {
+            background: Some(color.into()),
+            border: cosmic::iced::Border {
+                width: 1.0,
+                radius: 4.0.into(),
+                color: Color::from(theme.cosmic().background(false).divider),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }
 
 fn pollen_day_table(forecast: &PollenForecast, local_today: &str) -> Element<'static, Message> {

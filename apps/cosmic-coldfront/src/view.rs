@@ -749,15 +749,15 @@ fn pollen_band_strip(forecast: &PollenForecast, local_today: &str) -> Element<'s
         .spacing(spacing.space_xxs)
         .width(Length::Fill);
     for day in forecast.days.iter().take(5) {
-        let mut column = widget::Column::new()
+        // A missing band keeps the muted bar and the day label, so every
+        // column stays one line tall and the labels line up.
+        let column = widget::Column::new()
             .spacing(spacing.space_xxxs)
             .align_x(Alignment::Center)
             .width(Length::FillPortion(1))
-            .push(pollen_band_bar(day.overall));
-        if day.overall.is_none() {
-            column = column.push(widget::text::caption(fl!("pollen-no-data")));
-        }
-        strip = strip.push(column.push(widget::text::caption(day_label(&day.date, local_today))));
+            .push(pollen_band_bar(day.overall))
+            .push(widget::text::caption(day_label(&day.date, local_today)));
+        strip = strip.push(column);
     }
     strip.into()
 }

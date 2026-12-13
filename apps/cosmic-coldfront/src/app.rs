@@ -35,6 +35,7 @@ use crate::mapload::{
     WeatherBundle,
 };
 use crate::motion_settings;
+use crate::pollen_cache;
 use crate::radar_autoplay::{
     deferred_offset_in_radar_frames, initial_radar_playing, playing_after_motion_change,
     should_apply_deferred_shown_offset,
@@ -111,6 +112,8 @@ pub(crate) struct PollenState {
     loaded: Option<PollenKey>,
     /// Slot of the request in flight, captured when it starts.
     pending: Option<PollenKey>,
+    /// Set on the first load attempt, so a restart reads the day cache once.
+    cache_checked: bool,
 }
 
 impl PollenState {
@@ -134,6 +137,15 @@ impl PollenState {
 
     fn has_loaded(&self, key: &PollenKey) -> bool {
         self.loaded.as_ref() == Some(key)
+    }
+
+    /// Adopt the on-disk success for this slot without spending a call.
+    fn adopt_cached(&mut self, key: PollenKey, forecast: coldfront_core::PollenForecast) {
+        self.forecast = Some(forecast);
+        self.request = PollenRequest::Idle;
+        self.loaded = Some(key);
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = None;
     }
 
     /// Start a request and return its generation token.
@@ -1609,6 +1621,14 @@ impl AppModel {
             self.pollen.request = PollenRequest::NoKey;
             return Task::none();
         };
+        // A restart reuses the day's success from disk before it spends a call.
+        if !self.pollen.cache_checked {
+            self.pollen.cache_checked = true;
+            if let Some(forecast) = pollen_cache::load_for(key.latitude, key.longitude, &key.day) {
+                self.pollen.adopt_cached(key, forecast);
+                return Task::none();
+            }
+        }
         let pollen_generation = self.pollen.begin(key.clone());
         cosmic::task::future(async move {
             let client = match HttpClient::new() {
@@ -1620,18 +1640,33 @@ impl AppModel {
                     };
                 }
             };
-            match client
-                .pollen(key.latitude, key.longitude, &key.day, &api_key)
+            let body = match client
+                .pollen_body(key.latitude, key.longitude, &key.day, &api_key)
                 .await
             {
-                Ok(forecast) => Message::PollenReady {
-                    pollen_generation,
-                    forecast,
-                },
-                Err(coldfront_core::Error::Upstream(429)) => Message::PollenFailed {
-                    pollen_generation,
-                    quota: true,
-                },
+                Ok(body) => body,
+                Err(coldfront_core::Error::Upstream(429)) => {
+                    return Message::PollenFailed {
+                        pollen_generation,
+                        quota: true,
+                    };
+                }
+                Err(_) => {
+                    return Message::PollenFailed {
+                        pollen_generation,
+                        quota: false,
+                    };
+                }
+            };
+            match coldfront_core::parse_pollen(&body) {
+                Ok(forecast) => {
+                    // A store failure is ignored; the reading still shows.
+                    pollen_cache::store(key.latitude, key.longitude, &key.day, &body);
+                    Message::PollenReady {
+                        pollen_generation,
+                        forecast,
+                    }
+                }
                 Err(_) => Message::PollenFailed {
                     pollen_generation,
                     quota: false,
@@ -4054,6 +4089,26 @@ mod tests {
         let generation = pollen.begin(sample_pollen_key("2026-12-05"));
         assert!(!pollen.apply_failed(generation.wrapping_sub(1), false));
         assert_eq!(pollen.request, PollenRequest::Loading);
+    }
+
+    #[test]
+    fn cached_success_fills_the_slot_without_a_request() {
+        let mut pollen = PollenState::default();
+        let key = sample_pollen_key("2026-12-13");
+        pollen.adopt_cached(key.clone(), sample_pollen());
+        assert_eq!(pollen.request, PollenRequest::Idle);
+        assert!(pollen.has_loaded(&key));
+        assert!(pollen.forecast.is_some());
+    }
+
+    #[test]
+    fn reset_keeps_the_startup_cache_check() {
+        let mut pollen = PollenState {
+            cache_checked: true,
+            ..PollenState::default()
+        };
+        pollen.reset();
+        assert!(pollen.cache_checked);
     }
 
     #[test]

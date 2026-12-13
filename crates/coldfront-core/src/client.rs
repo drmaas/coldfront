@@ -110,6 +110,19 @@ impl HttpClient {
         date: &str,
         api_key: &str,
     ) -> Result<PollenForecast, Error> {
+        let bytes = self.pollen_body(latitude, longitude, date, api_key).await?;
+        parse_pollen(&bytes)
+    }
+
+    /// Raw Atmospore body, so the applet can keep a successful day on disk.
+    /// The key goes in a header and stays out of errors.
+    pub async fn pollen_body(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        date: &str,
+        api_key: &str,
+    ) -> Result<Vec<u8>, Error> {
         let key = api_key.trim();
         if key.is_empty() {
             return Err(Error::Parse("missing pollen key".into()));
@@ -118,7 +131,6 @@ impl HttpClient {
             .http
             .get(pollen_url(latitude, longitude, date))
             .header("x-api-key", key);
-        let bytes = self.send_bytes(request).await?;
-        parse_pollen(&bytes)
+        self.send_bytes(request).await
     }
 }

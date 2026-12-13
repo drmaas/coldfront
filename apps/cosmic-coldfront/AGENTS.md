@@ -28,6 +28,7 @@ Do not call the web Worker from the applet.
 - Do not refetch when the user switches °F and °C.
 - Refetch weather when the saved ZIP changes. Reload the map when the MapTiler key or OSM toggle changes after the Radar tab has been opened.
 - Basemap order is environment `MAPTILER_API_KEY`, then the saved key, then OSM if `allow_osm_basemap` is true, otherwise none.
+- The COSMIC appearance may change only the basemap style (`BasemapKind::MapTiler` `dark`), the stage fill, and the Relief ground. Radar tile pixels stay the same in light and dark appearance; do not tint or reprocess them for the theme.
 - Do not turn OSM on by default. Do not log tile URLs.
 - `Config` is cosmic-config version 2. A new field or a new meaning requires a new `#[version]`.
 - User-facing sentences go in `i18n/en/cosmic_coldfront.ftl` and through `fl!`.

@@ -16,9 +16,9 @@ use cosmic::widget;
 use cosmic::widget::svg;
 
 use coldfront_core::{
-    Day, Forecast, POLLUTANTS, Place, PollenBand, PollenDay, PollenForecast, SnapshotTransform,
-    aqi_category, aqi_oneliner, chart_points, current_display_condition, day_header_label,
-    day_label, day_list_label, daytime_display_condition, daytime_summary,
+    Day, Forecast, POLLUTANTS, Place, PollenBand, PollenDay, PollenForecast, PollenSpecies,
+    SnapshotTransform, aqi_category, aqi_oneliner, chart_points, current_display_condition,
+    day_header_label, day_label, day_list_label, daytime_display_condition, daytime_summary,
     daytime_wind_direction_degrees, display_icon_for_condition, display_temperature,
     dominant_pollutant, format_air_caption, format_as_of, format_clock_time, format_geocode_label,
     format_hour_wind_strip, format_pollen_grains, format_precip_amount_mm, format_wind_readout,
@@ -625,40 +625,29 @@ fn pollen_section(app: &AppModel) -> Element<'_, Message> {
     col = col.push(pollen_day_table(forecast, local_today));
     if let Some(today) = today.filter(|today| !today.species.is_empty()) {
         // A real payload can list dozens of species at zero grains. Keep the
-        // rows that carry a signal and count the rest under the list.
-        let quiet = today
+        // rows that carry a signal above the fold and fold the rest behind a
+        // toggle, so the whole list stays one click away.
+        let (signal, quiet): (Vec<&PollenSpecies>, Vec<&PollenSpecies>) = today
             .species
             .iter()
-            .filter(|species| !pollen_species_has_signal(species))
-            .count();
+            .partition(|species| pollen_species_has_signal(species));
         col = col.push(widget::text::body(fl!("pollen-top-species")));
-        let mut list = widget::Column::new().spacing(spacing.space_xxxs);
-        for species in today
-            .species
-            .iter()
-            .filter(|species| pollen_species_has_signal(species))
-        {
-            let mut row = widget::Row::new()
-                .spacing(spacing.space_xs)
-                .align_y(Alignment::Center)
-                .push(widget::text::caption(species.name.clone()).width(Length::Fill));
-            if let Some(value) = species.value {
-                row = row.push(widget::text::caption(fl!(
-                    "pollen-grains",
-                    value = format_pollen_grains(value)
-                )));
+        col = col.push(pollen_species_list(&signal, spacing.space_xxxs));
+        if !quiet.is_empty() {
+            let label = if app.show_quiet_species {
+                fl!("pollen-hide-species", count = quiet.len())
+            } else {
+                fl!("pollen-show-species", count = quiet.len())
+            };
+            col = col.push(widget::button::link(label).on_press(Message::ToggleQuietSpecies));
+            if app.show_quiet_species {
+                col = col.push(
+                    widget::container(pollen_species_list(&quiet, spacing.space_xxxs))
+                        .padding(8)
+                        .width(Length::Fill)
+                        .style(pollen_card_style),
+                );
             }
-            row = row
-                .push(pollen_swatch(species.band))
-                .push(widget::text::caption(species.band.name()));
-            list = list.push(row);
-        }
-        col = col.push(list);
-        if quiet > 0 {
-            col = col.push(widget::text::caption(fl!(
-                "pollen-hidden-species",
-                count = quiet
-            )));
         }
     }
     match app.pollen.request {
@@ -709,6 +698,43 @@ fn pollen_current(today: &PollenDay, local_today: &str) -> Element<'static, Mess
         .push(head)
         .push(widget::text::body(advice))
         .into()
+}
+
+fn pollen_species_list(species: &[&PollenSpecies], gap: u16) -> Element<'static, Message> {
+    widget::Column::with_children(species.iter().map(|species| pollen_species_row(species)))
+        .spacing(gap)
+        .into()
+}
+
+/// One species line: name on the left, then grains, swatch, and band.
+fn pollen_species_row(species: &PollenSpecies) -> Element<'static, Message> {
+    let spacing = cosmic::theme::spacing();
+    let mut row = widget::Row::new()
+        .spacing(spacing.space_xs)
+        .align_y(Alignment::Center)
+        .push(widget::text::caption(species.name.clone()).width(Length::Fill));
+    if let Some(value) = species.value {
+        row = row.push(widget::text::caption(fl!(
+            "pollen-grains",
+            value = format_pollen_grains(value)
+        )));
+    }
+    row.push(pollen_swatch(species.band))
+        .push(widget::text::caption(species.band.name()))
+        .into()
+}
+
+/// Card plate behind the folded species list. Matches the popup card border.
+fn pollen_card_style(theme: &cosmic::Theme) -> cosmic::widget::container::Style {
+    cosmic::widget::container::Style {
+        background: Some(theme.cosmic().background(false).component.base.into()),
+        border: cosmic::iced::Border {
+            width: 1.0,
+            radius: 12.0.into(),
+            color: Color::from(theme.cosmic().background(false).divider),
+        },
+        ..Default::default()
+    }
 }
 
 fn pollen_type_rows(today: &PollenDay) -> Element<'static, Message> {

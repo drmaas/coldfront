@@ -8,7 +8,7 @@ import {
   pollenTypeLabel,
   pollenWorstBand,
 } from "../lib/domain";
-import type { PollenForecast, PollenStatus } from "../lib/pollen";
+import type { PollenForecast, PollenSpecies, PollenStatus } from "../lib/pollen";
 
 export function AllergiesSection({
   forecast,
@@ -36,7 +36,7 @@ export function AllergiesSection({
   const currentLabel = dayLabel(current.date, today);
   const worst = pollenWorstBand(current.readings.map((reading) => reading.band));
   const species = current.species.filter(pollenSpeciesHasSignal);
-  const quiet = current.species.length - species.length;
+  const quiet = current.species.filter((entry) => !pollenSpeciesHasSignal(entry));
   return (
     <section className="allergies-section" aria-label="Pollen forecast">
       <p className="air-model-line">{placeLabel} · Regional forecast</p>
@@ -164,25 +164,14 @@ export function AllergiesSection({
       {current.species.length > 0 ? (
         <>
           <h3 className="air-subheading">Allergens</h3>
-          {species.length > 0 ? (
-            <ul className="allergy-species">
-              {species.map((entry) => (
-                <li key={entry.key}>
-                  <span>{entry.name}</span>
-                  <span className="allergy-species-reading">
-                    {pollenBandLabel(entry.band)}
-                    {entry.value !== null ? (
-                      <span className="allergy-value">{entry.value} grains/m³</span>
-                    ) : null}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {quiet > 0 ? (
-            <p className="air-model-line">
-              {quiet === 1 ? "1 species shows no pollen." : `${quiet} species show no pollen.`}
-            </p>
+          <SpeciesList species={species} />
+          {quiet.length > 0 ? (
+            <details className="allergy-quiet">
+              <summary>
+                {quiet.length} {quiet.length === 1 ? "species shows" : "species show"} no pollen
+              </summary>
+              <SpeciesList species={quiet} />
+            </details>
           ) : null}
         </>
       ) : null}
@@ -195,6 +184,25 @@ export function AllergiesSection({
         . Modelled on a regional grid, one reading per place, cached for a day.
       </p>
     </section>
+  );
+}
+
+function SpeciesList({ species }: { species: PollenSpecies[] }) {
+  if (species.length === 0) return null;
+  return (
+    <ul className="allergy-species">
+      {species.map((entry) => (
+        <li key={entry.key}>
+          <span>{entry.name}</span>
+          <span className="allergy-species-reading">
+            {pollenBandLabel(entry.band)}
+            {entry.value !== null ? (
+              <span className="allergy-value">{entry.value} grains/m³</span>
+            ) : null}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

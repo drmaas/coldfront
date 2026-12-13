@@ -206,6 +206,8 @@ pub struct AppModel {
     pub(crate) air: Option<coldfront_core::AirQuality>,
     pub(crate) air_unavailable: bool,
     pub(crate) pollen: PollenState,
+    /// Session toggle for the species with no pollen under the Allergens list.
+    pub(crate) show_quiet_species: bool,
     pub(crate) atmospore_key_draft: String,
     pub(crate) weather_loading: bool,
     pub(crate) refresh_failed: bool,
@@ -336,6 +338,8 @@ pub enum Message {
     TogglePlay,
     CycleRadarSpeed,
     CycleRadarLookback,
+    /// Show or hide the species with no pollen under the Allergens list.
+    ToggleQuietSpecies,
     FrameSlider(u32),
     AdvanceRadar,
     ZoomIn,
@@ -490,6 +494,7 @@ impl cosmic::Application for AppModel {
             air: None,
             air_unavailable: false,
             pollen: PollenState::default(),
+            show_quiet_species: false,
             weather_loading: false,
             refresh_failed: false,
             map_error: None,
@@ -860,6 +865,9 @@ impl cosmic::Application for AppModel {
                 self.radar_lookback = self.radar_lookback.next();
                 self.rebuild_radar_frames();
                 return self.apply_lookback_change();
+            }
+            Message::ToggleQuietSpecies => {
+                self.show_quiet_species = !self.show_quiet_species;
             }
             Message::FrameSlider(index) => {
                 apply_frame_slider_scrub(

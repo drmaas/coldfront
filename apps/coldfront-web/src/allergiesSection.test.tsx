@@ -85,7 +85,7 @@ describe("AllergiesSection", () => {
     expect(html).toContain("Pollen forecast by");
   });
 
-  it("hides species with no pollen and counts them", () => {
+  it("keeps species with no pollen behind a collapsible card", () => {
     const quiet = parsePollen({
       data: [
         {
@@ -101,8 +101,12 @@ describe("AllergiesSection", () => {
     });
     const html = render("ready", quiet);
     expect(html).toContain("Timothy Grass");
-    expect(html).not.toContain("Sagebrush");
-    expect(html).toContain("2 species show no pollen.");
+    expect(html).toContain("2 species show no pollen");
+    expect(html).toContain("<details class=\"allergy-quiet\">");
+    const card = html.slice(html.indexOf("<details"));
+    expect(card).toContain("Sagebrush");
+    expect(card).toContain("Pigweed");
+    expect(card).toContain("0 grains/m³");
   });
 
   it("names the first pollen day by the local date after UTC midnight", () => {

@@ -53,7 +53,7 @@ flowchart LR
 
 | Piece | Role |
 | --- | --- |
-| `apps/coldfront-web` | Vite/React SPA. Cloudflare Workers static assets serve the build. Worker handles `/api/*` first (`run_worker_first`). Not Pages, not Workers Sites. |
+| `apps/coldfront-web` | Vite/React SPA. Cloudflare Workers static assets serve the build. Worker handles `/api/*` first (`runWorkerFirst`). Not Pages, not Workers Sites. |
 | `apps/cosmic-coldfront` | COSMIC panel applet. Links `coldfront-core`, talks to upstream hosts itself. Flat radar draws each cached tile on an iced canvas; Relief still rasterizes one board in `coldfront-core`. |
 | `crates/coldfront-core` | Rust domain crate. Web does not call it. `lib/domain.ts` is the parallel copy. |
 

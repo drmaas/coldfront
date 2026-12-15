@@ -16,7 +16,7 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Do not fetch Zippopotam, Open-Meteo, National Weather Service, or MapTiler from a component. Call `/api/*`.
 - IEM radar tiles load in the browser from `iemTileUrl`. Do not proxy them through the Worker unless the architecture file changes too.
 - `MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` stay Worker secrets. `/api/config` returns `basemap` only. Never return a key.
-- Do not declare those secrets in `wrangler.jsonc`. An empty key must still deploy. Do not hardcode `account_id` in `wrangler.jsonc`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
+- Do not declare those secrets in `cloudflare.config.ts`. An empty key must still deploy. Do not hardcode `accountId` in `cloudflare.config.ts`; use `CLOUDFLARE_ACCOUNT_ID` (GitHub secret / local `.env` or `.dev.vars`).
 - Do not log upstream URLs.
 - Accept only `GET` and `HEAD` on `/api/*`.
 - Keep cache lifetimes: ZIP and map tiles 86400 seconds, forecast 300, alerts 60, Open-Meteo air quality 1800 (also through the Worker Cache API), AirNow observations up to 3600, AQI frames one Worker Cache API slot per data hour (stale-while-revalidate through `ctx.waitUntil`), config and failed AirNow responses `no-store`. Pollen uses one Worker Cache API slot per rounded coordinate and UTC day, at most 86400 seconds (the Atmospore limit), and its browser `max-age` is the remaining UTC day (min 60). Browser `max-age` for air routes is the remaining UTC hour (min 60).
@@ -31,7 +31,7 @@ Do not add applet UI here. Do not call `coldfront-core` from this package. Keep 
 - Show at most three alerts. An empty list shows "No active alerts".
 - Flat radar stays a 2D canvas. Relief is an optional WebGL2 view of the same frames (`RadarRelief` + `sampleEchoes`). Pan, zoom, recenter, and fullscreen stay shared with Flat. Zoom stays from 5 to 11. Default loop is twelve frames at 750 ms (1h). Timeline lookback (1h / 2h / 3h) and speed next to Play (1× / 2× / 4×) are session-only; reload resets them. Playback starts paused (`initialRadarPlaying`); reduced motion pauses via `playingAfterMotionChange` and never auto-starts; Play stays available. Gestures use `board_transform` until a 50 ms settle; `zoom`/`pan` React state updates only on settle. Tile denoise runs at most four jobs with shown layer first and skips work while gesturing (`setRadarTileGesturing`). Growing lookback fetches new frame tiles before playback steps onto them. The map clock follows the shown frame’s even-minute instant. Do not add three.js.
 - Weather and Air quality share one session map camera (`mapCamera` in `App`): pan/zoom survive tab switches. A place/ZIP change resets to zoom 6 and pan 0. Radar playback state does not transfer to the air tab. Air playback loops only the archived hours, starts paused, and hides Play and speed under two archived hours.
-- After a binding change, run `pnpm exec wrangler types --include-runtime false` and commit `worker-configuration.d.ts`.
+- Worker binding types are generated from `cloudflare.config.ts` into `.cloudflare/types/index.d.ts` by `pnpm exec cf workers types --include-runtime false` (and by dev/build). `.cloudflare/` is gitignored; do not commit it.
 - Keep `pnpm-workspace.yaml` `allowBuilds` for `esbuild` and `workerd`. pnpm 12 blocks those install scripts otherwise.
 
 ## Commands
@@ -43,7 +43,6 @@ pnpm test
 pnpm run lint
 pnpm run typecheck
 pnpm run build
-pnpm exec wrangler types --include-runtime false --check
 ```
 
 From the repository root, `just check` includes those steps.
@@ -56,7 +55,7 @@ From the repository root, `just check` includes those steps.
 - Tile zoom above 18, or x or y out of range, returns 400.
 - Missing MapTiler key on `/api/map/...` returns 404 `basemap unavailable`.
 - `/api/map/...` requires a same-site `Origin` or `Referer` (production host `coldfront.fyi` plus the request host). Others get 403 without calling MapTiler. See `lib/server/mapTileGuard.ts`.
-- `/api/map/...` is rate limited per client IP (Wrangler `ratelimits` binding in production; in-isolate fallback when the binding is absent).
+- `/api/map/...` is rate limited per client IP (`MAP_TILE_RATE_LIMITER` binding in `cloudflare.config.ts` in production; in-isolate fallback when the binding is absent).
 - Upstream network failure returns 502 `upstream failed`.
 - A non-OK alerts response becomes `[]` in `loadForecast`. A forecast failure rejects the page. Alerts JSON that throws in `parseAlerts` also rejects the page.
 - A non-OK air-quality response or parse failure sets `airUnavailable` in `loadForecastForPlace` and does not reject the page.

@@ -10,5 +10,5 @@
     "verbatimModuleSyntax": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["worker", "lib/server", "worker-configuration.d.ts"]
+  "include": ["worker", "lib/server", "cloudflare.config.ts", ".cloudflare/types"]
 }

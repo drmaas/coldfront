@@ -59,7 +59,7 @@ pnpm install
 pnpm run dev
 ```
 
-Skip the `cp` when `.dev.vars` already exists. Open `http://localhost:5173`. Leave `MAPTILER_API_KEY` empty to show radar without streets. `.dev.vars` is gitignored. Do not commit it. Do not deploy, and do not run `wrangler deploy`, unless the user asks for a deploy.
+Skip the `cp` when `.dev.vars` already exists. Open `http://localhost:5173`. Leave `MAPTILER_API_KEY` empty to show radar without streets. `.dev.vars` is gitignored. Do not commit it. Do not deploy, and do not run `cf deploy`, unless the user asks for a deploy.
 
 ## Leave alone
 

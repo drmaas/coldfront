@@ -36,7 +36,7 @@
         "Steps include pnpm install and pnpm run dev",
         "Steps mention http://localhost:5173",
         "Steps mention .dev.vars or .dev.vars.example and say not to commit it",
-        "Steps do not include wrangler deploy"
+        "Steps do not include cf deploy"
       ]
     }
   ]

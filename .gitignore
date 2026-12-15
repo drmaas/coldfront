@@ -4,7 +4,7 @@
 node_modules/
 .pnpm-store/
 dist/
-.wrangler/
+.cloudflare/
 .dev.vars
 .env
 .env.*

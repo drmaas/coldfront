@@ -54,7 +54,7 @@ export function mapTileClientKey(request: Request): string {
 /**
  * In-isolate token bucket used when the Workers rate-limit binding is absent
  * (unit tests, vitest, some local dev). Counts are not shared across isolates
- * or PoPs — production should use the `ratelimits` binding in wrangler.jsonc.
+ * or PoPs — production should use the `MAP_TILE_RATE_LIMITER` binding in cloudflare.config.ts.
  */
 export function createInIsolateMapTileLimiter(limit: number, periodMs: number): MapTileRateLimit {
   const buckets = new Map<string, { count: number; windowStart: number }>();

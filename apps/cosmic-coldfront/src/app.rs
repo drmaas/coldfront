@@ -28,6 +28,9 @@ use coldfront_core::{
 
 const GEOCODE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// How long the Settings key row shows the copied tick.
+const COPY_NOTICE_DURATION: Duration = Duration::from_millis(1500);
+
 use crate::config::{self, Config};
 use crate::fl;
 use crate::mapload::{
@@ -79,6 +82,13 @@ pub enum RadarMode {
     #[default]
     Flat,
     Relief,
+}
+
+/// Key field in Settings. Selects the draft a copy acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource {
+    Maptiler,
+    Atmospore,
 }
 
 /// Last pollen request outcome. The forecast itself lives in `PollenState`.
@@ -197,6 +207,8 @@ pub struct AppModel {
     pub(crate) geocode_error: Option<String>,
     geocode_generation: u64,
     pub(crate) key_draft: String,
+    /// Key row that shows the copied tick until its timer ends.
+    pub(crate) copied_key: Option<KeySource>,
     generation: u64,
     map_generation: u64,
     settle_token: u64,
@@ -331,6 +343,11 @@ pub enum Message {
     KeyDraft(String),
     SaveKey,
     ClearMaptilerKey,
+    CopyMaptilerKey,
+    /// Clear the copied tick when its timer ends.
+    CopyNoticeDone {
+        source: KeySource,
+    },
     ToggleOsm(bool),
     SelectTab(PopupTab),
     TabActivated(segmented_button::Entity),
@@ -411,6 +428,7 @@ pub enum Message {
     AtmosporeKeyDraft(String),
     SaveAtmosporeKey,
     ClearAtmosporeKey,
+    CopyAtmosporeKey,
     MapReady {
         generation: u64,
         cache_epoch: u64,
@@ -482,6 +500,7 @@ impl cosmic::Application for AppModel {
             geocode_generation: 0,
             key_draft: config.maptiler_api_key.clone(),
             atmospore_key_draft: config.atmospore_api_key.clone(),
+            copied_key: None,
             tab_model: build_tab_model(active_tab),
             unit_model: build_unit_model(config.fahrenheit),
             config,
@@ -755,6 +774,7 @@ impl cosmic::Application for AppModel {
             }
             Message::AtmosporeKeyDraft(value) => self.atmospore_key_draft = value,
             Message::SaveAtmosporeKey => return self.commit_atmospore_key(),
+            Message::CopyAtmosporeKey => return self.copy_key(KeySource::Atmospore),
             Message::ClearAtmosporeKey => {
                 clear_api_key_draft(&mut self.atmospore_key_draft);
                 return self.commit_atmospore_key();
@@ -829,6 +849,12 @@ impl cosmic::Application for AppModel {
             }
             Message::KeyDraft(value) => self.key_draft = value,
             Message::SaveKey => return self.commit_maptiler_key(),
+            Message::CopyMaptilerKey => return self.copy_key(KeySource::Maptiler),
+            Message::CopyNoticeDone { source } => {
+                if self.copied_key == Some(source) {
+                    self.copied_key = None;
+                }
+            }
             Message::ClearMaptilerKey => {
                 clear_api_key_draft(&mut self.key_draft);
                 return self.commit_maptiler_key();
@@ -1372,6 +1398,28 @@ impl AppModel {
         config::save(&self.config);
         self.pollen.reset();
         self.load_pollen_if_stale()
+    }
+
+    /// Copy one Settings key and show a tick on that row for a moment. The
+    /// fields mask the key, so the user cannot select the text itself. An empty
+    /// field copies nothing, so a click never replaces what the user already
+    /// copied with an empty string.
+    fn copy_key(&mut self, source: KeySource) -> Task<cosmic::Action<Message>> {
+        let value = match source {
+            KeySource::Maptiler => self.key_draft.as_str(),
+            KeySource::Atmospore => self.atmospore_key_draft.as_str(),
+        };
+        if value.is_empty() {
+            return Task::none();
+        }
+        self.copied_key = Some(source);
+        Task::batch([
+            cosmic::iced::clipboard::write(value.to_string()).map(cosmic::Action::App),
+            cosmic::task::future(async move {
+                tokio::time::sleep(COPY_NOTICE_DURATION).await;
+                Message::CopyNoticeDone { source }
+            }),
+        ])
     }
 
     fn toggle_popup(&mut self) -> Task<cosmic::Action<Message>> {

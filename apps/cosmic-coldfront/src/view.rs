@@ -27,7 +27,7 @@ use coldfront_core::{
     range_placement, round_aqi, wind_vane_rotation_degrees,
 };
 
-use crate::app::{AppModel, Message, PollenRequest, PopupTab, RadarMode};
+use crate::app::{AppModel, KeySource, Message, PollenRequest, PopupTab, RadarMode};
 use crate::fl;
 use crate::stage::{DrawTile, StagePlan};
 
@@ -1604,9 +1604,15 @@ fn settings_tab(app: &AppModel) -> Element<'_, Message> {
                 .width(Length::Fill)
                 .push(key)
                 .push(widget::button::standard(fl!("save-key")).on_press(Message::SaveKey))
-                .push(
-                    widget::button::standard(fl!("clear-key")).on_press(Message::ClearMaptilerKey),
-                ),
+                .push(key_icon_button(
+                    "edit-clear-symbolic",
+                    fl!("clear-key"),
+                    Message::ClearMaptilerKey,
+                ))
+                .push(copy_key_button(
+                    app.copied_key == Some(KeySource::Maptiler),
+                    Message::CopyMaptilerKey,
+                )),
         )
         .push(widget::text::caption(fl!("atmospore-key")))
         .push(
@@ -1621,9 +1627,15 @@ fn settings_tab(app: &AppModel) -> Element<'_, Message> {
                         .width(Length::Fill),
                 )
                 .push(widget::button::standard(fl!("save-key")).on_press(Message::SaveAtmosporeKey))
-                .push(
-                    widget::button::standard(fl!("clear-key")).on_press(Message::ClearAtmosporeKey),
-                ),
+                .push(key_icon_button(
+                    "edit-clear-symbolic",
+                    fl!("clear-key"),
+                    Message::ClearAtmosporeKey,
+                ))
+                .push(copy_key_button(
+                    app.copied_key == Some(KeySource::Atmospore),
+                    Message::CopyAtmosporeKey,
+                )),
         )
         .push(widget::settings::item(
             fl!("osm-basemap"),
@@ -1631,6 +1643,29 @@ fn settings_tab(app: &AppModel) -> Element<'_, Message> {
         ))
         .push(widget::text::caption(fl!("osm-basemap-caption")))
         .into()
+}
+
+fn key_icon_button(icon: &'static str, tip: String, message: Message) -> Element<'static, Message> {
+    widget::tooltip::tooltip(
+        widget::button::icon(widget::icon::from_name(icon))
+            .on_press(message)
+            .padding(8),
+        widget::text::body(tip),
+        widget::tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .into()
+}
+
+/// Copy the key in the field beside it. The field shows dots, so this is the
+/// only way to read a saved key back out. The icon becomes a tick while the
+/// row reports a copy, which keeps the row width and height fixed.
+fn copy_key_button(copied: bool, message: Message) -> Element<'static, Message> {
+    if copied {
+        key_icon_button("object-select-symbolic", fl!("copied"), message)
+    } else {
+        key_icon_button("edit-copy-symbolic", fl!("copy-key"), message)
+    }
 }
 
 fn zip_row(app: &AppModel) -> Element<'_, Message> {

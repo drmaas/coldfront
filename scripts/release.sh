@@ -183,28 +183,8 @@ cargo update -p cosmic-coldfront --precise "$next"
 
 scripts/check-version.sh "$tag"
 
-restore_web_env() {
-    if [ -f apps/coldfront-web/.dev.vars.release-tmp ]; then
-        mv apps/coldfront-web/.dev.vars.release-tmp apps/coldfront-web/.dev.vars
-    fi
-    if [ -f apps/coldfront-web/.env.release-tmp ]; then
-        mv apps/coldfront-web/.env.release-tmp apps/coldfront-web/.env
-    fi
-}
-
 if [ "$skip_check" -eq 0 ]; then
-    # Local .dev.vars / .env make `wrangler types --check` disagree with the
-    # checked-in empty Env. Hide them for the check, then restore.
-    trap restore_web_env EXIT INT TERM
-    if [ -f apps/coldfront-web/.dev.vars ]; then
-        mv apps/coldfront-web/.dev.vars apps/coldfront-web/.dev.vars.release-tmp
-    fi
-    if [ -f apps/coldfront-web/.env ]; then
-        mv apps/coldfront-web/.env apps/coldfront-web/.env.release-tmp
-    fi
     just check
-    restore_web_env
-    trap - EXIT INT TERM
 fi
 
 git add "$cargo_toml" "$pkgbuild" Cargo.lock

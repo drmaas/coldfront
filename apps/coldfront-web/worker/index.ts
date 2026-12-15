@@ -2,7 +2,7 @@ import { createInIsolateMapTileLimiter } from "../lib/server/mapTileGuard";
 import { archiveAirFrame } from "../lib/server/airArchive";
 import { proxyApi, type ProxyContext } from "../lib/server/proxy";
 
-/** Must stay unique within the Cloudflare account (see wrangler `ratelimits`). */
+/** Must stay unique within the Cloudflare account (see cloudflare.config.ts). */
 const MAP_TILE_RATE_LIMIT = 600;
 const MAP_TILE_RATE_PERIOD_SEC = 60;
 
@@ -62,7 +62,7 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 function maptilerKey(env: Env): string | undefined {
-  // Optional secret, deliberately absent from wrangler.jsonc so a deploy works
+  // Optional secret, deliberately absent from cloudflare.config.ts so a deploy works
   // with no key. Generated Env therefore does not list it.
   const value = (env as Env & { MAPTILER_API_KEY?: string }).MAPTILER_API_KEY;
   return value && value.length > 0 ? value : undefined;

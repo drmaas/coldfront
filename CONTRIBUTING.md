@@ -38,13 +38,7 @@ pnpm run preview
 
 `pnpm test` runs Vitest on `lib/**/*.test.ts` only. It does not boot the Worker.
 
-After a Worker binding change, regenerate the checked-in types and commit the diff:
-
-```bash
-pnpm exec wrangler types --include-runtime false
-```
-
-CI checks that file with `--check`. A stale `worker-configuration.d.ts` fails the web job.
+Worker binding types are generated from `cloudflare.config.ts` into `.cloudflare/types/index.d.ts`. `pnpm run typecheck` runs `pnpm exec cf workers types --include-runtime false` first; dev and build also regenerate the file. `.cloudflare/` is gitignored; do not commit it.
 
 ## Applet
 
@@ -102,25 +96,25 @@ gh secret set CLOUDFLARE_API_TOKEN --repo drmaas/coldfront
 gh secret set CLOUDFLARE_ACCOUNT_ID --repo drmaas/coldfront
 ```
 
-`wrangler-action` receives `accountId` from `CLOUDFLARE_ACCOUNT_ID`. Do not hardcode `account_id` in `wrangler.jsonc`. Keep the API token out of tracked files. The deploy job rebuilds the web app before `wrangler deploy`, same pattern as a second production build after the CI gate.
+`cf deploy` receives `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from repository secrets. Do not hardcode `accountId` in `cloudflare.config.ts`. Keep the API token out of tracked files. The deploy job builds the web app with `cf build`, then runs `cf deploy --prebuilt`, same pattern as a second production build after the CI gate.
 
 ### From your machine
 
-From `apps/coldfront-web`, copy `.dev.vars.example` to `.dev.vars` and `.env.example` to `.env`. Fill `CLOUDFLARE_ACCOUNT_ID` (and `CLOUDFLARE_API_TOKEN` if you skip interactive login). Wrangler reads the Cloudflare CLI vars from `.env`. Then:
+From `apps/coldfront-web`, copy `.dev.vars.example` to `.dev.vars` and `.env.example` to `.env`. Fill `CLOUDFLARE_ACCOUNT_ID` (and `CLOUDFLARE_API_TOKEN` if you skip `cf auth login`). `cf` reads the Cloudflare CLI vars from `.env`. Then:
 
 ```bash
-pnpm exec wrangler secret put MAPTILER_API_KEY
-pnpm exec wrangler secret put AIRNOW_API_KEY
-pnpm exec wrangler secret put ATMOSPORE_API_KEY
-pnpm run build && pnpm exec wrangler deploy
+pnpm exec cf workers secrets update MAPTILER_API_KEY --worker coldfront
+pnpm exec cf workers secrets update AIRNOW_API_KEY --worker coldfront
+pnpm exec cf workers secrets update ATMOSPORE_API_KEY --worker coldfront
+pnpm exec cf build && pnpm exec cf deploy --prebuilt
 ```
 
-Skip the MapTiler secret when the site should serve radar without a street map. The key is not in `wrangler.jsonc`. A missing MapTiler secret must not fail the deploy. Worker secrets survive later deploys.
+Skip the MapTiler secret when the site should serve radar without a street map. The key is not in `cloudflare.config.ts`. A missing MapTiler secret must not fail the deploy. Worker secrets survive later deploys.
 
 > [!WARNING]
-> Do not put `MAPTILER_API_KEY`, `AIRNOW_API_KEY`, `ATMOSPORE_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_ACCOUNT_ID` in source, `wrangler.jsonc`, or any env file you commit.
+> Do not put `MAPTILER_API_KEY`, `AIRNOW_API_KEY`, `ATMOSPORE_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_ACCOUNT_ID` in source, `cloudflare.config.ts`, or any env file you commit.
 
-`compatibility_date` is `2026-11-17`. Workers Logs are enabled. Traces are sampled at 1 percent. The Worker name is `coldfront`. Live URL: `https://coldfront.drmaas.workers.dev`.
+`compatibilityDate` in `cloudflare.config.ts` is `2026-11-17`. Workers Logs are enabled. Traces are sampled at 1 percent. The Worker name is `coldfront`. Live URL: `https://coldfront.drmaas.workers.dev`.
 
 ## Release the applet
 

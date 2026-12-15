@@ -88,13 +88,13 @@ Web and applet popup SVGs draw rain streaks for `drizzle`, `rain`, and `rain-sho
 
 ## Worker API
 
-`worker/index.ts` handles `/api/*`. Any other path returns 404 when the Worker runs. Static files are served by the assets binding because only `/api/*` is in `run_worker_first`. Unknown asset paths use single-page application fallback.
+`worker/index.ts` handles `/api/*`. Any other path returns 404 when the Worker runs. Static files are served by the assets binding because only `/api/*` is in `runWorkerFirst`. Unknown asset paths use single-page application fallback.
 
 Only `GET` and `HEAD` are allowed. Other methods return 405.
 
 `planApi` chooses the upstream. `proxyApi` performs it. Response headers are `content-type` and `cache-control` only. The upstream URL is not copied into the response. Thrown failures return 502 and a log line with the path and error message, not the upstream URL.
 
-`MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` are optional Worker secrets. The applet also reads `MAPTILER_API_KEY` and `ATMOSPORE_API_KEY` from its environment, then from cosmic-config. They are not declared in `wrangler.jsonc`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key. An empty Atmospore key means `/api/pollen` returns 404 without calling Atmospore.
+`MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` are optional Worker secrets. The applet also reads `MAPTILER_API_KEY` and `ATMOSPORE_API_KEY` from its environment, then from cosmic-config. They are not declared in `cloudflare.config.ts`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key. An empty Atmospore key means `/api/pollen` returns 404 without calling Atmospore.
 
 | Path | Result | Cache-Control |
 | --- | --- | --- |
@@ -117,7 +117,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 
 Latitude must be finite and from -90 to 90. Longitude must be finite and from -180 to 180. Missing or out-of-range coordinates return 400.
 
-Map tiles reject zoom above 18, or x or y outside `2 ** zoom`, with 400. With no key, `/api/map/...` returns 404 `basemap unavailable`. Cross-origin or direct off-site use without a same-site `Origin` or `Referer` returns 403 and never reaches MapTiler. Per-IP rate limits return 429 when exceeded (Wrangler rate-limit binding at the edge; counts are approximate per PoP).
+Map tiles reject zoom above 18, or x or y outside `2 ** zoom`, with 400. With no key, `/api/map/...` returns 404 `basemap unavailable`. Cross-origin or direct off-site use without a same-site `Origin` or `Referer` returns 403 and never reaches MapTiler. Per-IP rate limits return 429 when exceeded (Cloudflare rate-limit binding at the edge; counts are approximate per PoP).
 
 `/api/air-frame`, `/api/air-now`, `/api/air-stations`, and `/api/pollen` use the same same-site `Origin` or `Referer` gate and the same per-IP rate limit as map tiles. `/api/air-frame` needs no credential, so the heatmap renders with `AIRNOW_API_KEY` unset. Bad coordinates on `/api/air-now` return 400; without `AIRNOW_API_KEY` it returns 404 `air quality observations unavailable`.
 
@@ -131,9 +131,9 @@ Upstream requests set `user-agent` to `Coldfront/0.1 (https://github.com/drmaas/
 
 AirNow publishes only the current grid, so a past hour exists only because Coldfront archived it. The history starts at the first cron run after ship; there is no backfill.
 
-- Bucket: R2 binding `AIR_FRAMES` (bucket `coldfront-air-frames`). Create it with `wrangler r2 bucket create coldfront-air-frames` before the first deploy that carries the binding.
+- Bucket: R2 binding `AIR_FRAMES` (bucket `coldfront-air-frames`). Create it with `cf r2 buckets create --name coldfront-air-frames` before the first deploy that carries the binding.
 - Key: `frames/combined/{YYYYMMDDHH}` in UTC. The pollutant segment is reserved, so a per-pollutant layer later needs no rewrite of existing objects.
-- Producer: `triggers.crons` `*/10 * * * *` runs `archiveAirFrame` in `lib/server/airArchive.ts`. It heads the predicted data hour and then the previous one, so a tick whose data hour is already stored costs at most two R2 operations and no upstream read; the previous-hour check covers AirNow lagging the wall clock by more than the one-hour prediction. A new hour is fetched once, built with the same `buildAirFrameFromUpstream` the route uses (no second decoder), and stored gzipped as `application/octet-stream` with `Content-Encoding: gzip`.
+- Producer: `triggers.scheduled` (`*/10 * * * *`) runs `archiveAirFrame` in `lib/server/airArchive.ts`. It heads the predicted data hour and then the previous one, so a tick whose data hour is already stored costs at most two R2 operations and no upstream read; the previous-hour check covers AirNow lagging the wall clock by more than the one-hour prediction. A new hour is fetched once, built with the same `buildAirFrameFromUpstream` the route uses (no second decoder), and stored gzipped as `application/octet-stream` with `Content-Encoding: gzip`.
 - Retention: 7 days (about 46 KB per hour, 1.1 MB per day, 7.7 MB total). The same cron run lists the layer and deletes objects older than the window, so the bucket stays bounded without a dashboard lifecycle rule.
 - Objects are immutable. `/api/air-frame?hour=` serves them with a one-year immutable cache; `/api/air-frame/hours` lists the retained hours for the timeline.
 - The live route reads the archived newest hour from R2 before the upstream grid, so every PoP can answer without the 3 MB fetch once the cron has written that hour.
@@ -178,7 +178,7 @@ Bucket 0 means no data (bitmap-masked, outside coverage). Buckets 1–255 span `
 
 AirNow posts the grid about twenty minutes after the hour closes: at 15:29Z the file holds 14:00Z data and its `Last-Modified` is about 15:19Z. The cache slot is therefore the wall clock minus one hour, floored, and the frame's own header hour is authoritative for display. A hit in the current slot is served at once. A hit one slot back is served at once while `ctx.waitUntil` refreshes the current slot, so no request after the first waits on the 3 MB file. A slot is never overwritten by an older frame, and refreshes are throttled to one per slot per five minutes per isolate.
 
-Logs use `head_sampling_rate` 1. Traces use `head_sampling_rate` 0.01. `compatibility_date` is `2026-11-17`.
+Logs use `headSamplingRate` 1. Traces use `headSamplingRate` 0.01. `compatibilityDate` is `2026-11-17`.
 
 ### Web loadForecast steps
 

@@ -10,20 +10,16 @@ import {
   type Place,
 } from "./domain";
 
-export interface AirNowMeta {
-  reportingArea: string | null;
-  observedLabel: string | null;
-}
-
 export interface ForecastBundle {
   place: Place;
   forecast: Forecast;
   alerts: Alert[];
   basemap: "maptiler" | "none";
+  /** Open-Meteo model air quality: current, hourly, and daily peaks. */
   air: AirQuality | null;
   airUnavailable: boolean;
-  /** Set when AirNow observations replaced the Open-Meteo current reading. */
-  airNowMeta: AirNowMeta | null;
+  /** AirNow current observation, kept separate from the Open-Meteo model. */
+  airNow: AirNowCurrent | null;
 }
 
 export type FetchLike = typeof fetch;
@@ -63,20 +59,13 @@ export async function loadForecastForPlace(
     airUnavailable = true;
   }
 
-  let airNowMeta: AirNowMeta | null = null;
+  let airNow: AirNowCurrent | null = null;
   if (airNowResponse.ok) {
     try {
-      const observation = parseAirNowObservations(await airNowResponse.json());
-      if (observation) {
-        air = applyAirNowCurrent(air, observation);
-        airUnavailable = false;
-        airNowMeta = {
-          reportingArea: observation.reportingArea,
-          observedLabel: observation.observedLabel,
-        };
-      }
+      airNow = parseAirNowObservations(await airNowResponse.json());
+      if (airNow) airUnavailable = false;
     } catch {
-      // Keep Open-Meteo current; do not mark the air section unavailable.
+      // Keep Open-Meteo air quality; do not mark the air section unavailable.
     }
   }
 
@@ -87,7 +76,7 @@ export async function loadForecastForPlace(
     basemap: config.basemap === "maptiler" ? "maptiler" : "none",
     air,
     airUnavailable,
-    airNowMeta,
+    airNow,
   };
 }
 
@@ -104,43 +93,4 @@ export async function loadForecastByZip(
   if (!placeResponse.ok) throw new Error("Could not look up that ZIP code.");
   const place = parseZippopotam(await placeResponse.json());
   return loadForecastForPlace(place, signal, fetchImpl, await configResponse.json());
-}
-
-/**
- * Prefer AirNow for headline AQI and any pollutant it reports.
- * Keep Open-Meteo component values where AirNow has no row (often NO2/CO/SO2).
- * Hourly and daily peaks stay on the Open-Meteo model.
- */
-export function applyAirNowCurrent(
-  air: AirQuality | null,
-  observation: AirNowCurrent,
-): AirQuality {
-  if (air?.current) {
-    const model = air.current.components;
-    const observed = observation.reading.components;
-    const length = Math.max(model.length, observed.length);
-    const components = Array.from({ length }, (_, index) => {
-      const fromAirNow = observed[index];
-      if (fromAirNow !== null && fromAirNow !== undefined) return fromAirNow;
-      return model[index] ?? null;
-    });
-    return {
-      ...air,
-      current: {
-        ...observation.reading,
-        components,
-      },
-    };
-  }
-  if (air) {
-    return {
-      ...air,
-      current: observation.reading,
-    };
-  }
-  return {
-    current: observation.reading,
-    hourly: [],
-    daily: [],
-  };
 }

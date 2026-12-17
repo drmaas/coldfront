@@ -570,6 +570,9 @@ fn air_tab(app: &AppModel) -> Element<'_, Message> {
         if let Some(current) = &air.current {
             col = col.push(pollutant_pairs(current));
         }
+        if air.daily.iter().any(|day| day.max_aqi.is_some()) {
+            col = col.push(widget::text::caption(fl!("air-forecast")));
+        }
         for day in &air.daily {
             if let Some(max) = day.max_aqi {
                 let label = if anchor.starts_with(&day.date) {

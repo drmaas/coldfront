@@ -60,19 +60,70 @@ describe("AirSection", () => {
     expect(html).toContain('aria-labelledby="forecast-tab-air"');
   });
 
-  it("shows AirNow reporting area when observation meta is set", () => {
+  it("separates AirNow observations and Open-Meteo model into source cards", () => {
+    const airNowReading: AirReading = {
+      time: "2026-01-01T12:00",
+      usAqi: 43,
+      components: [43, null, 13, null, null, null],
+    };
+    const modelReading: AirReading = {
+      time: "2026-01-01T12:00",
+      usAqi: 63,
+      components: [63, 58, 30, 20, 10, 5],
+    };
     const html = renderToStaticMarkup(
       <AirSection
-        quality={quality(reading(42))}
+        quality={quality(modelReading)}
+        airNow={{
+          reading: airNowReading,
+          category: "Good",
+          reportingArea: "Twin Cities",
+          observedLabel: "2026-01-01 12:00 CST",
+        }}
         unavailable={false}
         anchorTime="2026-01-01T12:00"
-        airNowMeta={{ reportingArea: "Twin Cities", observedLabel: "2026-01-01 12:00 CST" }}
       />,
     );
-    expect(html).toContain("Twin Cities");
-    expect(html).toContain("2026-01-01 12:00 CST");
-    expect(html).not.toContain("about 45 km");
-    expect(html).toContain("Current readings from");
+    const airNowCard = html.slice(html.indexOf("air-card-airnow"), html.indexOf("air-card-model"));
+    const modelCard = html.slice(html.indexOf("air-card-model"));
+    expect(airNowCard).toContain("<h3 class=\"air-card-title\">AirNow</h3>");
+    expect(airNowCard).toContain("Twin Cities");
+    expect(airNowCard).toContain("2026-01-01 12:00 CST");
+    expect(airNowCard).toContain('class="air-current-value">43<');
+    expect(airNowCard).not.toContain("Next 24 hours forecast");
+    expect(modelCard).toContain("<h3 class=\"air-card-title\">Open-Meteo</h3>");
+    expect(modelCard).toContain('class="air-current-value">63<');
+    expect(modelCard).toContain("Next 24 hours forecast");
+    expect(modelCard).toContain("5-day forecast peak");
+    expect(html).not.toContain("AirNow current");
+    expect(html).not.toContain("Open-Meteo model current");
+  });
+
+  it("shows only the Open-Meteo card when AirNow is absent", () => {
+    const html = renderToStaticMarkup(
+      <AirSection quality={quality(reading(30))} unavailable={false} anchorTime="2026-01-01T12:00" />,
+    );
+    expect(html).not.toContain("air-card-airnow");
+    expect(html).toContain("air-card-model");
+    expect(html).toContain("Next 24 hours forecast");
+  });
+
+  it("shows only the AirNow card when the Open-Meteo model is unavailable", () => {
+    const html = renderToStaticMarkup(
+      <AirSection
+        quality={null}
+        airNow={{
+          reading: reading(43),
+          category: "Good",
+          reportingArea: "Twin Cities",
+          observedLabel: "2026-01-01 12:00 CST",
+        }}
+        unavailable={false}
+        anchorTime="2026-01-01T12:00"
+      />,
+    );
+    expect(html).toContain("air-card-airnow");
+    expect(html).not.toContain("air-card-model");
   });
 
   it.each([

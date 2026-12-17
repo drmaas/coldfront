@@ -265,7 +265,7 @@ function ForecastBody({
     }
   }
   const placeLine = formatPlaceLine(place);
-  const airAqi = data.air?.current ? roundAqi(data.air.current.usAqi) : null;
+  const airAqi = roundAqi(data.airNow?.reading.usAqi ?? data.air?.current?.usAqi ?? null);
   const airCategory = airAqi === null ? null : aqiCategory(airAqi);
   const pollenToday = pollen?.days[0] ?? null;
   const pollenBandToday = pollenToday
@@ -442,7 +442,7 @@ function ForecastBody({
               anchorTime={forecast.current.time}
               showHeading={false}
               labelledBy={FORECAST_TAB_AIR_ID}
-              airNowMeta={data.airNowMeta}
+              airNow={data.airNow}
               selectedMaxDate={airMaxDate}
               onSelectMaxDate={setAirMaxDate}
             />

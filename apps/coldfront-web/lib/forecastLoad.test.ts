@@ -62,7 +62,7 @@ describe("forecast load", () => {
     expect(bundle.alerts).toEqual([]);
     expect(bundle.air).toBeNull();
     expect(bundle.airUnavailable).toBe(true);
-    expect(bundle.airNowMeta).toBeNull();
+    expect(bundle.airNow).toBeNull();
   });
 
   it("parses air when the upstream body is valid", async () => {
@@ -90,10 +90,10 @@ describe("forecast load", () => {
     );
     expect(bundle.air?.current?.usAqi).toBe(38);
     expect(bundle.airUnavailable).toBe(false);
-    expect(bundle.airNowMeta).toBeNull();
+    expect(bundle.airNow).toBeNull();
   });
 
-  it("replaces the current reading from AirNow and keeps Open-Meteo hourly rows", async () => {
+  it("keeps AirNow separate from the Open-Meteo model", async () => {
     const fetchImpl = (input: RequestInfo | URL) => {
       const path = String(input);
       if (path.includes("/api/forecast")) {
@@ -116,9 +116,10 @@ describe("forecast load", () => {
       fetchImpl as typeof fetch,
       { basemap: "none" },
     );
-    expect(bundle.air?.current?.usAqi).toBe(55);
+    expect(bundle.air?.current?.usAqi).toBe(38);
     expect(bundle.air?.hourly.length).toBeGreaterThan(0);
-    expect(bundle.airNowMeta?.reportingArea).toBe("Twin Cities");
+    expect(bundle.airNow?.reading.usAqi).toBe(55);
+    expect(bundle.airNow?.reportingArea).toBe("Twin Cities");
     expect(bundle.airUnavailable).toBe(false);
   });
 
@@ -146,6 +147,6 @@ describe("forecast load", () => {
       { basemap: "none" },
     );
     expect(bundle.air?.current?.usAqi).toBe(38);
-    expect(bundle.airNowMeta).toBeNull();
+    expect(bundle.airNow).toBeNull();
   });
 });

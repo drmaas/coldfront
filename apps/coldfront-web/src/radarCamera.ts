@@ -120,6 +120,32 @@ export function screenToWorld(
   return { mx: wx / 2 ** tileZoom, my: wy / 2 ** tileZoom };
 }
 
+export function viewportBounds(view: View): {
+  west: number;
+  south: number;
+  east: number;
+  north: number;
+} {
+  const nw = screenToWorld(view, 0, 0);
+  const ne = screenToWorld(view, view.cssWidth, 0);
+  const sw = screenToWorld(view, 0, view.cssHeight);
+  const se = screenToWorld(view, view.cssWidth, view.cssHeight);
+  const corners = [nw, ne, sw, se].map((point) => mercatorToLonLat(point.mx, point.my));
+  return {
+    west: Math.min(...corners.map((corner) => corner.longitude)),
+    east: Math.max(...corners.map((corner) => corner.longitude)),
+    south: Math.min(...corners.map((corner) => corner.latitude)),
+    north: Math.max(...corners.map((corner) => corner.latitude)),
+  };
+}
+
+function mercatorToLonLat(mx: number, my: number): { longitude: number; latitude: number } {
+  const longitude = mx * 360 - 180;
+  const n = Math.PI - 2 * Math.PI * my;
+  const latitude = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return { longitude, latitude };
+}
+
 export function pinMercator(latitude: number, longitude: number): { mx: number; my: number } {
   const mx = (longitude + 180) / 360;
   const radians = (latitude * Math.PI) / 180;

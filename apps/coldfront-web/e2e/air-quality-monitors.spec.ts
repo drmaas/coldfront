@@ -64,7 +64,7 @@ async function tabUntilFocused(page: Page, target: Locator) {
 
 async function openAirMap(page: Page) {
   await page.route("**/api/**", mockForecastApi);
-  await page.goto("/55115", { waitUntil: "networkidle" });
+  await page.goto("/55115", { waitUntil: "domcontentloaded" });
   await page.locator("#forecast-tab-air").click();
   await page.locator(".radar-card").filter({ has: page.locator("canvas.radar-overlay") }).waitFor({
     state: "visible",
@@ -174,6 +174,16 @@ test.describe("AirNow monitor accessibility", () => {
     expect(description).toContain("2026-01-15T18 UTC");
   });
 
+  test("tab order from the map popover continues to the zoom controls", async ({ page }) => {
+    await openAirMap(page);
+    await clickFirstStationOnCanvas(page);
+    const dialog = page.locator(".radar-stage .air-station-dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Close monitor details" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Zoom in" })).toBeFocused();
+  });
+
   test("collapsing the monitors list closes details and restores focus", async ({ page }) => {
     await openAirMap(page);
     await expandMonitorsListViaKeyboard(page);
@@ -229,7 +239,7 @@ test.describe("AirNow monitor accessibility", () => {
       }
       return mockForecastApi(route);
     });
-    await page.goto("/55115", { waitUntil: "networkidle" });
+    await page.goto("/55115", { waitUntil: "domcontentloaded" });
     await page.locator("#forecast-tab-air").click();
     await page.locator(".radar-card").filter({ has: page.locator("canvas.radar-overlay") }).waitFor({
       state: "visible",

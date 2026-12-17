@@ -22,11 +22,14 @@ import {
 } from "./radarCamera";
 import { RadarRelief } from "./RadarRelief";
 import {
-  pinchTargetZoom,
+  pinchCamera,
   pointerCenter,
   pointerSpan,
   RADAR_STAGE_GESTURE,
+  toggleCardFullscreen,
   touchPoints,
+  wheelCameraGesture,
+  zoomControlTarget,
 } from "./radarGestures";
 import {
   echoGrid,
@@ -814,32 +817,16 @@ export function RadarMap({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = stage.getBoundingClientRect();
-      const originX = event.clientX - rect.left;
-      const originY = event.clientY - rect.top;
-      const pinchZoom = event.ctrlKey || event.metaKey;
-      const mouseWheelZoom = !pinchZoom && event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL && event.deltaX === 0;
-      if (pinchZoom || mouseWheelZoom) {
-        const pixels =
-          event.deltaMode === WheelEvent.DOM_DELTA_LINE
-            ? event.deltaY * 16
-            : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-              ? event.deltaY * rect.height
-              : event.deltaY;
-        const next = zoomToward(
-          zoomRef.current,
-          zoomRef.current - pixels * 0.008,
-          originX,
-          originY,
-          stage.clientWidth,
-          stage.clientHeight,
-          panRef.current,
-        );
-        zoomRef.current = next.zoom;
-        panRef.current = next.pan;
-        apiRef.current.onCameraGesture();
-        return;
-      }
-      panRef.current = { x: panRef.current.x - event.deltaX, y: panRef.current.y - event.deltaY };
+      const next = wheelCameraGesture(
+        event,
+        rect,
+        zoomRef.current,
+        panRef.current,
+        stage.clientWidth,
+        stage.clientHeight,
+      );
+      zoomRef.current = next.zoom;
+      panRef.current = next.pan;
       apiRef.current.onCameraGesture();
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
@@ -903,21 +890,11 @@ export function RadarMap({
       const active = pinch;
       if (!active || active.startSpan <= 0) return;
       const span = pointerSpan(pts[0], pts[1]);
-      const targetZoom = pinchTargetZoom(
-        active.startZoom,
-        active.startSpan,
+      const next = pinchCamera(
+        active,
         span,
-        MIN_ZOOM,
-        MAX_ZOOM,
-      );
-      const next = zoomToward(
-        active.startZoom,
-        targetZoom,
-        active.originX,
-        active.originY,
         stage.clientWidth,
         stage.clientHeight,
-        active.startPan,
       );
       zoomRef.current = next.zoom;
       panRef.current = next.pan;
@@ -1096,19 +1073,12 @@ export function RadarMap({
   }, []);
 
   async function toggleFullscreen() {
-    const card = cardRef.current;
-    if (!card) return;
-    try {
-      if (document.fullscreenElement === card) await document.exitFullscreen();
-      else await card.requestFullscreen();
-    } catch {
-      // Browser may deny fullscreen without a user gesture or support.
-    }
+    await toggleCardFullscreen(cardRef.current);
   }
 
   function zoomBy(delta: number) {
     const stage = stageRef.current;
-    const target = delta > 0 ? Math.floor(zoomRef.current) + 1 : Math.ceil(zoomRef.current) - 1;
+    const target = zoomControlTarget(zoomRef.current, delta);
     if (!stage) {
       const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, target));
       zoomRef.current = next;

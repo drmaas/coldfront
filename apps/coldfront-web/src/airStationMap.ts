@@ -16,6 +16,25 @@ export function airStationSiteKey(station: AirStation): string {
   return `${station.name}@${station.latitude.toFixed(3)},${station.longitude.toFixed(3)}`;
 }
 
+/** Closest monitor to a stage click inside `maxDistance` CSS pixels. */
+export function nearestStationHit(
+  hits: readonly StationHit[],
+  x: number,
+  y: number,
+  maxDistance: number,
+): StationHit | null {
+  let nearest: StationHit | null = null;
+  let best = maxDistance;
+  for (const hit of hits) {
+    const distance = Math.hypot(hit.x - x, hit.y - y);
+    if (distance < best) {
+      best = distance;
+      nearest = hit;
+    }
+  }
+  return nearest;
+}
+
 /**
  * Monitors visible in the map viewport with the same declutter rules as the canvas layer.
  * `stations` should already be sorted by AQI descending (as `parseAirStations` returns).

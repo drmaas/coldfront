@@ -18,22 +18,14 @@ import { useAirArchivePlayback } from "./airArchivePlayback";
 import { drawAirFrame, frameInView } from "./airFrameRender";
 import { AirMonitorLayer, type AirMonitorLayerControls } from "./AirMonitorLayer";
 import { airArchiveSliderAriaValueText } from "./airStationA11y";
-import {
-  MAX_ZOOM,
-  MIN_ZOOM,
-  readView,
-  zoomToward,
-  type Camera,
-  type View,
-} from "./radarCamera";
+import { useMapControls } from "./useMapControls";
+import { readView, type Camera, type View } from "./radarCamera";
 import {
   pinchCamera,
   pointerCenter,
   pointerSpan,
   RADAR_STAGE_GESTURE,
-  toggleCardFullscreen,
   wheelCameraGesture,
-  zoomControlTarget,
 } from "./radarGestures";
 import { pinCssAt } from "./radarPin";
 import { drawPlacedTiles, fetchViewTiles, placeCachedTiles } from "./radarTiles";
@@ -49,8 +41,6 @@ interface AirQualityMapProps {
   /** Day picked in the daily-peak list; selects that day's max grid. */
   maxDate?: string | null;
 }
-
-const SETTLE_MS = 50;
 
 const LEGEND_CATEGORIES: AqiCategoryName[] = [
   "Good",
@@ -76,23 +66,10 @@ export function AirQualityMap({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pinOverlayRef = useRef<HTMLDivElement>(null);
   const monitorsRef = useRef<AirMonitorLayerControls | null>(null);
-  const [zoom, setZoom] = useState(() => camera.zoom);
-  const [pan, setPan] = useState(() => ({ ...camera.pan }));
-  const [fullscreen, setFullscreen] = useState(false);
-  const [sizeTick, setSizeTick] = useState(0);
-  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [frameCoverage, setFrameCoverage] = useState(true);
   const [ready, setReady] = useState(false);
-  const zoomRef = useRef(zoom);
-  const panRef = useRef(pan);
-  const onCameraSettleRef = useRef(onCameraSettle);
-  onCameraSettleRef.current = onCameraSettle;
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
-  const gesturingRef = useRef(false);
-  const settleTimer = useRef(0);
-  const settleGen = useRef(0);
   const drawRaf = useRef(0);
-  const lastGestureAt = useRef(0);
   const withBasemap = basemap === "maptiler";
   const stageFill = mapBackgroundCss(dark);
   const scheduleDrawRef = useRef<() => void>(() => {});
@@ -125,22 +102,49 @@ export function AirQualityMap({
     selectKind,
   } = playback;
 
-  const apiRef = useRef<{
-    scheduleDraw: () => void;
-    scheduleSettle: (ms?: number) => void;
-    onCameraGesture: () => void;
-  }>({
-    scheduleDraw: () => {},
-    scheduleSettle: () => {},
-    onCameraGesture: () => {},
+  const {
+    zoom,
+    pan,
+    zoomRef,
+    panRef,
+    lastGestureAtRef,
+    sizeTick,
+    stageSize,
+    fullscreen,
+    toggleFullscreen,
+    controls,
+    controlsRef,
+  } = useMapControls({
+    cardRef,
+    stageRef,
+    camera,
+    onCameraSettle,
+    onGesture: () => {
+      // A popover pinned to screen coordinates cannot survive a camera move.
+      monitorsRef.current?.closeDetail();
+      scheduleDraw();
+    },
+    onSettle: async ({ isCurrent, zoomRef: liveZoomRef, panRef: livePanRef }) => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const view = readView(
+        stage.clientWidth,
+        stage.clientHeight,
+        latitude,
+        longitude,
+        liveZoomRef.current,
+        livePanRef.current,
+        window.devicePixelRatio,
+      );
+      if (!view) return;
+      await fetchViewTiles(view, withBasemap, "", 0, 0, dark, false);
+      if (!isCurrent()) return;
+      paint();
+      setFrameCoverage(frameInView(view, frameRef.current));
+      void ensureFrame();
+      monitorsRef.current?.loadStations(view);
+    },
   });
-
-  const syncReactCamera = () => {
-    const next: Camera = { zoom: zoomRef.current, pan: { ...panRef.current } };
-    setZoom(next.zoom);
-    setPan(next.pan);
-    onCameraSettleRef.current(next);
-  };
 
   const paint = () => {
     const stage = stageRef.current;
@@ -211,60 +215,15 @@ export function AirQualityMap({
   };
   scheduleDrawRef.current = scheduleDraw;
 
-  const scheduleSettle = (ms = SETTLE_MS) => {
-    window.clearTimeout(settleTimer.current);
-    settleTimer.current = window.setTimeout(() => {
-      void runSettle();
-    }, ms);
-  };
-
-  const onCameraGesture = () => {
-    gesturingRef.current = true;
-    // A popover pinned to screen coordinates cannot survive a camera move.
-    monitorsRef.current?.closeDetail();
-    lastGestureAt.current = performance.now();
-    scheduleDraw();
-    scheduleSettle();
-  };
-
-  const runSettle = async () => {
-    const gen = ++settleGen.current;
-    gesturingRef.current = false;
-    syncReactCamera();
-    const stage = stageRef.current;
-    if (!stage) return;
-    const view = readView(
-      stage.clientWidth,
-      stage.clientHeight,
-      latitude,
-      longitude,
-      zoomRef.current,
-      panRef.current,
-      window.devicePixelRatio,
-    );
-    if (!view) return;
-    await fetchViewTiles(view, withBasemap, "", 0, 0, dark, false);
-    if (gen !== settleGen.current) return;
-    paint();
-    setFrameCoverage(frameInView(view, frameRef.current));
-    void ensureFrame();
-    monitorsRef.current?.loadStations(view);
-  };
-
-  apiRef.current = { scheduleDraw, scheduleSettle, onCameraGesture };
-
   useEffect(() => {
+    const controls = controlsRef.current;
     // App resets camera on place change; adopt that shared view (no local zoom 7).
-    zoomRef.current = camera.zoom;
-    panRef.current = { ...camera.pan };
-    setZoom(camera.zoom);
-    setPan({ ...camera.pan });
+    controls.adoptCamera(camera);
     setFrameCoverage(true);
     setReady(false);
-    scheduleSettle(0);
+    controls.scheduleSettle(0);
     return () => {
-      settleGen.current += 1;
-      window.clearTimeout(settleTimer.current);
+      controls.cancelSettle();
       if (drawRaf.current) {
         window.cancelAnimationFrame(drawRaf.current);
         drawRaf.current = 0;
@@ -275,44 +234,11 @@ export function AirQualityMap({
   }, [latitude, longitude]);
 
   useEffect(() => {
-    scheduleSettle(0);
-    return () => {
-      settleGen.current += 1;
-      window.clearTimeout(settleTimer.current);
-    };
+    const controls = controlsRef.current;
+    controls.scheduleSettle(0);
+    return () => controls.cancelSettle();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [withBasemap, dark, sizeTick]);
-
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage || typeof ResizeObserver === "undefined") return undefined;
-    let timer = 0;
-    const observer = new ResizeObserver(() => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        setStageSize({ width: stage.clientWidth, height: stage.clientHeight });
-        setSizeTick((tick) => tick + 1);
-      }, 100);
-    });
-    setStageSize({ width: stage.clientWidth, height: stage.clientHeight });
-    observer.observe(stage);
-    return () => {
-      window.clearTimeout(timer);
-      observer.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    const onChange = () => {
-      const active = document.fullscreenElement === cardRef.current;
-      setFullscreen(active);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setSizeTick((tick) => tick + 1));
-      });
-    };
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -330,11 +256,11 @@ export function AirQualityMap({
       );
       zoomRef.current = next.zoom;
       panRef.current = next.pan;
-      apiRef.current.onCameraGesture();
+      controlsRef.current.onCameraGesture();
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => stage.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [controlsRef, panRef, zoomRef]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -384,7 +310,7 @@ export function AirQualityMap({
       );
       zoomRef.current = next.zoom;
       panRef.current = next.pan;
-      apiRef.current.onCameraGesture();
+      controlsRef.current.onCameraGesture();
     };
 
     const onPointerDown = (event: PointerEvent) => {
@@ -429,7 +355,7 @@ export function AirQualityMap({
             x: drag.current.panX + (pts[0].x - drag.current.x),
             y: drag.current.panY + (pts[0].y - drag.current.y),
           };
-          apiRef.current.onCameraGesture();
+          controlsRef.current.onCameraGesture();
         }
         return;
       }
@@ -438,7 +364,7 @@ export function AirQualityMap({
         x: mouseDrag.panX + (event.clientX - mouseDrag.x),
         y: mouseDrag.panY + (event.clientY - mouseDrag.y),
       };
-      apiRef.current.onCameraGesture();
+      controlsRef.current.onCameraGesture();
     };
 
     const endPointer = (event: PointerEvent) => {
@@ -473,41 +399,7 @@ export function AirQualityMap({
       stage.removeEventListener("pointerup", endPointer);
       stage.removeEventListener("pointercancel", endPointer);
     };
-  }, []);
-
-  function zoomBy(delta: number) {
-    const stage = stageRef.current;
-    const target = zoomControlTarget(zoomRef.current, delta);
-    if (!stage) {
-      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, target));
-      zoomRef.current = next;
-      setZoom(next);
-      apiRef.current.onCameraGesture();
-      return;
-    }
-    const next = zoomToward(
-      zoomRef.current,
-      target,
-      stage.clientWidth / 2,
-      stage.clientHeight / 2,
-      stage.clientWidth,
-      stage.clientHeight,
-      panRef.current,
-    );
-    zoomRef.current = next.zoom;
-    panRef.current = next.pan;
-    apiRef.current.onCameraGesture();
-  }
-
-  function recenter() {
-    panRef.current = { x: 0, y: 0 };
-    apiRef.current.onCameraGesture();
-    apiRef.current.scheduleSettle(0);
-  }
-
-  async function toggleFullscreen() {
-    await toggleCardFullscreen(cardRef.current);
-  }
+  }, [controlsRef, panRef, zoomRef]);
 
   const loadingOverlay = !ready ? "Loading air quality map…" : null;
   const shownLabel = airPollutantLabel(shownPollutant);
@@ -555,17 +447,17 @@ export function AirQualityMap({
         </div>
         <div ref={dialogMountRef} />
         <div className="zoom-controls">
-          <button type="button" onClick={() => zoomBy(1)} aria-label="Zoom in">
+          <button type="button" onClick={() => controls.zoomBy(1)} aria-label="Zoom in">
             +
           </button>
-          <button type="button" onClick={() => zoomBy(-1)} aria-label="Zoom out">
+          <button type="button" onClick={() => controls.zoomBy(-1)} aria-label="Zoom out">
             −
           </button>
           <button
             type="button"
             disabled={Math.hypot(pan.x, pan.y) < 0.5}
             onClick={(event) => {
-              recenter();
+              controls.recenter();
               event.currentTarget.blur();
             }}
             aria-label="Recenter on ZIP"
@@ -664,7 +556,7 @@ export function AirQualityMap({
         stageSize={stageSize}
         stageRef={stageRef}
         dialogMountRef={dialogMountRef}
-        lastGestureAtRef={lastGestureAt}
+        lastGestureAtRef={lastGestureAtRef}
         controlsRef={monitorsRef}
         onDrawRequest={scheduleDraw}
       />

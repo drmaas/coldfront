@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AirStation } from "../lib/airStations";
-import { airStationSiteKey, stationHitsForView } from "./airStationMap";
+import { airStationSiteKey, nearestStationHit, stationHitsForView } from "./airStationMap";
 
 function station(
   name: string,
@@ -57,5 +57,14 @@ describe("airStationSiteKey", () => {
   it("is stable for list keys", () => {
     const row = station("Downtown", 44.98, -93.27, 10);
     expect(airStationSiteKey(row)).toBe("Downtown@44.980,-93.270");
+  });
+});
+
+describe("nearestStationHit", () => {
+  it("picks the closest ring inside the hit radius and ignores far clicks", () => {
+    const first = { station: station("First", 44.98, -93.27, 80), x: 10, y: 10 };
+    const second = { station: station("Second", 44.99, -93.27, 60), x: 18, y: 10 };
+    expect(nearestStationHit([first, second], 16, 10, 12)?.station.name).toBe("Second");
+    expect(nearestStationHit([first, second], 60, 60, 12)).toBeNull();
   });
 });

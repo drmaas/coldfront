@@ -14,8 +14,9 @@ import {
 import type { AirStation } from "../lib/airStations";
 
 const srcDir = dirname(fileURLToPath(import.meta.url));
-const mapPath = join(srcDir, "AirQualityMap.tsx");
-const mapSource = readFileSync(mapPath, "utf8");
+const mapSource = readFileSync(join(srcDir, "AirQualityMap.tsx"), "utf8");
+const monitorSource = readFileSync(join(srcDir, "AirMonitorLayer.tsx"), "utf8");
+const mapAndMonitorSource = `${mapSource}\n${monitorSource}`;
 
 const sample: AirStation = {
   name: "St. Paul Downtown",
@@ -96,21 +97,23 @@ describe("airStationA11y helpers", () => {
 
 describe("AirQualityMap markup", () => {
   it("exposes monitor details as a non-modal dialog with name and description", () => {
-    expect(mapSource).toContain('role="dialog"');
-    expect(mapSource).not.toContain('aria-modal="true"');
-    expect(mapSource).toContain("aria-labelledby={AIR_STATION_DIALOG_TITLE_ID}");
-    expect(mapSource).toContain("aria-describedby={AIR_STATION_DIALOG_DESC_ID}");
-    expect(mapSource).toContain("id={AIR_STATION_DIALOG_TITLE_ID}");
-    expect(mapSource).toContain("id={AIR_STATION_DIALOG_DESC_ID}");
-    expect(mapSource).toContain("air-station-popover air-station-dialog air-station-dialog-inline");
-    expect(mapSource).toContain('restoreFocus: true');
-    expect(mapSource).toContain("dialog.addEventListener(\"keydown\"");
-    expect(mapSource).not.toContain("air-monitors-summary\" tabIndex={-1}");
-    expect(mapSource).toContain("preferSummary: true");
-    expect(mapSource).toContain("airStationDialogDescription(station)");
+    expect(mapAndMonitorSource).toContain('role="dialog"');
+    expect(mapAndMonitorSource).not.toContain('aria-modal="true"');
+    expect(mapAndMonitorSource).toContain("aria-labelledby={AIR_STATION_DIALOG_TITLE_ID}");
+    expect(mapAndMonitorSource).toContain("aria-describedby={AIR_STATION_DIALOG_DESC_ID}");
+    expect(mapAndMonitorSource).toContain("id={AIR_STATION_DIALOG_TITLE_ID}");
+    expect(mapAndMonitorSource).toContain("id={AIR_STATION_DIALOG_DESC_ID}");
+    expect(mapAndMonitorSource).toContain(
+      "air-station-popover air-station-dialog air-station-dialog-inline",
+    );
+    expect(mapAndMonitorSource).toContain("restoreFocus: true");
+    expect(mapAndMonitorSource).toContain("dialog.addEventListener(\"keydown\"");
+    expect(mapAndMonitorSource).not.toContain("air-monitors-summary\" tabIndex={-1}");
+    expect(mapAndMonitorSource).toContain("preferSummary: true");
+    expect(mapAndMonitorSource).toContain("airStationDialogDescription(station)");
     expect(AIR_STATION_DIALOG_TITLE_ID).toBe("air-station-dialog-title");
     expect(AIR_STATION_DIALOG_DESC_ID).toBe("air-station-dialog-desc");
-    expect(mapSource).toContain("Monitors in view");
+    expect(mapAndMonitorSource).toContain("Monitors in view");
     expect(mapSource).toContain("aria-valuetext={archiveSliderValueText}");
   });
 });

@@ -10,23 +10,21 @@ import {
   type RadarSpeed,
 } from "../lib/domain";
 import {
-  MAX_ZOOM,
-  MIN_ZOOM,
   TILE,
   readView,
   snapshotTransform,
-  zoomToward,
   type BoardTransform,
   type Camera,
   type View,
 } from "./radarCamera";
 import { RadarRelief } from "./RadarRelief";
 import {
-  pinchTargetZoom,
+  pinchCamera,
   pointerCenter,
   pointerSpan,
   RADAR_STAGE_GESTURE,
   touchPoints,
+  wheelCameraGesture,
 } from "./radarGestures";
 import {
   echoGrid,
@@ -53,6 +51,7 @@ import {
   radarCaptionAndClock,
 } from "./radarShownFrame";
 import { pinCssAt } from "./radarPin";
+import { useMapControls } from "./useMapControls";
 import {
   drawPlacedTiles,
   fetchRadarLayers,
@@ -77,7 +76,6 @@ interface RadarMapProps {
   onCameraSettle: (camera: Camera) => void;
 }
 
-const SETTLE_MS = 50;
 const LIVE_FETCH_MS = 120;
 const RELIEF_REBUILD_MS = 100;
 
@@ -104,12 +102,8 @@ export function RadarMap({
   const [playing, setPlaying] = useState(initialRadarPlaying);
   const playingRef = useRef(playing);
   const [, setReadyTick] = useState(0);
-  const [zoom, setZoom] = useState(() => camera.zoom);
-  const [pan, setPan] = useState(() => ({ ...camera.pan }));
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const [sizeTick, setSizeTick] = useState(0);
   const [lookbackKick, setLookbackKick] = useState(0);
   const [mode, setMode] = useState<RadarMode>("flat");
   const [echoes, setEchoes] = useState<EchoSample[]>([]);
@@ -117,10 +111,6 @@ export function RadarMap({
   const [echoRows, setEchoRows] = useState(120);
   const [ground, setGround] = useState<ImageData | null>(null);
   const drag = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
-  const zoomRef = useRef(zoom);
-  const panRef = useRef(pan);
-  const onCameraSettleRef = useRef(onCameraSettle);
-  onCameraSettleRef.current = onCameraSettle;
   const modeRef = useRef(mode);
   const shownOffsetRef = useRef(0);
   const lookbackForIndexRef = useRef(lookback);
@@ -133,12 +123,9 @@ export function RadarMap({
   const playbackWaitStartedAt = useRef(0);
   const wheelRaf = useRef(0);
   const drawRaf = useRef(0);
-  const settleTimer = useRef(0);
-  const settleGen = useRef(0);
-  const gesturingRef = useRef(false);
+  const scheduleDrawRef = useRef<() => void>(() => {});
   const deferredOffsetRef = useRef<number | null>(null);
   const framesRef = useRef(frames);
-  const lastGestureAt = useRef(0);
   const lastLiveFetchAt = useRef(0);
   const lastReliefRebuildAt = useRef(0);
   const reliefRebuildInflight = useRef(false);
@@ -179,15 +166,6 @@ export function RadarMap({
     nextLayer: nextFrame.layer,
     glOk,
   });
-  const apiRef = useRef<{
-    scheduleDraw: () => void;
-    scheduleSettle: (ms?: number) => void;
-    onCameraGesture: () => void;
-  }>({
-    scheduleDraw: () => {},
-    scheduleSettle: () => {},
-    onCameraGesture: () => {},
-  });
   // zoomRef/panRef are the live camera during gestures. Do not write them from
   // React state here — a stale setState would yank the map back mid-pan.
   modeRef.current = mode;
@@ -203,12 +181,64 @@ export function RadarMap({
     glOk,
   };
 
-  const syncReactCamera = () => {
-    const next: Camera = { zoom: zoomRef.current, pan: { ...panRef.current } };
-    setZoom(next.zoom);
-    setPan(next.pan);
-    onCameraSettleRef.current(next);
-  };
+  const {
+    zoom,
+    pan,
+    zoomRef,
+    panRef,
+    gesturingRef,
+    sizeTick,
+    fullscreen,
+    toggleFullscreen,
+    controls,
+    controlsRef,
+  } = useMapControls({
+    cardRef,
+    stageRef,
+    camera,
+    onCameraSettle,
+    onGesture: () => {
+      setRadarTileGesturing(true);
+      scheduleDraw();
+      if (!wheelRaf.current) {
+        wheelRaf.current = window.requestAnimationFrame(() => {
+          wheelRaf.current = 0;
+        });
+      }
+    },
+    onSettle: ({ isCurrent, zoomRef: liveZoomRef, panRef: livePanRef }) => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      setRadarTileGesturing(false);
+      zoomPrefetchFloor.current = null;
+      const args = settleArgsRef.current;
+      const deferredIndex = resolveDeferredFrameIndex(
+        framesRef.current,
+        playingRef.current,
+        deferredOffsetRef.current,
+      );
+      if (deferredIndex !== null) {
+        setIndex(deferredIndex);
+      }
+      deferredOffsetRef.current = null;
+      scheduleDraw();
+      if (!isCurrent()) return;
+      prefetchAround(
+        stage.clientWidth,
+        stage.clientHeight,
+        args.latitude,
+        args.longitude,
+        liveZoomRef.current,
+        livePanRef.current,
+        args.withBasemap,
+        args.layer,
+        args.nextLayer,
+        window.devicePixelRatio || 1,
+        args.dark,
+      );
+    },
+    onRecenter: () => reliefRecenter.current?.(),
+  });
 
   playingRef.current = playing;
 
@@ -287,7 +317,7 @@ export function RadarMap({
       args.withBasemap,
       args.layer,
       () => {
-        apiRef.current.scheduleDraw();
+        scheduleDraw();
       },
       LIVE_TILE_MARGIN,
       args.dark,
@@ -485,83 +515,14 @@ export function RadarMap({
   const scheduleDraw = () => {
     if (!drawRaf.current) drawRaf.current = window.requestAnimationFrame(drawLive);
   };
-
-  const runSettle = () => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    if (gesturingRef.current || performance.now() - lastGestureAt.current < SETTLE_MS) {
-      scheduleSettle();
-      return;
-    }
-    const args = settleArgsRef.current;
-    const gen = ++settleGen.current;
-    gesturingRef.current = false;
-    setRadarTileGesturing(false);
-    zoomPrefetchFloor.current = null;
-    const deferredIndex = resolveDeferredFrameIndex(
-      framesRef.current,
-      playingRef.current,
-      deferredOffsetRef.current,
-    );
-    if (deferredIndex !== null) {
-      setIndex(deferredIndex);
-    }
-    deferredOffsetRef.current = null;
-    syncReactCamera();
-    scheduleDraw();
-    if (gen !== settleGen.current) return;
-    prefetchAround(
-      stage.clientWidth,
-      stage.clientHeight,
-      args.latitude,
-      args.longitude,
-      zoomRef.current,
-      panRef.current,
-      args.withBasemap,
-      args.layer,
-      args.nextLayer,
-      window.devicePixelRatio || 1,
-      args.dark,
-    );
-  };
-
-  const scheduleSettle = (ms = SETTLE_MS) => {
-    window.clearTimeout(settleTimer.current);
-    settleTimer.current = window.setTimeout(() => {
-      const quiet = performance.now() - lastGestureAt.current;
-      if (quiet < ms) {
-        scheduleSettle(ms);
-        return;
-      }
-      gesturingRef.current = false;
-      runSettle();
-    }, ms);
-  };
-
-  const onCameraGesture = () => {
-    gesturingRef.current = true;
-    setRadarTileGesturing(true);
-    lastGestureAt.current = performance.now();
-    scheduleDraw();
-    if (!wheelRaf.current) {
-      wheelRaf.current = window.requestAnimationFrame(() => {
-        wheelRaf.current = 0;
-      });
-    }
-    scheduleSettle();
-  };
-
-  apiRef.current = { scheduleDraw, scheduleSettle, onCameraGesture };
+  scheduleDrawRef.current = scheduleDraw;
 
   useEffect(() => {
     setReady(false);
     setFailed(false);
     flatReadyRef.current = false;
     // App resets camera on place change; adopt that shared view.
-    zoomRef.current = camera.zoom;
-    panRef.current = { ...camera.pan };
-    setZoom(camera.zoom);
-    setPan({ ...camera.pan });
+    controlsRef.current.adoptCamera(camera);
     setEchoes([]);
     setGround(null);
     reliefSceneRef.current = null;
@@ -690,11 +651,11 @@ export function RadarMap({
         // else leave in pending (unless abandoned) so Wait can kick another pass
       }
       setReadyTick((tick) => tick + 1);
-      apiRef.current.scheduleDraw();
+      scheduleDrawRef.current();
     });
     return undefined;
     // zoom/pan: invalidate stale ready after settle (camera React state updates then).
-  }, [lookback, frames, latitude, longitude, basemap, dark, sizeTick, lookbackKick, zoom, pan]);
+  }, [lookback, frames, latitude, longitude, basemap, dark, sizeTick, lookbackKick, zoom, pan, panRef, zoomRef]);
 
   useEffect(() => {
     const query = reducedMotionQuery();
@@ -760,52 +721,19 @@ export function RadarMap({
     return () => {
       window.clearInterval(timer);
     };
-  }, [playing, frames, intervalMs]);
-
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage || typeof ResizeObserver === "undefined") return undefined;
-    let timer = 0;
-    const observer = new ResizeObserver(() => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        setSizeTick((tick) => tick + 1);
-      }, 100);
-    });
-    observer.observe(stage);
-    return () => {
-      window.clearTimeout(timer);
-      observer.disconnect();
-    };
-  }, []);
-
-  useEffect(() => {
-    const onChange = () => {
-      const active = document.fullscreenElement === cardRef.current;
-      setFullscreen(active);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          setSizeTick((tick) => tick + 1);
-        });
-      });
-    };
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
+  }, [playing, frames, intervalMs, gesturingRef]);
 
   // Settle on place, frame, size, mode — not on every pan/zoom tick.
   useEffect(() => {
-    window.clearTimeout(settleTimer.current);
+    const controls = controlsRef.current;
+    controls.cancelSettle();
     if (gesturingRef.current) {
-      scheduleSettle();
-      return undefined;
+      controls.scheduleSettle();
+      return () => controls.cancelSettle();
     }
-    void runSettle();
-    return () => {
-      settleGen.current += 1;
-      window.clearTimeout(settleTimer.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- gesture settle uses scheduleSettle
+    controls.runSettle();
+    return () => controls.cancelSettle();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- gesture settle uses controlsRef
   }, [latitude, longitude, shownFrame.layer, shownFrame.offsetMinutes, withBasemap, dark, sizeTick, relief]);
 
   useEffect(() => {
@@ -814,39 +742,23 @@ export function RadarMap({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = stage.getBoundingClientRect();
-      const originX = event.clientX - rect.left;
-      const originY = event.clientY - rect.top;
-      const pinchZoom = event.ctrlKey || event.metaKey;
-      const mouseWheelZoom = !pinchZoom && event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL && event.deltaX === 0;
-      if (pinchZoom || mouseWheelZoom) {
-        const pixels =
-          event.deltaMode === WheelEvent.DOM_DELTA_LINE
-            ? event.deltaY * 16
-            : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-              ? event.deltaY * rect.height
-              : event.deltaY;
-        const next = zoomToward(
-          zoomRef.current,
-          zoomRef.current - pixels * 0.008,
-          originX,
-          originY,
-          stage.clientWidth,
-          stage.clientHeight,
-          panRef.current,
-        );
-        zoomRef.current = next.zoom;
-        panRef.current = next.pan;
-        apiRef.current.onCameraGesture();
-        return;
-      }
-      panRef.current = { x: panRef.current.x - event.deltaX, y: panRef.current.y - event.deltaY };
-      apiRef.current.onCameraGesture();
+      const next = wheelCameraGesture(
+        event,
+        rect,
+        zoomRef.current,
+        panRef.current,
+        stage.clientWidth,
+        stage.clientHeight,
+      );
+      zoomRef.current = next.zoom;
+      panRef.current = next.pan;
+      controlsRef.current.onCameraGesture();
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       stage.removeEventListener("wheel", onWheel);
     };
-  }, []);
+  }, [controlsRef, panRef, zoomRef]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -875,12 +787,8 @@ export function RadarMap({
     };
 
     const scheduleFlush = () => {
-      gesturingRef.current = true;
-      setRadarTileGesturing(true);
-      lastGestureAt.current = performance.now();
       if (!gestureRaf) gestureRaf = window.requestAnimationFrame(flushPanZoom);
-      apiRef.current.scheduleDraw();
-      apiRef.current.scheduleSettle();
+      controlsRef.current.onCameraGesture();
     };
 
     const beginPinch = (pts: Point[]) => {
@@ -903,21 +811,11 @@ export function RadarMap({
       const active = pinch;
       if (!active || active.startSpan <= 0) return;
       const span = pointerSpan(pts[0], pts[1]);
-      const targetZoom = pinchTargetZoom(
-        active.startZoom,
-        active.startSpan,
+      const next = pinchCamera(
+        active,
         span,
-        MIN_ZOOM,
-        MAX_ZOOM,
-      );
-      const next = zoomToward(
-        active.startZoom,
-        targetZoom,
-        active.originX,
-        active.originY,
         stage.clientWidth,
         stage.clientHeight,
-        active.startPan,
       );
       zoomRef.current = next.zoom;
       panRef.current = next.pan;
@@ -1093,49 +991,7 @@ export function RadarMap({
       touchPointers.clear();
       drag.current = null;
     };
-  }, []);
-
-  async function toggleFullscreen() {
-    const card = cardRef.current;
-    if (!card) return;
-    try {
-      if (document.fullscreenElement === card) await document.exitFullscreen();
-      else await card.requestFullscreen();
-    } catch {
-      // Browser may deny fullscreen without a user gesture or support.
-    }
-  }
-
-  function zoomBy(delta: number) {
-    const stage = stageRef.current;
-    const target = delta > 0 ? Math.floor(zoomRef.current) + 1 : Math.ceil(zoomRef.current) - 1;
-    if (!stage) {
-      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, target));
-      zoomRef.current = next;
-      setZoom(next);
-      apiRef.current.onCameraGesture();
-      return;
-    }
-    const next = zoomToward(
-      zoomRef.current,
-      target,
-      stage.clientWidth / 2,
-      stage.clientHeight / 2,
-      stage.clientWidth,
-      stage.clientHeight,
-      panRef.current,
-    );
-    zoomRef.current = next.zoom;
-    panRef.current = next.pan;
-    apiRef.current.onCameraGesture();
-  }
-
-  function recenter() {
-    panRef.current = { x: 0, y: 0 };
-    reliefRecenter.current?.();
-    apiRef.current.onCameraGesture();
-    apiRef.current.scheduleSettle(0);
-  }
+  }, [controlsRef, panRef, zoomRef]);
 
   return (
     <section ref={cardRef} className="radar-card" aria-label="Radar">
@@ -1202,17 +1058,17 @@ export function RadarMap({
               {relief ? "3D" : "2D"}
             </button>
           )}
-          <button type="button" onClick={() => zoomBy(1)} aria-label="Zoom in">
+          <button type="button" onClick={() => controls.zoomBy(1)} aria-label="Zoom in">
             +
           </button>
-          <button type="button" onClick={() => zoomBy(-1)} aria-label="Zoom out">
+          <button type="button" onClick={() => controls.zoomBy(-1)} aria-label="Zoom out">
             −
           </button>
           <button
             type="button"
             disabled={Math.hypot(pan.x, pan.y) < 0.5}
             onClick={(event) => {
-              recenter();
+              controls.recenter();
               event.currentTarget.blur();
             }}
             aria-label="Recenter on ZIP"

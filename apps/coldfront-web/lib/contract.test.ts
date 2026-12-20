@@ -40,6 +40,7 @@ import {
   pollenTypeLabel,
   pollenWorstBand,
   dominantPollutant,
+  parseAirNowObservations,
   parseAirQuality,
   roundAirCoordinates,
   parseAlerts,
@@ -203,6 +204,17 @@ const contract = fixture("contract.json") as {
       rounded_latitude: number;
       rounded_longitude: number;
     }>;
+  };
+  air_now: {
+    parse: {
+      aqi: number;
+      reporting_area: string;
+      observed_label: string;
+      pm25: number;
+      ozone: number;
+      pm10: number | null;
+      time: string;
+    };
   };
   air: {
     category_edges: Array<{ input?: number; rounded?: number; category?: string; absent?: boolean }>;
@@ -524,6 +536,18 @@ describe("shared fixtures", () => {
     );
     expect(next).toHaveLength(next24.count);
     expect(next[0]?.time).toBe(next24.first_time);
+
+    const airNow = parseAirNowObservations(fixture("airnow-55115.json"));
+    expect(airNow).not.toBeNull();
+    const now = contract.air_now.parse;
+    expect(roundAqi(airNow?.reading.usAqi ?? null)).toBe(now.aqi);
+    expect(airNow?.reportingArea).toBe(now.reporting_area);
+    expect(airNow?.observedLabel).toBe(now.observed_label);
+    expect(airNow?.reading.time).toBe(now.time);
+    expect(airNow?.reading.components[0]).toBe(now.pm25);
+    expect(airNow?.reading.components[1]).toBe(now.ozone);
+    expect(airNow?.reading.components[2]).toBe(now.pm10);
+    expect(parseAirNowObservations([])).toBeNull();
 
     const parsed = parseAirQuality(fixture("open-meteo-air-55115.json"));
     expect(roundAqi(parsed.current?.usAqi ?? null)).toBe(air.parse.current_aqi);

@@ -9,6 +9,10 @@ use std::collections::BTreeMap;
 /// Official US AirNow site for readings and maps.
 pub const AIRNOW_HOME: &str = "https://www.airnow.gov/";
 
+/// AirNow current observations for one rounded place. Must match the Worker
+/// `/api/air-now` upstream path in `apps/coldfront-web/lib/server/proxy.ts`.
+pub const AIR_NOW_BASE: &str = "https://www.airnowapi.org/aq/observation/current/ziplatlong/";
+
 /// Open-Meteo air-quality API path. Must match `AIR_QUALITY_BASE` in
 /// `apps/coldfront-web/lib/server/proxy.ts` and `fixtures/contract.json`.
 pub const AIR_QUALITY_BASE: &str = "https://air-quality-api.open-meteo.com/v1/air-quality";
@@ -285,6 +289,25 @@ pub struct AirQuality {
     pub daily: Vec<AirDay>,
 }
 
+/// AirNow current observation, kept separate from the Open-Meteo model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirNowCurrent {
+    pub reading: AirReading,
+    pub reporting_area: Option<String>,
+    pub observed_label: Option<String>,
+}
+
+/// Build the AirNow current-observations request URL. The key stays in the
+/// query string, so callers must never log it. Errors from `HttpClient` omit it.
+#[must_use]
+pub fn air_now_url(latitude: f64, longitude: f64, api_key: &str) -> String {
+    let (latitude, longitude) = round_air_coordinates(latitude, longitude);
+    let key = api_key.trim();
+    format!(
+        "{AIR_NOW_BASE}?format=application/json&latitude={latitude}&longitude={longitude}&API_KEY={key}"
+    )
+}
+
 /// Dominant pollutant: sub-index equal to rounded overall AQI; ties break in standard order.
 #[must_use]
 pub fn dominant_pollutant(reading: &AirReading) -> Option<Pollutant> {
@@ -462,6 +485,160 @@ fn optional_f64(value: Option<&Value>) -> Option<f64> {
     Some(number)
 }
 
+/// Parse AirNow current observation rows. An empty list or non-array body is
+/// `Ok(None)`; malformed JSON is a parse error.
+pub fn parse_air_now(bytes: &[u8]) -> Result<Option<AirNowCurrent>, Error> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|err| Error::Parse(err.to_string()))?;
+    let Some(rows) = value.as_array() else {
+        return Ok(None);
+    };
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let mut components = [None; 6];
+    let mut best_aqi: Option<i32> = None;
+    let mut reporting_area: Option<String> = None;
+    let mut observed_label: Option<String> = None;
+    let mut time = String::new();
+
+    for row in rows {
+        if !row.is_object() {
+            continue;
+        }
+        let pollutant = string_field_any(row, &["parameterName", "ParameterName"])
+            .and_then(|name| air_now_pollutant(&name));
+        let Some(aqi) = round_aqi(number_field_any(row, &["nowcastAQI", "AQI", "aqi"])) else {
+            continue;
+        };
+        if let Some(pollutant) = pollutant {
+            components[pollutant_index(pollutant)] = Some(f64::from(aqi));
+        }
+        if best_aqi.is_none_or(|best| aqi > best) {
+            best_aqi = Some(aqi);
+            if let Some(area) = string_field_any(row, &["reportingAreaName", "ReportingArea"]) {
+                reporting_area = Some(area);
+            }
+            if let Some(label) = format_observed_label(row) {
+                observed_label = Some(label);
+            }
+            if let Some(stamp) = observation_time(row) {
+                time = stamp;
+            }
+        }
+    }
+
+    let Some(best_aqi) = best_aqi else {
+        return Ok(None);
+    };
+    if time.is_empty() {
+        time = jiff::Timestamp::now()
+            .strftime("%Y-%m-%dT%H:%M")
+            .to_string();
+    }
+    Ok(Some(AirNowCurrent {
+        reading: AirReading {
+            time,
+            us_aqi: Some(f64::from(best_aqi)),
+            components,
+        },
+        reporting_area,
+        observed_label,
+    }))
+}
+
+fn air_now_pollutant(raw: &str) -> Option<Pollutant> {
+    let normalized = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    match normalized.as_str() {
+        "pm2.5" | "pm25" | "pm2_5" => Some(Pollutant::Pm25),
+        "ozone" | "o3" => Some(Pollutant::Ozone),
+        "pm10" => Some(Pollutant::Pm10),
+        "no2" | "nitrogen dioxide" => Some(Pollutant::No2),
+        "co" | "carbon monoxide" => Some(Pollutant::Co),
+        "so2" | "sulfur dioxide" | "sulphur dioxide" => Some(Pollutant::So2),
+        _ => None,
+    }
+}
+
+fn string_field_any(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        value
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn number_field_any(value: &Value, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|key| {
+        let raw = value.get(*key)?;
+        if let Some(number) = raw.as_f64() {
+            return number.is_finite().then_some(number);
+        }
+        let text = raw.as_str()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        text.parse::<f64>().ok().filter(|number| number.is_finite())
+    })
+}
+
+fn format_observed_label(row: &Value) -> Option<String> {
+    let date = string_field_any(row, &["dateObserved", "DateObserved"])?;
+    let hour_raw = row.get("hourObserved").or_else(|| row.get("HourObserved"));
+    let hour_text = hour_raw.and_then(|value| {
+        if let Some(number) = value.as_f64().filter(|number| number.is_finite()) {
+            return Some(format!("{:02}:00", number.trunc() as i64));
+        }
+        let text = value.as_str()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        if text.chars().count() == 2 {
+            Some(format!("{text}:00"))
+        } else {
+            Some(text.to_string())
+        }
+    });
+    let zone = string_field_any(row, &["localTimeZone", "LocalTimeZone"]);
+    let mut parts = vec![date];
+    if let Some(hour) = hour_text {
+        parts.push(hour);
+    }
+    if let Some(zone) = zone {
+        parts.push(zone);
+    }
+    Some(parts.join(" "))
+}
+
+fn observation_time(row: &Value) -> Option<String> {
+    let date = string_field_any(row, &["dateObserved", "DateObserved"])?;
+    let hour_raw = row.get("hourObserved").or_else(|| row.get("HourObserved"));
+    let mut hour = 0u32;
+    if let Some(raw) = hour_raw {
+        if let Some(number) = raw.as_f64().filter(|number| number.is_finite()) {
+            hour = number.trunc().max(0.0) as u32;
+        } else if let Some(text) = raw.as_str() {
+            let digits: String = text
+                .trim()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let Ok(parsed) = digits.parse::<u32>() {
+                hour = parsed;
+            }
+        }
+    }
+    Some(format!("{date}T{hour:02}:00"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,5 +728,39 @@ mod tests {
             components: [Some(40.0), Some(40.0), Some(20.0), None, None, None],
         };
         assert_eq!(dominant_pollutant(&reading), Some(Pollutant::Pm25));
+    }
+
+    #[test]
+    fn air_now_parse_keeps_the_worst_row_and_components() {
+        let body = br#"[
+            {"dateObserved":"2026-03-06","hourObserved":"14:00","localTimeZone":"CST",
+             "reportingAreaName":"Minneapolis-St. Paul","parameterName":"PM2.5",
+             "nowcastAQI":42,"aqiCategoryName":"Good"},
+            {"dateObserved":"2026-03-06","hourObserved":"14:00","localTimeZone":"CST",
+             "reportingAreaName":"Minneapolis-St. Paul","parameterName":"OZONE",
+             "nowcastAQI":31,"aqiCategoryName":"Good"}
+        ]"#;
+        let parsed = parse_air_now(body).expect("parse").expect("reading");
+        assert_eq!(round_aqi(parsed.reading.us_aqi), Some(42));
+        assert_eq!(parsed.reading.components[0], Some(42.0));
+        assert_eq!(parsed.reading.components[1], Some(31.0));
+        assert_eq!(
+            parsed.reporting_area.as_deref(),
+            Some("Minneapolis-St. Paul")
+        );
+        assert_eq!(
+            parsed.observed_label.as_deref(),
+            Some("2026-03-06 14:00 CST")
+        );
+        assert!(parse_air_now(b"[]").expect("empty").is_none());
+    }
+
+    #[test]
+    fn air_now_url_rounds_coordinates_and_keeps_the_key_in_the_query() {
+        let url = air_now_url(45.071, -92.9391, "test-key");
+        assert_eq!(
+            url,
+            "https://www.airnowapi.org/aq/observation/current/ziplatlong/?format=application/json&latitude=45.07&longitude=-92.94&API_KEY=test-key"
+        );
     }
 }

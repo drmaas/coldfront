@@ -1,0 +1,20 @@
+[
+  {
+    "dateObserved": "2026-03-06",
+    "hourObserved": "14:00",
+    "localTimeZone": "CST",
+    "reportingAreaName": "Minneapolis-St. Paul",
+    "parameterName": "PM2.5",
+    "nowcastAQI": 42,
+    "aqiCategoryName": "Good"
+  },
+  {
+    "dateObserved": "2026-03-06",
+    "hourObserved": "14:00",
+    "localTimeZone": "CST",
+    "reportingAreaName": "Minneapolis-St. Paul",
+    "parameterName": "OZONE",
+    "nowcastAQI": 31,
+    "aqiCategoryName": "Good"
+  }
+]

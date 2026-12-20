@@ -318,6 +318,17 @@
       { "latitude": 0, "longitude": -0.005, "rounded_latitude": 0, "rounded_longitude": -0.01 }
     ]
   },
+  "air_now": {
+    "parse": {
+      "aqi": 42,
+      "reporting_area": "Minneapolis-St. Paul",
+      "observed_label": "2026-03-06 14:00 CST",
+      "pm25": 42,
+      "ozone": 31,
+      "pm10": null,
+      "time": "2026-03-06T14:00"
+    }
+  },
   "air": {
     "category_edges": [
       { "input": -1, "absent": true },

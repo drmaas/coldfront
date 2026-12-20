@@ -76,7 +76,6 @@ describe("AirSection", () => {
         quality={quality(modelReading)}
         airNow={{
           reading: airNowReading,
-          category: "Good",
           reportingArea: "Twin Cities",
           observedLabel: "2026-01-01 12:00 CST",
         }}
@@ -114,7 +113,6 @@ describe("AirSection", () => {
         quality={null}
         airNow={{
           reading: reading(43),
-          category: "Good",
           reportingArea: "Twin Cities",
           observedLabel: "2026-01-01 12:00 CST",
         }}

@@ -23,11 +23,12 @@ pub mod weather;
 pub mod zipcode;
 
 pub use air::{
-    AIR_QUALITY_BASE, AIRNOW_HOME, AirDay, AirPollenConnector, AirPollenOutlookAir,
-    AirPollenOutlookParts, AirQuality, AirReading, AqiCategory, POLLUTANTS, Pollutant,
-    air_daily_peaks, air_hourly_next24, air_pollen_outlook, air_pollen_outlook_parts,
-    air_quality_url, aqi_category, aqi_oneliner, aqi_swatch_rgb, dominant_pollutant,
-    format_air_caption, format_air_facts_line, parse_air_quality, round_air_coordinates, round_aqi,
+    AIR_NOW_BASE, AIR_QUALITY_BASE, AIRNOW_HOME, AirDay, AirNowCurrent, AirPollenConnector,
+    AirPollenOutlookAir, AirPollenOutlookParts, AirQuality, AirReading, AqiCategory, POLLUTANTS,
+    Pollutant, air_daily_peaks, air_hourly_next24, air_now_url, air_pollen_outlook,
+    air_pollen_outlook_parts, air_quality_url, aqi_category, aqi_oneliner, aqi_swatch_rgb,
+    dominant_pollutant, format_air_caption, format_air_facts_line, parse_air_now,
+    parse_air_quality, round_air_coordinates, round_aqi,
 };
 pub use alerts::{Alert, parse_alerts};
 pub use chart::{ChartPoint, RangePlacement, chart_points, range_placement};

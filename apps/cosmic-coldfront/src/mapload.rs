@@ -260,9 +260,30 @@ impl TileCache {
     }
 }
 
-pub async fn load_weather(client: &HttpClient, zip: &str) -> Result<WeatherBundle, Error> {
-    let place = client.lookup_zip(zip).await?;
-    load_weather_at_place(client, &place).await
+/// Resolve the saved location once. A five-digit ZIP uses Zippopotam; a
+/// geocoded city uses its saved coordinates without a network call.
+pub async fn resolve_place_from_config(
+    client: &HttpClient,
+    zip: &str,
+    city: &str,
+    state_abbreviation: &str,
+    latitude: f64,
+    longitude: f64,
+) -> Result<Place, Error> {
+    if is_us_zip(zip) {
+        return client.lookup_zip(zip).await;
+    }
+    if has_resolved_coordinates(latitude, longitude) {
+        return Ok(Place {
+            zip: zip.to_owned(),
+            city: city.to_owned(),
+            state: String::new(),
+            state_abbreviation: state_abbreviation.to_owned(),
+            latitude,
+            longitude,
+        });
+    }
+    Err(Error::InvalidZip)
 }
 
 pub async fn load_weather_at_place(
@@ -279,31 +300,6 @@ pub async fn load_weather_at_place(
         forecast,
         alerts,
     })
-}
-
-pub async fn load_weather_from_config(
-    client: &HttpClient,
-    zip: &str,
-    city: &str,
-    state_abbreviation: &str,
-    latitude: f64,
-    longitude: f64,
-) -> Result<WeatherBundle, Error> {
-    if is_us_zip(zip) {
-        return load_weather(client, zip).await;
-    }
-    if has_resolved_coordinates(latitude, longitude) {
-        let place = Place {
-            zip: zip.to_owned(),
-            city: city.to_owned(),
-            state: String::new(),
-            state_abbreviation: state_abbreviation.to_owned(),
-            latitude,
-            longitude,
-        };
-        return load_weather_at_place(client, &place).await;
-    }
-    Err(Error::InvalidZip)
 }
 
 #[must_use]

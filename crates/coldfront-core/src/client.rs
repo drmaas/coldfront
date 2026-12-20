@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::air::{AirQuality, air_quality_url, parse_air_quality};
+use crate::air::{
+    AirNowCurrent, AirQuality, air_now_url, air_quality_url, parse_air_now, parse_air_quality,
+};
 use crate::alerts::Alert;
 use crate::error::Error;
 use crate::forecast::Forecast;
@@ -100,6 +102,24 @@ impl HttpClient {
             .get_bytes(&air_quality_url(latitude, longitude))
             .await?;
         parse_air_quality(&bytes)
+    }
+
+    /// AirNow current observations. The key stays in the URL query, so errors
+    /// omit the request URL. An empty key returns `Ok(None)` without a request.
+    pub async fn air_now(
+        &self,
+        latitude: f64,
+        longitude: f64,
+        api_key: &str,
+    ) -> Result<Option<AirNowCurrent>, Error> {
+        let key = api_key.trim();
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let bytes = self
+            .get_bytes(&air_now_url(latitude, longitude, key))
+            .await?;
+        parse_air_now(&bytes)
     }
 
     /// Atmospore pollen forecast. The key goes in a header and stays out of errors.

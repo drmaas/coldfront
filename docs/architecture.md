@@ -23,6 +23,7 @@ flowchart LR
   NWS["api.weather.gov"]
   MT["MapTiler"]
   ATM["Atmospore"]
+  AN["AirNow"]
   IEM["IEM MRMS radar tiles"]
 
   Web --> DomainTS
@@ -37,6 +38,7 @@ flowchart LR
   Worker --> NWS
   Worker --> MT
   Worker --> ATM
+  Worker --> AN
 
   Applet --> Zip
   Applet --> Geo
@@ -44,6 +46,7 @@ flowchart LR
   Applet --> NWS
   Applet --> MT
   Applet --> ATM
+  Applet --> AN
   Applet --> IEM
 
   Web --> IEM
@@ -57,7 +60,7 @@ flowchart LR
 | `apps/cosmic-coldfront` | COSMIC panel applet. Links `coldfront-core`, talks to upstream hosts itself. Flat radar draws each cached tile on an iced canvas; Relief still rasterizes one board in `coldfront-core`. |
 | `crates/coldfront-core` | Rust domain crate. Web does not call it. `lib/domain.ts` is the parallel copy. |
 
-Web page: a Weather / Air quality switcher at the top swaps the main column between current conditions, the next 24 hours, the 10-day list, alerts, and air-quality detail. Weather shows the radar map beside the forecast. Air quality shows an AirNow GRIB2 AQI heatmap (about 10 km cells from the 2.5 km national grid) on the same basemap, with small ring markers for AirNow's monitor stations (a popover names the site, AQI, pollutant, and observed time) when a key is set, an hour timeline for the hours Coldfront archived itself (with Play/Pause and 1× / 2× / 4× speed that loop those archived hours once two or more exist), a Now / Today / Tomorrow / Daily max grid control that also follows a day picked in the daily-peak list, and prefers AirNow current observations for the headline AQI when a monitor answers, in a source-labeled AirNow card. A second Open-Meteo card shows the model current, all pollutants, hourly values, and daily peaks. Hourly and daily air peaks stay on the Open-Meteo model. Up to three alerts show, or "No active alerts" when the list is empty. Applet popup: tabbed Current, Radar, Hourly, and 10-day views, with Refresh, Air & allergies, Settings, and Alerts from the header. Up to three alerts show in the Alerts view. The applet keeps Open-Meteo for air quality and adds an Atmospore pollen forecast under it in the Air & allergies view.
+Web page: a Weather / Air quality switcher at the top swaps the main column between current conditions, the next 24 hours, the 10-day list, alerts, and air-quality detail. Weather shows the radar map beside the forecast. Air quality shows an AirNow GRIB2 AQI heatmap (about 10 km cells from the 2.5 km national grid) on the same basemap, with small ring markers for AirNow's monitor stations (a popover names the site, AQI, pollutant, and observed time) when a key is set, an hour timeline for the hours Coldfront archived itself (with Play/Pause and 1× / 2× / 4× speed that loop those archived hours once two or more exist), a Now / Today / Tomorrow / Daily max grid control that also follows a day picked in the daily-peak list, and prefers AirNow current observations for the headline AQI when a monitor answers, in a source-labeled AirNow card. A second Open-Meteo card shows the model current, all pollutants, hourly values, and daily peaks. Hourly and daily air peaks stay on the Open-Meteo model. Up to three alerts show, or "No active alerts" when the list is empty. Applet popup: tabbed Current, Radar, Hourly, and 10-day views, with Refresh, Air & allergies, Settings, and Alerts from the header. Up to three alerts show in the Alerts view. The applet also uses Open-Meteo for air quality, adds an AirNow current observation card when `AIRNOW_API_KEY` or a saved AirNow key is set, and adds an Atmospore pollen forecast under it in the Air & allergies view. Without an AirNow key or usable AirNow reading, the applet keeps the Open-Meteo model reading.
 
 ## No shared backend
 
@@ -67,7 +70,7 @@ The applet calls upstream hosts itself. Routing the applet's requests through th
 
 Change a shared rule in Rust, TypeScript, and `fixtures/contract.json` in one change. Both contract tests load the same fixtures. See [Contract lock](reference.md#contract-lock) for the full rule table.
 
-Shared chart helpers: `chart_points` / `chartPoints`, `range_placement` / `rangePlacement`. Shared day/night icons: `display_icon` / `displayIcon`. Shared relief sample and band rules: `coldfront-core` relief module and `radarRelief.ts`. Stay in Rust: `compose_radar_map`, `compose_viewport`, `render_relief`, `HttpClient`, `symbolic_icon`.
+Shared chart helpers: `chart_points` / `chartPoints`, `range_placement` / `rangePlacement`. Shared day/night icons: `display_icon` / `displayIcon`. Shared AirNow current observation parse: `parse_air_now` / `parseAirNowObservations`. Shared relief sample and band rules: `coldfront-core` relief module and `radarRelief.ts`. Stay in Rust: `compose_radar_map`, `compose_viewport`, `render_relief`, `HttpClient`, `symbolic_icon`.
 
 ## Data flow
 
@@ -136,9 +139,9 @@ Worker details, cache headers, and validation: [Worker API](reference.md#worker-
 
 App id `io.github.drmaas.CosmicColdfront`. `init` reads cosmic-config and does not fetch. After startup, a valid saved ZIP loads place, forecast, and alerts so the panel icon and temperature match. Closing the popup keeps memory; reopening does not refetch weather when `forecast` is set. Radar tiles load when the Radar tab opens.
 
-Popup tabs are Current, Radar, Hourly, and 10-day. Refresh, Air & allergies, Settings, and Alerts open from the header (not tab-bar segments). Pollen loads after a weather load for the current place, using the environment key or the saved key. The first load after startup reuses a cached success for the same rounded place and UTC day before it requests. Every tab uses a fixed 480×440 popup. The popup fill is opaque. The panel button window stays transparent. Radar Full screen asks the Wayland popup to grow toward the monitor (`set_size` on the popup, not a toplevel resize) and Restore returns it to 480×440 beside the panel. Invalid ZIP bumps `generation`, clears place and forecast, and returns with no network. Alert HTTP failure becomes an empty list. A failed same-ZIP refresh keeps the last forecast. A weather load that reloads the map drops cached radar tiles first, because radar tile keys carry an offset and not the scan instant; the basemap cache stays. A 30-minute timer and the Refresh button both go through that path. Stale `generation` / `map_generation` results are ignored.
+Popup tabs are Current, Radar, Hourly, and 10-day. Refresh, Air & allergies, Settings, and Alerts open from the header (not tab-bar segments). Each weather load resolves the saved ZIP once, then shares the place coordinates across forecast, alerts, Open-Meteo air quality, and AirNow. AirNow current observations load with each weather load when an AirNow key is present, using environment `AIRNOW_API_KEY` or the saved key. Pollen loads after a weather load for the current place, using the environment key or the saved key. The first load after startup reuses a cached success for the same rounded place and UTC day before it requests. Every tab uses a fixed 480×440 popup. The popup fill is opaque. The panel button window stays transparent. Radar Full screen asks the Wayland popup to grow toward the monitor (`set_size` on the popup, not a toplevel resize) and Restore returns it to 480×440 beside the panel. Invalid ZIP bumps `generation`, clears place and forecast, and returns with no network. Alert HTTP failure becomes an empty list. A failed same-ZIP refresh keeps the last forecast. A weather load that reloads the map drops cached radar tiles first, because radar tile keys carry an offset and not the scan instant; the basemap cache stays. A 30-minute timer and the Refresh button both go through that path. Stale `generation` / `map_generation` results are ignored.
 
-Config version 2: `zip`, saved city coordinates (`city`, `state_abbreviation`, `latitude`, `longitude`), `fahrenheit` (default true), `maptiler_api_key`, `allow_osm_basemap` (default false), and `atmospore_api_key`. Version 1 configs still load through cosmic-config's previous-version read. ZIP-only configs still load. Unit changes save without reload. Location changes refetch weather. The MapTiler key and OSM toggle reload the map after the Radar tab has been opened. The Atmospore key clears the pollen request and loads it again when weather is present.
+Config version 3: `zip`, saved city coordinates (`city`, `state_abbreviation`, `latitude`, `longitude`), `fahrenheit` (default true), `maptiler_api_key`, `allow_osm_basemap` (default false), `atmospore_api_key`, and `airnow_api_key`. Version 1 and 2 configs still load through cosmic-config's previous-version read (version 1 through the version 2 context). ZIP-only configs still load. Unit changes save without reload. Location changes refetch weather. The MapTiler key and OSM toggle reload the map after the Radar tab has been opened. The Atmospore key clears the pollen request and loads it again when weather is present. The AirNow key reloads the AirNow observation for the current place, or clears it when no key remains.
 
 ## Radar and basemap
 
@@ -203,8 +206,8 @@ flowchart TD
 | Alerts body fails to parse | Page error | Empty alert list |
 | MapTiler key missing | Radar on plain background | Next choice in basemap order |
 | Radar tiles missing | "Radar tiles unavailable" | Caption that radar is missing |
-| AirNow key missing | Heatmap still draws (the grid is public); Open-Meteo current stays | (web only) |
-| AirNow observation empty or failed | Open-Meteo current stays | (web only; applet unchanged) |
+| AirNow key missing | Heatmap still draws (the grid is public); Open-Meteo current stays | Open-Meteo model stays; no AirNow card |
+| AirNow observation empty or failed | Open-Meteo current stays | Open-Meteo model stays; any prior AirNow reading stays on a same-place refresh |
 | AirNow GRIB2 frame failed, oversized, or unsupported packing | Basemap and pin stay; map says unavailable | (web only) |
 | AirNow station request failed or key missing | Heatmap stays; markers keep the last set, or stay hidden without a key | (web only) |
 | Archived hour missing (`/api/air-frame?hour=` 404) | Last frame stays; caption note says that hour is not archived | (web only) |
@@ -220,7 +223,7 @@ AirNow observations and the national AQI grid update about once per hour, and th
 
 - No database, accounts, or shared session.
 - Web state is the URL, `localStorage` units, and memory. Applet settings are cosmic-config. Forecasts are memory only in both.
-- Worker is the only web credential boundary. The applet holds optional MapTiler and Atmospore keys in the environment or cosmic-config.
+- Worker is the only web credential boundary. The applet holds optional MapTiler, AirNow, and Atmospore keys in the environment or cosmic-config.
 - CI runs tests and builds. On a push to `main`, the same workflow deploys the Worker after those jobs pass. Arch package builds only on a `v*` tag.
 - Release version equality is the git tag, `apps/cosmic-coldfront` `version`, and `arch/PKGBUILD` `pkgver`. Core and web package versions are independent.
 - Crates are `publish = false`. License is GPL-3.0-only, matching libcosmic.

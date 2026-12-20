@@ -6,7 +6,7 @@ use cosmic::cosmic_config::{self, CosmicConfigEntry, cosmic_config_derive::Cosmi
 use crate::app::APP_ID;
 
 #[derive(Debug, Clone, CosmicConfigEntry, PartialEq)]
-#[version = 2]
+#[version = 3]
 pub struct Config {
     pub zip: String,
     /// Resolved city name when the location came from geocoding.
@@ -24,6 +24,9 @@ pub struct Config {
     /// Optional Atmospore key for the pollen forecast. `ATMOSPORE_API_KEY` in the
     /// environment wins over this.
     pub atmospore_api_key: String,
+    /// Optional AirNow key for current observations. `AIRNOW_API_KEY` in the
+    /// environment wins over this.
+    pub airnow_api_key: String,
 }
 
 impl Default for Config {
@@ -38,6 +41,7 @@ impl Default for Config {
             maptiler_api_key: String::new(),
             allow_osm_basemap: false,
             atmospore_api_key: String::new(),
+            airnow_api_key: String::new(),
         }
     }
 }
@@ -83,12 +87,29 @@ impl Config {
 }
 
 pub fn load() -> Config {
-    cosmic_config::Config::new(APP_ID, Config::VERSION)
-        .map(|context| match Config::get_entry(&context) {
+    let Ok(context) = cosmic_config::Config::new(APP_ID, Config::VERSION) else {
+        return Config::default();
+    };
+    let config = match Config::get_entry(&context) {
+        Ok(config) => config,
+        Err((_, config)) => config,
+    };
+    // Version 3 reaches version 2 through cosmic-config's previous slot. A
+    // version 1-only config sits one step further back, so read it through the
+    // version 2 context when the new version is still empty.
+    if config == Config::default()
+        && Config::VERSION > 2
+        && let Ok(older) = cosmic_config::Config::new(APP_ID, 2)
+    {
+        let older_config = match Config::get_entry(&older) {
             Ok(config) => config,
             Err((_, config)) => config,
-        })
-        .unwrap_or_default()
+        };
+        if older_config != Config::default() {
+            return older_config;
+        }
+    }
+    config
 }
 
 pub fn save(config: &Config) {
@@ -133,9 +154,10 @@ mod tests {
         v1.set("maptiler_api_key", "map-key").unwrap();
         v1.set("allow_osm_basemap", true).unwrap();
 
-        let v2 = cosmic_config::Config::with_custom_path(APP_ID, Config::VERSION, root.clone())
+        // A version 2 context also carries version 1 as its previous slot.
+        let v2 = cosmic_config::Config::with_custom_path(APP_ID, 2, root.clone())
             .expect("version 2 config");
-        let loaded = Config::get_entry(&v2).expect("version 1 should load as version 2");
+        let loaded = Config::get_entry(&v2).expect("version 1 should load through version 2");
 
         assert_eq!(loaded.zip, "54016");
         assert_eq!(loaded.city, "Hudson");
@@ -146,6 +168,32 @@ mod tests {
         assert_eq!(loaded.maptiler_api_key, "map-key");
         assert!(loaded.allow_osm_basemap);
         assert!(loaded.atmospore_api_key.is_empty());
+        assert!(loaded.airnow_api_key.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn version_2_config_loads_into_version_3() {
+        use cosmic::cosmic_config::ConfigSet;
+
+        let root = std::env::temp_dir().join(format!("coldfront-config-v2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let v2 = cosmic_config::Config::with_custom_path(APP_ID, 2, root.clone())
+            .expect("version 2 config");
+        v2.set("zip", "55115").unwrap();
+        v2.set("fahrenheit", false).unwrap();
+        v2.set("atmospore_api_key", "pollen-key").unwrap();
+
+        let v3 = cosmic_config::Config::with_custom_path(APP_ID, Config::VERSION, root.clone())
+            .expect("version 3 config");
+        let loaded = Config::get_entry(&v3).expect("version 2 should load as version 3");
+
+        assert_eq!(loaded.zip, "55115");
+        assert!(!loaded.fahrenheit);
+        assert_eq!(loaded.atmospore_api_key, "pollen-key");
+        assert!(loaded.airnow_api_key.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }

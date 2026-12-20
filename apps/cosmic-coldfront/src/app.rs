@@ -89,6 +89,7 @@ pub enum RadarMode {
 pub enum KeySource {
     Maptiler,
     Atmospore,
+    Airnow,
 }
 
 /// Last pollen request outcome. The forecast itself lives in `PollenState`.
@@ -210,17 +211,21 @@ pub struct AppModel {
     /// Key row that shows the copied tick until its timer ends.
     pub(crate) copied_key: Option<KeySource>,
     generation: u64,
+    airnow_generation: u64,
     map_generation: u64,
     settle_token: u64,
     pub(crate) place: Option<Place>,
     pub(crate) forecast: Option<Forecast>,
     pub(crate) alerts: Vec<Alert>,
     pub(crate) air: Option<coldfront_core::AirQuality>,
+    /// AirNow current observation, kept separate from the Open-Meteo model.
+    pub(crate) air_now: Option<coldfront_core::AirNowCurrent>,
     pub(crate) air_unavailable: bool,
     pub(crate) pollen: PollenState,
     /// Session toggle for the species with no pollen under the Allergens list.
     pub(crate) show_quiet_species: bool,
     pub(crate) atmospore_key_draft: String,
+    pub(crate) airnow_key_draft: String,
     pub(crate) weather_loading: bool,
     pub(crate) refresh_failed: bool,
     pub(crate) map_error: Option<String>,
@@ -403,6 +408,14 @@ pub enum Message {
     PollSettingsAnimations,
     ScaleFactor(f64),
     Modifiers(Modifiers),
+    PlaceReady {
+        generation: u64,
+        place: Place,
+    },
+    PlaceFailed {
+        generation: u64,
+        message: String,
+    },
     WeatherReady(Box<WeatherLoaded>),
     WeatherFailed {
         generation: u64,
@@ -415,6 +428,11 @@ pub enum Message {
     AirFailed {
         generation: u64,
     },
+    AirNowReady {
+        generation: u64,
+        air: Option<coldfront_core::AirNowCurrent>,
+    },
+    AirNowFailed,
     PollenReady {
         pollen_generation: u64,
         forecast: coldfront_core::PollenForecast,
@@ -429,6 +447,10 @@ pub enum Message {
     SaveAtmosporeKey,
     ClearAtmosporeKey,
     CopyAtmosporeKey,
+    AirNowKeyDraft(String),
+    SaveAirNowKey,
+    ClearAirNowKey,
+    CopyAirNowKey,
     MapReady {
         generation: u64,
         cache_epoch: u64,
@@ -500,17 +522,20 @@ impl cosmic::Application for AppModel {
             geocode_generation: 0,
             key_draft: config.maptiler_api_key.clone(),
             atmospore_key_draft: config.atmospore_api_key.clone(),
+            airnow_key_draft: config.airnow_api_key.clone(),
             copied_key: None,
             tab_model: build_tab_model(active_tab),
             unit_model: build_unit_model(config.fahrenheit),
             config,
             generation: 0,
+            airnow_generation: 0,
             map_generation: 0,
             settle_token: 0,
             place: None,
             forecast: None,
             alerts: Vec::new(),
             air: None,
+            air_now: None,
             air_unavailable: false,
             pollen: PollenState::default(),
             show_quiet_species: false,
@@ -670,11 +695,14 @@ impl cosmic::Application for AppModel {
                 let key_changed = config.maptiler_api_key != self.config.maptiler_api_key;
                 let osm_changed = config.allow_osm_basemap != self.config.allow_osm_basemap;
                 let pollen_key_changed = config.atmospore_api_key != self.config.atmospore_api_key;
+                let airnow_key_changed = config.airnow_api_key != self.config.airnow_api_key;
                 self.config = config;
                 self.zip_draft = location_draft(&self.config);
                 self.key_draft.clone_from(&self.config.maptiler_api_key);
                 self.atmospore_key_draft
                     .clone_from(&self.config.atmospore_api_key);
+                self.airnow_key_draft
+                    .clone_from(&self.config.airnow_api_key);
                 self.unit_model = build_unit_model(self.config.fahrenheit);
                 if location_changed {
                     return self.start_weather_load(true);
@@ -683,6 +711,9 @@ impl cosmic::Application for AppModel {
                 if pollen_key_changed {
                     self.pollen.reset();
                     tasks.push(self.load_pollen_if_stale());
+                }
+                if airnow_key_changed {
+                    tasks.push(self.start_air_now_load());
                 }
                 if (key_changed || osm_changed) && self.radar_opened {
                     tasks.push(self.reload_map(true));
@@ -778,6 +809,13 @@ impl cosmic::Application for AppModel {
             Message::ClearAtmosporeKey => {
                 clear_api_key_draft(&mut self.atmospore_key_draft);
                 return self.commit_atmospore_key();
+            }
+            Message::AirNowKeyDraft(value) => self.airnow_key_draft = value,
+            Message::SaveAirNowKey => return self.commit_airnow_key(),
+            Message::CopyAirNowKey => return self.copy_key(KeySource::Airnow),
+            Message::ClearAirNowKey => {
+                clear_api_key_draft(&mut self.airnow_key_draft);
+                return self.commit_airnow_key();
             }
             Message::ZipDraft(value) => {
                 self.zip_draft = value;
@@ -1140,14 +1178,40 @@ impl cosmic::Application for AppModel {
                 self.ctrl_held = modifiers.control();
                 self.shift_held = modifiers.shift();
             }
+            Message::PlaceReady { generation, place } => {
+                if generation != self.generation {
+                    return Task::none();
+                }
+                self.place = Some(place.clone());
+                let weather = spawn_weather_fetch(generation, place.clone());
+                let air = spawn_air_quality_fetch(generation, place.latitude, place.longitude);
+                let air_now = self.start_air_now_load();
+                return Task::batch([weather, air, air_now]);
+            }
+            Message::PlaceFailed {
+                generation,
+                message,
+            } => {
+                if generation != self.generation {
+                    return Task::none();
+                }
+                self.weather_loading = false;
+                if self.forecast.is_some() {
+                    self.refresh_failed = true;
+                } else {
+                    self.map_error = Some(message);
+                }
+                let _ = apply_air_failed(
+                    generation,
+                    self.generation,
+                    &mut self.air,
+                    &mut self.air_unavailable,
+                );
+            }
             Message::WeatherReady(loaded) => {
                 if loaded.generation != self.generation {
                     return Task::none();
                 }
-                let place_changed = self.place.as_ref().is_none_or(|place| {
-                    (place.latitude - loaded.bundle.place.latitude).abs() > f64::EPSILON
-                        || (place.longitude - loaded.bundle.place.longitude).abs() > f64::EPSILON
-                });
                 self.place = Some(loaded.bundle.place);
                 self.forecast = Some(loaded.bundle.forecast);
                 self.alerts = loaded.bundle.alerts;
@@ -1157,7 +1221,7 @@ impl cosmic::Application for AppModel {
                 self.selected_forecast_day = None;
                 let pollen = self.load_pollen_if_stale();
                 if self.active_tab == PopupTab::Radar || self.radar_opened {
-                    let clear_cache = place_changed || !self.map_ready();
+                    let clear_cache = !self.map_ready();
                     // Radar keys carry an offset, not the scan instant, so a
                     // same-place reload would keep old scans without this.
                     self.invalidate_radar_tiles();
@@ -1196,6 +1260,13 @@ impl cosmic::Application for AppModel {
                     &mut self.air_unavailable,
                 );
             }
+            Message::AirNowReady { generation, air } => {
+                let _ =
+                    apply_air_now_ready(generation, self.airnow_generation, &mut self.air_now, air);
+            }
+            // Keep the last AirNow reading on a same-place refresh failure;
+            // a place change clears it before the new load starts.
+            Message::AirNowFailed => {}
             Message::PollenReady {
                 pollen_generation,
                 forecast,
@@ -1391,13 +1462,22 @@ impl AppModel {
 
     fn commit_atmospore_key(&mut self) -> Task<cosmic::Action<Message>> {
         if apply_atmospore_key_draft(&mut self.config, &self.atmospore_key_draft)
-            == AtmosporeKeySave::Unchanged
+            == ApiKeySave::Unchanged
         {
             return Task::none();
         }
         config::save(&self.config);
         self.pollen.reset();
         self.load_pollen_if_stale()
+    }
+
+    fn commit_airnow_key(&mut self) -> Task<cosmic::Action<Message>> {
+        if apply_airnow_key_draft(&mut self.config, &self.airnow_key_draft) == ApiKeySave::Unchanged
+        {
+            return Task::none();
+        }
+        config::save(&self.config);
+        self.start_air_now_load()
     }
 
     /// Copy one Settings key and show a tick on that row for a moment. The
@@ -1408,6 +1488,7 @@ impl AppModel {
         let value = match source {
             KeySource::Maptiler => self.key_draft.as_str(),
             KeySource::Atmospore => self.atmospore_key_draft.as_str(),
+            KeySource::Airnow => self.airnow_key_draft.as_str(),
         };
         if value.is_empty() {
             return Task::none();
@@ -1566,12 +1647,17 @@ impl AppModel {
         // A pollen request from the old generation will be dropped. Allow the
         // next weather load to start a fresh one.
         self.pollen.invalidate();
+        self.airnow_generation = self.airnow_generation.wrapping_add(1);
+        if self.airnow_key().is_none() {
+            self.air_now = None;
+        }
         if zip_changed {
             self.reset_map_state();
             self.place = None;
             self.forecast = None;
             self.alerts.clear();
             self.air = None;
+            self.air_now = None;
             self.air_unavailable = false;
             self.pollen.reset();
         }
@@ -1588,18 +1674,17 @@ impl AppModel {
         let state_abbreviation = self.config.state_abbreviation.clone();
         let latitude = self.config.latitude;
         let longitude = self.config.longitude;
-        let zip_for_air = zip.clone();
-        let weather = cosmic::task::future(async move {
+        cosmic::task::future(async move {
             let client = match HttpClient::new() {
                 Ok(client) => client,
                 Err(error) => {
-                    return Message::WeatherFailed {
+                    return Message::PlaceFailed {
                         generation,
                         message: error.to_string(),
                     };
                 }
             };
-            match mapload::load_weather_from_config(
+            match mapload::resolve_place_from_config(
                 &client,
                 &zip,
                 &city,
@@ -1609,46 +1694,50 @@ impl AppModel {
             )
             .await
             {
-                Ok(bundle) => Message::WeatherReady(Box::new(WeatherLoaded { generation, bundle })),
-                Err(error) => Message::WeatherFailed {
+                Ok(place) => Message::PlaceReady { generation, place },
+                Err(error) => Message::PlaceFailed {
                     generation,
                     message: error.to_string(),
                 },
             }
-        });
-        let air = cosmic::task::future(async move {
-            let client = match HttpClient::new() {
-                Ok(client) => client,
-                Err(_) => return Message::AirFailed { generation },
-            };
-            let (latitude, longitude) = if is_us_zip(&zip_for_air) {
-                match client.lookup_zip(&zip_for_air).await {
-                    Ok(place) => (place.latitude, place.longitude),
-                    Err(_) => return Message::AirFailed { generation },
-                }
-            } else if coldfront_core::has_resolved_coordinates(latitude, longitude) {
-                (latitude, longitude)
-            } else {
-                return Message::AirFailed { generation };
-            };
-            match client.air_quality(latitude, longitude).await {
-                Ok(air) => Message::AirReady { generation, air },
-                Err(_) => Message::AirFailed { generation },
-            }
-        });
-        Task::batch([weather, air])
+        })
     }
 
-    /// Environment key wins over the saved key, like the MapTiler order.
-    fn atmospore_key(&self) -> Option<String> {
-        if let Ok(value) = std::env::var("ATMOSPORE_API_KEY") {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+    fn airnow_key(&self) -> Option<String> {
+        configured_key("AIRNOW_API_KEY", &self.config.airnow_api_key)
+    }
+
+    fn start_air_now_load(&mut self) -> Task<cosmic::Action<Message>> {
+        self.airnow_generation = self.airnow_generation.wrapping_add(1);
+        let generation = self.airnow_generation;
+        let Some(api_key) = self.airnow_key() else {
+            self.air_now = None;
+            return Task::none();
+        };
+        let Some(place) = self.place.clone() else {
+            // An in-flight load resolves the place and starts AirNow.
+            if self.weather_loading || !self.config.has_weather_location() {
+                return Task::none();
             }
-        }
-        let trimmed = self.config.atmospore_api_key.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+            return self.start_weather_load(false);
+        };
+        cosmic::task::future(async move {
+            let client = match HttpClient::new() {
+                Ok(client) => client,
+                Err(_) => return Message::AirNowFailed,
+            };
+            match client
+                .air_now(place.latitude, place.longitude, &api_key)
+                .await
+            {
+                Ok(air) => Message::AirNowReady { generation, air },
+                Err(_) => Message::AirNowFailed,
+            }
+        })
+    }
+
+    fn atmospore_key(&self) -> Option<String> {
+        configured_key("ATMOSPORE_API_KEY", &self.config.atmospore_api_key)
     }
 
     /// One Atmospore call per rounded place and UTC day.
@@ -3234,25 +3323,63 @@ fn location_changed(previous: &Config, next: &Config) -> bool {
         || previous.longitude != next.longitude
 }
 
+fn spawn_weather_fetch(generation: u64, place: Place) -> Task<cosmic::Action<Message>> {
+    cosmic::task::future(async move {
+        let client = match HttpClient::new() {
+            Ok(client) => client,
+            Err(error) => {
+                return Message::WeatherFailed {
+                    generation,
+                    message: error.to_string(),
+                };
+            }
+        };
+        match mapload::load_weather_at_place(&client, &place).await {
+            Ok(bundle) => Message::WeatherReady(Box::new(WeatherLoaded { generation, bundle })),
+            Err(error) => Message::WeatherFailed {
+                generation,
+                message: error.to_string(),
+            },
+        }
+    })
+}
+
+fn spawn_air_quality_fetch(
+    generation: u64,
+    latitude: f64,
+    longitude: f64,
+) -> Task<cosmic::Action<Message>> {
+    cosmic::task::future(async move {
+        let client = match HttpClient::new() {
+            Ok(client) => client,
+            Err(_) => return Message::AirFailed { generation },
+        };
+        match client.air_quality(latitude, longitude).await {
+            Ok(air) => Message::AirReady { generation, air },
+            Err(_) => Message::AirFailed { generation },
+        }
+    })
+}
+
+fn configured_key(env_name: &str, saved: &str) -> Option<String> {
+    let from_env = std::env::var(env_name).ok();
+    from_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            let trimmed = saved.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .map(str::to_string)
+}
+
 pub(crate) fn basemap_kind(config: &Config) -> BasemapKind {
     // The raster style follows the COSMIC appearance so a dark desktop gets a
     // dark map instead of a pale one.
     let dark = cosmic::theme::is_dark();
-    if let Ok(value) = std::env::var("MAPTILER_API_KEY") {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return BasemapKind::MapTiler {
-                key: trimmed.to_string(),
-                dark,
-            };
-        }
-    }
-    let trimmed = config.maptiler_api_key.trim();
-    if !trimmed.is_empty() {
-        return BasemapKind::MapTiler {
-            key: trimmed.to_string(),
-            dark,
-        };
+    if let Some(key) = configured_key("MAPTILER_API_KEY", &config.maptiler_api_key) {
+        return BasemapKind::MapTiler { key, dark };
     }
     if config.allow_osm_basemap {
         BasemapKind::Osm
@@ -3291,6 +3418,19 @@ pub(crate) fn apply_air_failed(
     }
     *air_unavailable = true;
     air.is_some()
+}
+
+pub(crate) fn apply_air_now_ready(
+    task_generation: u64,
+    current_generation: u64,
+    air_now: &mut Option<coldfront_core::AirNowCurrent>,
+    payload: Option<coldfront_core::AirNowCurrent>,
+) -> bool {
+    if task_generation != current_generation {
+        return false;
+    }
+    *air_now = payload;
+    true
 }
 
 pub(crate) fn cache_absorb_allowed(task_epoch: u64, current_epoch: u64) -> bool {
@@ -3407,7 +3547,7 @@ pub(crate) fn apply_maptiler_key_draft(config: &mut Config, key_draft: &str) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AtmosporeKeySave {
+pub(crate) enum ApiKeySave {
     Unchanged,
     Saved,
 }
@@ -3415,13 +3555,23 @@ pub(crate) enum AtmosporeKeySave {
 pub(crate) fn apply_atmospore_key_draft(
     config: &mut Config,
     atmospore_key_draft: &str,
-) -> AtmosporeKeySave {
+) -> ApiKeySave {
     let key = atmospore_key_draft.trim().to_string();
     if config.atmospore_api_key == key {
-        AtmosporeKeySave::Unchanged
+        ApiKeySave::Unchanged
     } else {
         config.atmospore_api_key = key;
-        AtmosporeKeySave::Saved
+        ApiKeySave::Saved
+    }
+}
+
+pub(crate) fn apply_airnow_key_draft(config: &mut Config, airnow_key_draft: &str) -> ApiKeySave {
+    let key = airnow_key_draft.trim().to_string();
+    if config.airnow_api_key == key {
+        ApiKeySave::Unchanged
+    } else {
+        config.airnow_api_key = key;
+        ApiKeySave::Saved
     }
 }
 
@@ -3587,16 +3737,16 @@ mod tests {
     use coldfront_core::{AirDay, AirQuality, AirReading, PollenBand, PollenDay, PollenForecast};
 
     use super::{
-        AtmosporeKeySave, GESTURE_FRAME, MAP_SETTLE, PlaybackStep, PollenKey, PollenRequest,
-        PollenState, advance_radar_tick_allowed, allow_radar_zoom_fallbacks, apply_air_failed,
-        apply_air_ready, apply_atmospore_key_draft, apply_frame_slider_scrub,
-        apply_maptiler_key_draft, apply_motion_settings_playback, apply_popup_dismissed,
-        apply_toggle_play, cache_absorb_allowed, clear_api_key_draft, format_panel_temperature,
-        lookback_clears_playback_wait, maptiler_key_change_needs_reload, merge_lookback_offsets,
-        next_playback_step, playback_advance_during_gesture, playback_advance_tick,
-        popup_live_settings, prefetch_absorb_allowed, relief_orbit_paint_due,
-        revalidate_ready_offsets, should_adopt_shown_offset, stalled_pending_offset,
-        wait_blocking_pending_offset,
+        ApiKeySave, GESTURE_FRAME, MAP_SETTLE, PlaybackStep, PollenKey, PollenRequest, PollenState,
+        advance_radar_tick_allowed, allow_radar_zoom_fallbacks, apply_air_failed,
+        apply_air_now_ready, apply_air_ready, apply_airnow_key_draft, apply_atmospore_key_draft,
+        apply_frame_slider_scrub, apply_maptiler_key_draft, apply_motion_settings_playback,
+        apply_popup_dismissed, apply_toggle_play, cache_absorb_allowed, clear_api_key_draft,
+        format_panel_temperature, lookback_clears_playback_wait, maptiler_key_change_needs_reload,
+        merge_lookback_offsets, next_playback_step, playback_advance_during_gesture,
+        playback_advance_tick, popup_live_settings, prefetch_absorb_allowed,
+        relief_orbit_paint_due, revalidate_ready_offsets, should_adopt_shown_offset,
+        stalled_pending_offset, wait_blocking_pending_offset,
     };
     use crate::config::Config;
 
@@ -3629,11 +3779,27 @@ mod tests {
         let mut draft = "typed".into();
         clear_api_key_draft(&mut draft);
         let save = apply_atmospore_key_draft(&mut config, &draft);
-        assert_eq!(save, AtmosporeKeySave::Saved);
+        assert_eq!(save, ApiKeySave::Saved);
         assert!(config.atmospore_api_key.is_empty());
 
         let again = apply_atmospore_key_draft(&mut config, &draft);
-        assert_eq!(again, AtmosporeKeySave::Unchanged);
+        assert_eq!(again, ApiKeySave::Unchanged);
+    }
+
+    #[test]
+    fn clear_airnow_key_draft_empties_config_and_starts_reload() {
+        let mut config = Config {
+            airnow_api_key: "stored".into(),
+            ..Config::default()
+        };
+        let mut draft = "typed".into();
+        clear_api_key_draft(&mut draft);
+        let save = apply_airnow_key_draft(&mut config, &draft);
+        assert_eq!(save, ApiKeySave::Saved);
+        assert!(config.airnow_api_key.is_empty());
+
+        let again = apply_airnow_key_draft(&mut config, &draft);
+        assert_eq!(again, ApiKeySave::Unchanged);
     }
 
     #[test]
@@ -4192,5 +4358,39 @@ mod tests {
         ));
         assert!(!unavailable);
         assert_eq!(air.as_ref().unwrap().daily[0].max_aqi, Some(41));
+    }
+
+    fn sample_air_now() -> coldfront_core::AirNowCurrent {
+        coldfront_core::AirNowCurrent {
+            reading: AirReading {
+                time: "2026-03-06T14:00".into(),
+                us_aqi: Some(42.0),
+                components: [Some(42.0), Some(31.0), None, None, None, None],
+            },
+            reporting_area: Some("Minneapolis-St. Paul".into()),
+            observed_label: Some("2026-03-06 14:00 CST".into()),
+        }
+    }
+
+    #[test]
+    fn air_now_ready_ignores_stale_generation_and_replaces_reading() {
+        let mut air_now = None;
+        assert!(!apply_air_now_ready(
+            1,
+            2,
+            &mut air_now,
+            Some(sample_air_now())
+        ));
+        assert!(air_now.is_none());
+        assert!(apply_air_now_ready(
+            2,
+            2,
+            &mut air_now,
+            Some(sample_air_now())
+        ));
+        assert_eq!(
+            air_now.unwrap().reporting_area.as_deref(),
+            Some("Minneapolis-St. Paul")
+        );
     }
 }

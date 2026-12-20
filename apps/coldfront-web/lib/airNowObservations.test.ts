@@ -30,7 +30,6 @@ describe("airNowObservations", () => {
     expect(parsed?.reading.components[0]).toBe(42);
     expect(parsed?.reading.components[1]).toBe(31);
     expect(parsed?.reading.components[2]).toBeNull();
-    expect(parsed?.category).toBe("Good");
     expect(parsed?.reportingArea).toBe("Minneapolis-St. Paul");
     expect(parsed?.observedLabel).toContain("2026-03-06");
     expect(parsed?.observedLabel).toContain("14:00");

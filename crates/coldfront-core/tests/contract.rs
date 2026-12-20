@@ -19,9 +19,9 @@ use coldfront_core::{
     display_wind_mph, dominant_pollutant, fit_ortho_half_extents, forecast_url, format_as_of,
     format_clock_time, format_pollen_grains, format_radar_clock, hour_display_condition,
     hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours,
-    nighttime_summary, parse_air_quality, parse_alerts, parse_geocode_search, parse_open_meteo,
-    parse_pollen, parse_route_path, parse_zippopotam, place_from_geocode_hit, pollen_band,
-    pollen_species_has_signal, pollen_url, pollen_worst_band, range_placement,
+    nighttime_summary, parse_air_now, parse_air_quality, parse_alerts, parse_geocode_search,
+    parse_open_meteo, parse_pollen, parse_route_path, parse_zippopotam, place_from_geocode_hit,
+    pollen_band, pollen_species_has_signal, pollen_url, pollen_worst_band, range_placement,
     round_air_coordinates, round_aqi, round_half_away_from_zero, round_pollen_grains,
     tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
     wind_vane_rotation_degrees,
@@ -1059,6 +1059,28 @@ fn air_quality_rules_match_the_contract() {
             Some(advice.to_string())
         );
     }
+
+    let air_now = &contract["air_now"]["parse"];
+    let parsed_now = parse_air_now(&fixture("airnow-55115.json"))
+        .expect("parse airnow")
+        .expect("airnow reading");
+    assert_eq!(
+        round_aqi(parsed_now.reading.us_aqi),
+        Some(air_now["aqi"].as_i64().unwrap() as i32)
+    );
+    assert_eq!(parsed_now.reading.time, air_now["time"].as_str().unwrap());
+    assert_eq!(
+        parsed_now.reporting_area.as_deref(),
+        air_now["reporting_area"].as_str()
+    );
+    assert_eq!(
+        parsed_now.observed_label.as_deref(),
+        air_now["observed_label"].as_str()
+    );
+    assert_eq!(parsed_now.reading.components[0], air_now["pm25"].as_f64());
+    assert_eq!(parsed_now.reading.components[1], air_now["ozone"].as_f64());
+    assert_eq!(parsed_now.reading.components[2], None);
+    assert!(parse_air_now(b"[]").expect("empty airnow").is_none());
 
     let parsed_air = parse_air_quality(&fixture("open-meteo-air-55115.json")).expect("parse air");
     let expect = &air["parse"];

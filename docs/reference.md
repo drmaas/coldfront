@@ -25,9 +25,10 @@ Change a shared rule in Rust, in TypeScript, and in `fixtures/contract.json` in 
 | Relief echo bands and ortho fit | `band_height` / `bandHeight`, `fit_ortho_half_extents` / `fitOrthoHalfExtents` | yes |
 | Hourly chart and daily range bar | `chart_points` / `chartPoints`, `range_placement` / `rangePlacement` | yes |
 | Pollen bands, advice, parse, and species order | `pollen_band`, `pollen_worst_band`, `parse_pollen`, `pollen_species_has_signal` and the TypeScript twins | yes |
+| AirNow current observation parse | `parse_air_now` / `parseAirNowObservations` | yes |
 | Panel icon names | `symbolic_icon` | no |
 
-Both contract tests load `fixtures/contract.json`, `zippopotam-55115.json`, `open-meteo-55115.json`, and the NWS alert fixtures. Rust: `crates/coldfront-core/tests/contract.rs`. Web: `apps/coldfront-web/lib/contract.test.ts`.
+Both contract tests load `fixtures/contract.json`, `zippopotam-55115.json`, `open-meteo-55115.json`, `airnow-55115.json`, and the NWS alert fixtures. Rust: `crates/coldfront-core/tests/contract.rs`. Web: `apps/coldfront-web/lib/contract.test.ts`.
 
 ## Upstream data
 
@@ -94,7 +95,7 @@ Only `GET` and `HEAD` are allowed. Other methods return 405.
 
 `planApi` chooses the upstream. `proxyApi` performs it. Response headers are `content-type` and `cache-control` only. The upstream URL is not copied into the response. Thrown failures return 502 and a log line with the path and error message, not the upstream URL.
 
-`MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` are optional Worker secrets. The applet also reads `MAPTILER_API_KEY` and `ATMOSPORE_API_KEY` from its environment, then from cosmic-config. They are not declared in `cloudflare.config.ts`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the AQI heatmap needs no key. An empty Atmospore key means `/api/pollen` returns 404 without calling Atmospore.
+`MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` are optional Worker secrets. The applet also reads `MAPTILER_API_KEY`, `AIRNOW_API_KEY`, and `ATMOSPORE_API_KEY` from its environment, then from cosmic-config. They are not declared in `cloudflare.config.ts`, so generated `Env` does not list them. The Worker reads each with a cast. An empty MapTiler key means no basemap. An empty AirNow key means `/api/air-now` returns 404 without calling AirNow; the applet skips the AirNow request and keeps the Open-Meteo model; the AQI heatmap needs no key. An empty Atmospore key means `/api/pollen` returns 404 without calling Atmospore.
 
 | Path | Result | Cache-Control |
 | --- | --- | --- |

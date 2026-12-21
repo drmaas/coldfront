@@ -30,7 +30,7 @@ pub use air::{
     dominant_pollutant, format_air_caption, format_air_facts_line, parse_air_now,
     parse_air_quality, round_air_coordinates, round_aqi,
 };
-pub use alerts::{Alert, parse_alerts};
+pub use alerts::{Alert, alert_start_time, format_alert_time, parse_alerts};
 pub use chart::{ChartPoint, RangePlacement, chart_points, range_placement};
 pub use client::{HttpClient, forecast_url};
 pub use conditions::{

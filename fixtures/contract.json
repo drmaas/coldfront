@@ -302,6 +302,41 @@
     "eureka_ca_latitude": 40.80207,
     "eureka_ca_longitude": -124.16367
   },
+  "alert_time": [
+    { "input": "2026-11-17T21:00:00-06:00", "label": "Nov 17, 9:00 PM" },
+    { "input": "2026-12-24T12:00:00-06:00", "label": "Dec 24, 12:00 PM" },
+    { "input": "2026-12-24T00:05:00Z", "label": "Dec 24, 12:05 AM" },
+    { "input": "", "label": "" },
+    { "input": "bad", "label": "bad" }
+  ],
+  "alert_start": [
+    {
+      "onset": "2026-12-23T06:00:00-06:00",
+      "headline": "Winter Storm Warning issued December 21 at 12:22PM CST until December 24 at 12:00PM CST by NWS Twin Cities/Chanhassen MN",
+      "label": "Dec 23, 6:00 AM"
+    },
+    {
+      "onset": "2026-12-24T12:00:00-06:00",
+      "headline": "Winter Storm Warning issued December 21 at 12:22PM CST until December 24 at 12:00PM CST by NWS Twin Cities/Chanhassen MN",
+      "label": null
+    },
+    {
+      "onset": "2026-12-23T06:00:00-06:00",
+      "headline": "Winter Storm Warning until Dec 23 at 6 AM CST",
+      "label": null
+    },
+    {
+      "onset": "2026-11-17T16:00:00-06:00",
+      "headline": "Wind Advisory until November 17 at 9:00 PM CST",
+      "label": "Nov 17, 4:00 PM"
+    },
+    {
+      "onset": "2026-12-23T18:00:00-06:00",
+      "headline": "Winter Storm Warning issued December 23 at 12:22PM CST until December 24 at 6:00PM CST by NWS Twin Cities/Chanhassen MN",
+      "label": "Dec 23, 6:00 PM"
+    },
+    { "onset": "", "headline": "Wind Advisory", "label": null }
+  ],
   "air_quality": {
     "base": "https://air-quality-api.open-meteo.com/v1/air-quality",
     "params": {

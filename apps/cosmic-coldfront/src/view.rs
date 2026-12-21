@@ -18,10 +18,11 @@ use cosmic::widget::svg;
 use coldfront_core::{
     AirNowCurrent, AirPollenConnector, AirPollenOutlookAir, AqiCategory, Day, Forecast, POLLUTANTS,
     Place, PollenBand, PollenDay, PollenForecast, PollenSpecies, SnapshotTransform,
-    air_pollen_outlook_parts, aqi_category, aqi_oneliner, chart_points, current_display_condition,
-    day_header_label, day_label, day_list_label, daytime_display_condition, daytime_summary,
-    daytime_wind_direction_degrees, display_icon_for_condition, display_temperature,
-    dominant_pollutant, format_air_caption, format_as_of, format_clock_time, format_geocode_label,
+    air_pollen_outlook_parts, alert_start_time, aqi_category, aqi_oneliner, chart_points,
+    current_display_condition, day_header_label, day_label, day_list_label,
+    daytime_display_condition, daytime_summary, daytime_wind_direction_degrees,
+    display_icon_for_condition, display_temperature, dominant_pollutant, format_air_caption,
+    format_alert_time, format_as_of, format_clock_time, format_geocode_label,
     format_hour_wind_strip, format_pollen_grains, format_precip_amount_mm, format_wind_readout,
     hour_display_condition, hour_label, next_hours, nighttime_summary, pollen_species_has_signal,
     range_placement, round_aqi, wind_vane_rotation_degrees,
@@ -1058,7 +1059,7 @@ fn alerts_tab(app: &AppModel) -> Element<'_, Message> {
     }
 
     let mut list = widget::list_column();
-    for alert in app.alerts.iter().take(3) {
+    for (index, alert) in app.alerts.iter().take(3).enumerate() {
         let mut item = widget::Column::new().spacing(spacing.space_xxxs).push(
             widget::Row::new()
                 .spacing(spacing.space_xxs)
@@ -1070,8 +1071,54 @@ fn alerts_tab(app: &AppModel) -> Element<'_, Message> {
                 )
                 .push(widget::text::body(alert.event.clone())),
         );
+        let meta = [alert.severity.trim(), alert.urgency.trim()]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !meta.is_empty() {
+            item = item.push(widget::text::caption(meta));
+        }
         if !alert.headline.is_empty() {
             item = item.push(widget::text::caption(alert.headline.clone()));
+        }
+        let starts = alert_start_time(&alert.onset, &alert.headline);
+        let ends = format_alert_time(&alert.ends);
+        let has_details = !alert.description.is_empty()
+            || !alert.instruction.is_empty()
+            || starts.is_some()
+            || !ends.is_empty()
+            || !alert.sender_name.is_empty();
+        let expanded = app.expanded_alerts.contains(&index);
+        if has_details {
+            let label = if expanded {
+                fl!("alert-hide-details")
+            } else {
+                fl!("alert-show-details")
+            };
+            item =
+                item.push(widget::button::link(label).on_press(Message::ToggleAlertDetails(index)));
+        }
+        if expanded {
+            if !alert.description.is_empty() {
+                item = item.push(widget::text::body(alert.description.clone()));
+            }
+            if !alert.instruction.is_empty() {
+                item = item.push(widget::text::caption(fl!("alert-instruction")));
+                item = item.push(widget::text::body(alert.instruction.clone()));
+            }
+            if let Some(starts) = starts {
+                item = item.push(widget::text::caption(fl!("alert-starts", time = starts)));
+            }
+            if !ends.is_empty() {
+                item = item.push(widget::text::caption(fl!("alert-ends", time = ends)));
+            }
+            if !alert.sender_name.is_empty() {
+                item = item.push(widget::text::caption(fl!(
+                    "alert-issued-by",
+                    sender = alert.sender_name.clone()
+                )));
+            }
         }
         list = list.add(item);
     }

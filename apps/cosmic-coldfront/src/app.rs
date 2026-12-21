@@ -217,6 +217,8 @@ pub struct AppModel {
     pub(crate) place: Option<Place>,
     pub(crate) forecast: Option<Forecast>,
     pub(crate) alerts: Vec<Alert>,
+    /// Alert cards whose details are expanded in the Alerts view, by index.
+    pub(crate) expanded_alerts: HashSet<usize>,
     pub(crate) air: Option<coldfront_core::AirQuality>,
     /// AirNow current observation, kept separate from the Open-Meteo model.
     pub(crate) air_now: Option<coldfront_core::AirNowCurrent>,
@@ -355,6 +357,7 @@ pub enum Message {
     },
     ToggleOsm(bool),
     SelectTab(PopupTab),
+    ToggleAlertDetails(usize),
     TabActivated(segmented_button::Entity),
     UnitActivated(segmented_button::Entity),
     TogglePlay,
@@ -534,6 +537,7 @@ impl cosmic::Application for AppModel {
             place: None,
             forecast: None,
             alerts: Vec::new(),
+            expanded_alerts: HashSet::new(),
             air: None,
             air_now: None,
             air_unavailable: false,
@@ -905,6 +909,11 @@ impl cosmic::Application for AppModel {
                 }
             }
             Message::SelectTab(tab) => return self.select_tab(tab),
+            Message::ToggleAlertDetails(index) => {
+                if !self.expanded_alerts.remove(&index) {
+                    self.expanded_alerts.insert(index);
+                }
+            }
             Message::TabActivated(entity) => {
                 if let Some(&tab) = self.tab_model.data::<PopupTab>(entity) {
                     return self.select_tab(tab);
@@ -1215,6 +1224,7 @@ impl cosmic::Application for AppModel {
                 self.place = Some(loaded.bundle.place);
                 self.forecast = Some(loaded.bundle.forecast);
                 self.alerts = loaded.bundle.alerts;
+                self.expanded_alerts.clear();
                 self.weather_loading = false;
                 self.refresh_failed = false;
                 self.map_error = None;
@@ -1656,6 +1666,7 @@ impl AppModel {
             self.place = None;
             self.forecast = None;
             self.alerts.clear();
+            self.expanded_alerts.clear();
             self.air = None;
             self.air_now = None;
             self.air_unavailable = false;
@@ -1666,6 +1677,7 @@ impl AppModel {
             self.place = None;
             self.forecast = None;
             self.alerts.clear();
+            self.expanded_alerts.clear();
             self.map_error = Some(coldfront_core::Error::InvalidZip.to_string());
             return Task::none();
         }

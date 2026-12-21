@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { currentDisplayCondition } from "./conditions";
 import {
+  alertStartTime,
   appletRadarFrames,
   appletRadarFramesFor,
   appletRadarIntervalMs,
@@ -13,6 +14,7 @@ import {
   displayIcon,
   displayTemperature,
   displayWindMph,
+  formatAlertTime,
   formatAsOf,
   formatClockTime,
   formatRadarClock,
@@ -114,6 +116,8 @@ const contract = fixture("contract.json") as {
   daily4_pop: number;
   display: { temp_f: number; apparent_f: number; temp_c: number; wind_mph: number };
   rounding: { input: number; away_from_zero: number };
+  alert_time: Array<{ input: string; label: string }>;
+  alert_start: Array<{ onset: string; headline: string; label: string | null }>;
   chart: {
     values: number[];
     column_width: number;
@@ -587,8 +591,24 @@ describe("shared fixtures", () => {
     expect(alerts).toHaveLength(1);
     expect(alerts[0].event).toBe("Wind Advisory");
     expect(alerts[0].severity).toBe("Moderate");
+    expect(alerts[0].urgency).toBe("Expected");
+    expect(alerts[0].description).toContain("West winds");
+    expect(alerts[0].onset).toBe("2026-11-17T16:00:00-06:00");
+    expect(alerts[0].ends).toBe("2026-11-17T21:00:00-06:00");
     expect(alerts[0].senderName).toBe("NWS Twin Cities MN");
     expect(alerts[0].instruction).toContain("high profile");
+  });
+
+  it("formats alert times", () => {
+    for (const row of contract.alert_time) {
+      expect(formatAlertTime(row.input)).toBe(row.label);
+    }
+  });
+
+  it("shows alert start times unless the headline has them", () => {
+    for (const row of contract.alert_start) {
+      expect(alertStartTime(row.onset, row.headline)).toBe(row.label);
+    }
   });
 
   it("builds the same radar tiles as Rust", () => {

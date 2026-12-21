@@ -11,20 +11,20 @@ use coldfront_core::forecast::{Current, Forecast, Hour};
 use coldfront_core::pollen::{PollenBand, PollenSpecies, PollenType};
 use coldfront_core::{
     LIVE_TILE_MARGIN, OrthoFit, PLAYBACK_PENDING_STALL_MS, RadarLookback, RadarSpeed, RouteTarget,
-    air_daily_peaks, air_hourly_next24, air_pollen_outlook, air_quality_url,
+    air_daily_peaks, air_hourly_next24, air_pollen_outlook, air_quality_url, alert_start_time,
     applet_radar_frames_at, applet_radar_frames_for, applet_radar_interval_ms, aqi_category,
     aqi_oneliner, band_height, chart_points, cloud_cover_category, compass_direction_16,
     current_display_condition, day_header_label, day_label, day_list_label,
     daytime_display_condition, daytime_summary, describe, display_icon, display_temperature,
-    display_wind_mph, dominant_pollutant, fit_ortho_half_extents, forecast_url, format_as_of,
-    format_clock_time, format_pollen_grains, format_radar_clock, hour_display_condition,
-    hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile, location_path, next_hours,
-    nighttime_summary, parse_air_now, parse_air_quality, parse_alerts, parse_geocode_search,
-    parse_open_meteo, parse_pollen, parse_route_path, parse_zippopotam, place_from_geocode_hit,
-    pollen_band, pollen_species_has_signal, pollen_url, pollen_worst_band, range_placement,
-    round_air_coordinates, round_aqi, round_half_away_from_zero, round_pollen_grains,
-    tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
-    wind_vane_rotation_degrees,
+    display_wind_mph, dominant_pollutant, fit_ortho_half_extents, forecast_url, format_alert_time,
+    format_as_of, format_clock_time, format_pollen_grains, format_radar_clock,
+    hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile,
+    location_path, next_hours, nighttime_summary, parse_air_now, parse_air_quality, parse_alerts,
+    parse_geocode_search, parse_open_meteo, parse_pollen, parse_route_path, parse_zippopotam,
+    place_from_geocode_hit, pollen_band, pollen_species_has_signal, pollen_url, pollen_worst_band,
+    range_placement, round_air_coordinates, round_aqi, round_half_away_from_zero,
+    round_pollen_grains, tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for,
+    web_radar_interval_ms, wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -475,8 +475,30 @@ fn alerts_parse_empty_and_a_wind_advisory() {
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].event, "Wind Advisory");
     assert_eq!(alerts[0].severity, "Moderate");
+    assert_eq!(alerts[0].urgency, "Expected");
+    assert!(alerts[0].description.contains("West winds"));
+    assert_eq!(alerts[0].onset, "2026-11-17T16:00:00-06:00");
+    assert_eq!(alerts[0].ends, "2026-11-17T21:00:00-06:00");
     assert_eq!(alerts[0].sender_name, "NWS Twin Cities MN");
     assert!(alerts[0].instruction.contains("high profile"));
+}
+
+#[test]
+fn alert_times_match_the_contract() {
+    let contract = contract();
+    for row in contract["alert_time"].as_array().unwrap() {
+        assert_eq!(
+            format_alert_time(row["input"].as_str().unwrap()),
+            row["label"].as_str().unwrap()
+        );
+    }
+    for row in contract["alert_start"].as_array().unwrap() {
+        let actual = alert_start_time(
+            row["onset"].as_str().unwrap(),
+            row["headline"].as_str().unwrap(),
+        );
+        assert_eq!(actual.as_deref(), row["label"].as_str());
+    }
 }
 
 #[test]

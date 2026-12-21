@@ -933,6 +933,75 @@ export function parseAlerts(body: unknown): Alert[] {
   return alerts;
 }
 
+const ALERT_MONTHS = [
+  ["Jan", "january"],
+  ["Feb", "february"],
+  ["Mar", "march"],
+  ["Apr", "april"],
+  ["May", "may"],
+  ["Jun", "june"],
+  ["Jul", "july"],
+  ["Aug", "august"],
+  ["Sep", "september"],
+  ["Oct", "october"],
+  ["Nov", "november"],
+  ["Dec", "december"],
+] as const;
+
+interface AlertTimeParts {
+  month: number;
+  day: number;
+  hour12: number;
+  minute: number;
+  suffix: "AM" | "PM";
+}
+
+function parseAlertTime(value: string): AlertTimeParts | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(value.trim());
+  if (!match) return null;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+  return {
+    month,
+    day,
+    hour12: hour % 12 === 0 ? 12 : hour % 12,
+    minute,
+    suffix: hour >= 12 ? "PM" : "AM",
+  };
+}
+
+function formatAlertTimeParts(parts: AlertTimeParts): string {
+  return `${ALERT_MONTHS[parts.month - 1][0]} ${parts.day}, ${parts.hour12}:${String(parts.minute).padStart(2, "0")} ${parts.suffix}`;
+}
+
+/** Format an NWS ISO 8601 time in its own offset, for example `Nov 17, 9:00 PM`. */
+export function formatAlertTime(value: string): string {
+  const trimmed = value.trim();
+  const parts = parseAlertTime(trimmed);
+  return parts ? formatAlertTimeParts(parts) : trimmed;
+}
+
+/** Formatted alert start time, or null when the headline already gives the same date and clock time. */
+export function alertStartTime(onset: string, headline: string): string | null {
+  const parts = parseAlertTime(onset);
+  if (!parts) return null;
+  let hay = headline.toLowerCase();
+  for (const [short, name] of ALERT_MONTHS) {
+    hay = hay.replaceAll(name, short.toLowerCase());
+  }
+  hay = hay.replace(/[^a-z0-9:]/g, "");
+  const suffix = parts.suffix.toLowerCase();
+  const date = `${ALERT_MONTHS[parts.month - 1][0].toLowerCase()}${parts.day}`;
+  const matchesTime = (clock: string) => hay.includes(`${date}at${clock}`) || hay.includes(`${date}${clock}`);
+  const clock = `${parts.hour12}:${String(parts.minute).padStart(2, "0")}${suffix}`;
+  const hourOnly = `${parts.hour12}${suffix}`;
+  const inHeadline = matchesTime(clock) || (parts.minute === 0 && matchesTime(hourOnly));
+  return inHeadline ? null : formatAlertTimeParts(parts);
+}
+
 export function nextHours(forecast: Forecast, count: number): Hour[] {
   let start = 0;
   for (let index = 0; index < forecast.hourly.length; index += 1) {

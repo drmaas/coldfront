@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  alertStartTime,
   aqiCategory,
   chartPoints,
   currentDisplayCondition,
@@ -8,6 +9,7 @@ import {
   daytimeDisplayCondition,
   daytimeSummary,
   daytimeWindDirectionDegrees,
+  formatAlertTime,
   formatHourWindStrip,
   displayIconForCondition,
   displayTemperature,
@@ -320,12 +322,37 @@ function ForecastBody({
               <p className="alerts-empty">No active alerts</p>
             ) : (
               <ul className="alerts">
-                {data.alerts.slice(0, 3).map((alert) => (
-                  <li key={alert.id || alert.headline}>
-                    <strong>{alert.event}</strong>
-                    <span>{alert.headline}</span>
-                  </li>
-                ))}
+                {data.alerts.slice(0, 3).map((alert) => {
+                  const meta = [alert.severity, alert.urgency].filter(Boolean).join(" · ");
+                  const starts = alertStartTime(alert.onset, alert.headline);
+                  const ends = formatAlertTime(alert.ends);
+                  const sender = alert.senderName.trim();
+                  const footer = [
+                    starts ? `Starts ${starts}` : "",
+                    ends ? `Ends ${ends}` : "",
+                    sender ? `Issued by ${sender}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const hasDetails = Boolean(alert.description || alert.instruction || footer);
+                  return (
+                    <li key={alert.id || alert.headline || alert.event}>
+                      <strong>{alert.event}</strong>
+                      {meta ? <span className="alert-meta">{meta}</span> : null}
+                      {alert.headline ? <span>{alert.headline}</span> : null}
+                      {hasDetails ? (
+                        <details className="alert-details">
+                          <summary>Full details</summary>
+                          {alert.description ? <p className="alert-detail">{alert.description}</p> : null}
+                          {alert.instruction ? (
+                            <p className="alert-detail alert-instruction">{alert.instruction}</p>
+                          ) : null}
+                          {footer ? <span className="alert-meta">{footer}</span> : null}
+                        </details>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ul>
             )}
             <ColdFront className="divider" />

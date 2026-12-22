@@ -369,7 +369,7 @@ function ForecastBody({
                         <span className="hour-temp">{temps[index]}°</span>
                         {pop !== null ? (
                           <span className={`hour-pop${pop <= 5 ? " hour-pop-low" : ""}`}>
-                            <PrecipDrop />
+                            <PrecipDrop conditionIcon={info.icon} />
                             {pop}%
                           </span>
                         ) : (
@@ -422,7 +422,7 @@ function ForecastBody({
                       <WeatherIcon name={displayIconForCondition(info, true)} />
                       <span className="day-desc">{info.label}</span>
                       <span className="pop">
-                        <PrecipDrop />
+                        <PrecipDrop conditionIcon={info.icon} />
                         {day.precipProbability}%
                       </span>
                       <span {...dayWindSpanProps("full")}>

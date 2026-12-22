@@ -1092,9 +1092,9 @@ fn alerts_tab(app: &AppModel) -> Element<'_, Message> {
         let expanded = app.expanded_alerts.contains(&index);
         if has_details {
             let label = if expanded {
-                fl!("alert-hide-details")
+                fl!("alert-hide-details", event = alert.event.clone())
             } else {
-                fl!("alert-show-details")
+                fl!("alert-show-details", event = alert.event.clone())
             };
             item =
                 item.push(widget::button::link(label).on_press(Message::ToggleAlertDetails(index)));

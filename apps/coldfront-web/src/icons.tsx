@@ -22,13 +22,39 @@ export function WindVane({ directionFromDegrees }: { directionFromDegrees: numbe
   );
 }
 
-export function PrecipDrop() {
+export function PrecipDrop({ conditionIcon = "" }: { conditionIcon?: string }) {
+  const snowy = conditionIcon.includes("snow");
+  const sleety = conditionIcon.includes("freezing");
   return (
     <svg className="precip-drop" viewBox="0 0 12 16" aria-hidden="true">
-      <path
-        d="M6 1.5c2.8 3.4 5 5.8 5 9a5 5 0 1 1-10 0c0-3.2 2.2-5.6 5-9z"
-        fill="currentColor"
-      />
+      {snowy ? (
+        <path
+          d="M6 2v12 M1.5 4.5l9 7 M10.5 4.5l-9 7 M4 2.8l1.2 2 M8 2.8l-1.2 2 M4 13.2l1.2-2 M8 13.2l-1.2-2"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          fill="none"
+        />
+      ) : sleety ? (
+        <>
+          <path
+            d="M3.5 4.5c1.7 2 3 3.5 3 5.5a3 3 0 1 1-6 0c0-2 1.3-3.5 3-5.5z"
+            fill="currentColor"
+          />
+          <path
+            d="M9 5.5v7 M6.8 7.2l4.4 3.6 M11.2 7.2l-4.4 3.6"
+            stroke="currentColor"
+            strokeWidth="1.1"
+            strokeLinecap="round"
+            fill="none"
+          />
+        </>
+      ) : (
+        <path
+          d="M6 1.5c2.8 3.4 5 5.8 5 9a5 5 0 1 1-10 0c0-3.2 2.2-5.6 5-9z"
+          fill="currentColor"
+        />
+      )}
     </svg>
   );
 }
@@ -94,7 +120,7 @@ export function WeatherIcon({ name }: IconProps) {
           />
           <path
             d="M20 24 v3 M18.8 25.2 h2.4"
-            stroke="#d7e4f5"
+            stroke="var(--snow-mark)"
             strokeWidth="1.2"
             strokeLinecap="round"
           />
@@ -103,7 +129,7 @@ export function WeatherIcon({ name }: IconProps) {
       {snowy && (
         <path
           d="M13 24 v3 M17.5 24 v3 M22 24 v3 M11.8 25.2 h2.4 M16.3 25.2 h2.4 M20.8 25.2 h2.4"
-          stroke="#d7e4f5"
+          stroke="var(--snow-mark)"
           strokeWidth="1.2"
           strokeLinecap="round"
         />

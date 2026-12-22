@@ -21,6 +21,7 @@
   --radar-stage: #d5e3ec;
   --radar-overlay: rgb(213 227 236 / 72%);
   --chart: #e11d48;
+  --snow-mark: #4f86c6;
   color: var(--fg);
   background: var(--bg);
   font-family: system-ui, "Segoe UI", sans-serif;
@@ -51,6 +52,7 @@
   --radar-stage: #18191c;
   --radar-overlay: rgb(24 25 28 / 72%);
   --chart: #fb7185;
+  --snow-mark: #d7e4f5;
 }
 
 * { box-sizing: border-box; }

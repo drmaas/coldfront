@@ -80,7 +80,7 @@ pub use relief::{
     DEFAULT_COLS, DEFAULT_PITCH, DEFAULT_ROWS, DEFAULT_YAW, EchoField, EchoSample, OrthoFit,
     ReliefCamera, band_height, build_echo_field, clamp_relief_distance, clamp_relief_pitch,
     default_relief_camera, denoise_radar, denoise_radar_png, echo_grid, fit_ortho_half_extents,
-    hue_degrees, relief_camera_locked, render_relief, sample_echoes,
+    hue_degrees, relief_camera_locked, render_relief, render_relief_with_pin, sample_echoes,
 };
 pub use units::{
     celsius_to_fahrenheit, display_temperature, display_wind_mph, kmh_to_mph,

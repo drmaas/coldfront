@@ -2099,13 +2099,16 @@ impl canvas::Program<Message, cosmic::Theme> for TileStage {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
+        let mut tiles = canvas::Frame::new(renderer, bounds.size());
+        tiles.fill_rectangle(Point::ORIGIN, bounds.size(), self.background);
         for tile in self.plan.basemap.iter().chain(self.plan.radar.iter()) {
-            draw_tile(&mut frame, tile);
+            draw_tile(&mut tiles, tile);
         }
-        draw_stage_pin(&mut frame, self.plan.pin);
-        vec![frame.into_geometry()]
+        // iced draws mesh shapes before image draws in one geometry, so a pin in
+        // the tile frame would sit under the radar tiles. Give it its own layer.
+        let mut pin = canvas::Frame::new(renderer, bounds.size());
+        draw_stage_pin(&mut pin, self.plan.pin);
+        vec![tiles.into_geometry(), pin.into_geometry()]
     }
 }
 

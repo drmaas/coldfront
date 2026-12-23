@@ -737,15 +737,16 @@ pub fn compose_viewport(
     })
 }
 
-/// Basemap (or `background` fill) plus the ZIP pin. No radar underlay for Relief.
+/// Basemap (or `background` fill) only. No radar underlay or pin for Relief.
+///
+/// Relief draws its pin mast above the echo heightfield in `render_relief`.
 pub fn compose_viewport_ground(
     viewport: &MapViewport,
     basemap: &[Option<DecodedTile>],
     background: Rgba<u8>,
 ) -> Result<Raster, Error> {
     let empty: Vec<Option<DecodedTile>> = vec![None; basemap.len().max(1)];
-    let mut output = compose_viewport_layers(viewport, basemap, &empty, background, true)?;
-    draw_pin(&mut output, viewport.pin_x, viewport.pin_y);
+    let output = compose_viewport_layers(viewport, basemap, &empty, background, true)?;
     Ok(Raster {
         width: output.width(),
         height: output.height(),

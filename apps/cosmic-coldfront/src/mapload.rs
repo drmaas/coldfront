@@ -606,7 +606,7 @@ pub fn compose_cached(
     })
 }
 
-/// Basemap (or pale fill) plus pin, and a radar-only layer for Relief sampling.
+/// Basemap (or pale fill) only, and a radar-only layer for Relief sampling.
 pub fn compose_relief_layers(
     cache: &TileCache,
     kind: &BasemapKind,

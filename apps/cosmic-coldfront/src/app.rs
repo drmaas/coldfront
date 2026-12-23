@@ -22,8 +22,8 @@ use coldfront_core::{
     applet_radar_frames_lookback, applet_radar_interval_ms, build_echo_field, clamp_relief_pitch,
     current_display_condition, default_relief_camera, display_icon_for_condition,
     display_temperature, echo_grid, format_radar_clock, geocode_query_allowed, is_us_zip,
-    is_zip_lookup, place_from_geocode_hit, render_relief, sample_echoes, snapshot_transform,
-    symbolic_icon, zoom_toward,
+    is_zip_lookup, place_from_geocode_hit, render_relief_with_pin, sample_echoes,
+    snapshot_transform, symbolic_icon, zoom_toward,
 };
 
 const GEOCODE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -293,6 +293,8 @@ pub struct AppModel {
     relief_camera: ReliefCamera,
     relief_ground: Option<Raster>,
     relief_field: Option<EchoField>,
+    /// Normalized ZIP pin position across the cached Relief ground.
+    relief_pin: (f32, f32),
     pub(crate) relief_empty: bool,
     startup_fetch_done: bool,
 }
@@ -404,6 +406,7 @@ pub enum Message {
         pixels: Vec<u8>,
         ground: Raster,
         field: EchoField,
+        pin: (f32, f32),
         radar_tiles: usize,
         empty: bool,
     },
@@ -598,6 +601,7 @@ impl cosmic::Application for AppModel {
             relief_camera: default_relief_camera(MAP_VIEW_WIDTH, MAP_VIEW_HEIGHT),
             relief_ground: None,
             relief_field: None,
+            relief_pin: (0.5, 0.5),
             relief_empty: false,
             startup_fetch_done: false,
         };
@@ -1132,6 +1136,7 @@ impl cosmic::Application for AppModel {
                 pixels,
                 ground,
                 field,
+                pin,
                 radar_tiles,
                 empty,
             } => {
@@ -1152,6 +1157,7 @@ impl cosmic::Application for AppModel {
                     // Stale camera while still gesturing: keep board transform path.
                     self.relief_ground.replace(ground);
                     self.relief_field.replace(field);
+                    self.relief_pin = pin;
                     self.radar_tiles = radar_tiles;
                     self.relief_empty = empty;
                     self.present_snapshot(width, height, pixels, zoom, pan_x, pan_y);
@@ -1164,6 +1170,7 @@ impl cosmic::Application for AppModel {
                 }
                 self.relief_ground.replace(ground);
                 self.relief_field.replace(field);
+                self.relief_pin = pin;
                 self.radar_tiles = radar_tiles;
                 self.relief_empty = empty;
                 self.present_snapshot(width, height, pixels, zoom, pan_x, pan_y);
@@ -1930,6 +1937,7 @@ impl AppModel {
         self.map_loading = false;
         self.relief_ground = None;
         self.relief_field = None;
+        self.relief_pin = (0.5, 0.5);
         self.relief_empty = false;
         self.relief_camera = default_relief_camera(MAP_VIEW_WIDTH, MAP_VIEW_HEIGHT);
         self.rebuild_radar_frames();
@@ -1960,6 +1968,7 @@ impl AppModel {
             self.map_handle = None;
             self.relief_ground = None;
             self.relief_field = None;
+            self.relief_pin = (0.5, 0.5);
             self.relief_empty = false;
         }
         self.backfill_offsets_after_ready = None;
@@ -2247,10 +2256,15 @@ impl AppModel {
             let echoes = sample_echoes(&radar.pixels, radar.width, radar.height, cols, rows);
             self.relief_empty = echoes.is_empty();
             let field = build_echo_field(&echoes, cols, rows);
+            let pin = (
+                viewport.pin_x as f32 / viewport.view_width.max(1) as f32,
+                viewport.pin_y as f32 / viewport.view_height.max(1) as f32,
+            );
             self.radar_tiles = radar_tiles;
             self.relief_ground.replace(ground.clone());
             self.relief_field.replace(field.clone());
-            let painted = render_relief(&ground, &field, &self.relief_camera);
+            self.relief_pin = pin;
+            let painted = render_relief_with_pin(&ground, &field, &self.relief_camera, pin);
             self.present_snapshot(
                 painted.width,
                 painted.height,
@@ -2291,7 +2305,7 @@ impl AppModel {
             self.recompose_current();
             return;
         };
-        let painted = render_relief(ground, field, &self.relief_camera);
+        let painted = render_relief_with_pin(ground, field, &self.relief_camera, self.relief_pin);
         let (view_width, view_height) = self.map_size();
         self.settled_width = view_width;
         self.settled_height = view_height;
@@ -2755,6 +2769,7 @@ impl AppModel {
                         height: vec![0.0],
                         color: vec![0.0, 0.0, 0.0],
                     },
+                    pin: (0.5, 0.5),
                     radar_tiles: 0,
                     empty: true,
                 };
@@ -2763,7 +2778,11 @@ impl AppModel {
             let echoes = sample_echoes(&radar.pixels, radar.width, radar.height, cols, rows);
             let empty = echoes.is_empty();
             let field = build_echo_field(&echoes, cols, rows);
-            let painted = render_relief(&ground, &field, &relief_camera);
+            let pin = (
+                viewport.pin_x as f32 / viewport.view_width.max(1) as f32,
+                viewport.pin_y as f32 / viewport.view_height.max(1) as f32,
+            );
+            let painted = render_relief_with_pin(&ground, &field, &relief_camera, pin);
             Message::ReliefPainted {
                 token,
                 map_generation,
@@ -2777,6 +2796,7 @@ impl AppModel {
                 pixels: painted.pixels,
                 ground,
                 field,
+                pin,
                 radar_tiles,
                 empty,
             }

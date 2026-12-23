@@ -385,7 +385,22 @@ pub fn clamp_relief_distance(distance: f32) -> f32 {
 }
 
 /// Paint the relief board: ground texture under an extruded echo heightfield.
+///
+/// The location mast sits at the center of the board. Use
+/// [`render_relief_with_pin`] when the pin is panned away from the center.
 pub fn render_relief(ground: &Raster, field: &EchoField, camera: &ReliefCamera) -> Raster {
+    render_relief_with_pin(ground, field, camera, (0.5, 0.5))
+}
+
+/// Paint the relief board with the location mast at a normalized ground position.
+///
+/// `pin` is `(u, v)` in 0–1 across the ground image, from the top left.
+pub fn render_relief_with_pin(
+    ground: &Raster,
+    field: &EchoField,
+    camera: &ReliefCamera,
+    pin: (f32, f32),
+) -> Raster {
     let width = ground.width.max(1);
     let height = ground.height.max(1);
     let aspect = width as f32 / height as f32;
@@ -409,9 +424,12 @@ pub fn render_relief(ground: &Raster, field: &EchoField, camera: &ReliefCamera) 
 
     draw_field(&mut pixels, &mut zbuf, width, height, field, extent, &vp);
 
-    if !locked {
-        draw_mast(&mut pixels, &mut zbuf, width, height, &vp);
-    }
+    // The mast paints over the terrain in every view. Reset depth so tall
+    // echoes cannot hide it, but keep depth for the mast's own faces.
+    zbuf.fill(f32::INFINITY);
+    let pin_x = (pin.0.clamp(0.0, 1.0) - 0.5) * extent.0;
+    let pin_z = (pin.1.clamp(0.0, 1.0) - 0.5) * extent.1;
+    draw_mast(&mut pixels, &mut zbuf, width, height, &vp, pin_x, pin_z);
 
     Raster {
         width,
@@ -880,7 +898,15 @@ fn draw_slab(
     }
 }
 
-fn draw_mast(pixels: &mut [u8], zbuf: &mut [f32], width: u32, height: u32, vp: &[f32; 16]) {
+fn draw_mast(
+    pixels: &mut [u8],
+    zbuf: &mut [f32],
+    width: u32,
+    height: u32,
+    vp: &[f32; 16],
+    origin_x: f32,
+    origin_z: f32,
+) {
     let mast_h = 0.18_f32;
     let faces: &[[[f32; 3]; 4]] = &[
         [
@@ -933,9 +959,9 @@ fn draw_mast(pixels: &mut [u8], zbuf: &mut [f32], width: u32, height: u32, vp: &
             textured: false,
         }; 4];
         for (i, p) in face.iter().enumerate() {
-            let wx = (p[0] - 0.5) * 0.016;
+            let wx = origin_x + (p[0] - 0.5) * 0.016;
             let wy = p[1] * mast_h + 0.001;
-            let wz = (p[2] - 0.5) * 0.016;
+            let wz = origin_z + (p[2] - 0.5) * 0.016;
             let color = if p[1] > 0.85 {
                 [1.0, 1.0, 1.0]
             } else {
@@ -1371,6 +1397,59 @@ mod tests {
         assert!((half_w / half_h - 4.0 / 3.0).abs() < 1e-5);
         assert!(half_w > 1.0);
         assert!((half_h - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn render_relief_draws_pin_mast_above_tall_echoes_in_locked_view() {
+        let width = 416;
+        let height = 220;
+        let ground = Raster {
+            width,
+            height,
+            pixels: [10, 20, 200, 255].repeat((width * height) as usize),
+        };
+        let cols = 8;
+        let rows = 6;
+        let field = EchoField {
+            cols,
+            rows,
+            height: vec![1.0_f32; cols * rows],
+            color: [0.0_f32, 1.0, 0.0].repeat(cols * rows),
+        };
+        let camera = default_relief_camera(width, height);
+        assert!(relief_camera_locked(&camera));
+        let out = render_relief(&ground, &field, &camera);
+        let mast = out
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[0] > 220 && px[1] < 180 && px[2] < 200 && px[0] > px[1] + 40);
+        assert!(mast, "location mast should show above the echoes");
+    }
+
+    #[test]
+    fn render_relief_with_pin_moves_the_mast_to_the_pin() {
+        let width = 416;
+        let height = 220;
+        let ground = Raster {
+            width,
+            height,
+            pixels: [10, 20, 200, 255].repeat((width * height) as usize),
+        };
+        let field = build_echo_field(&[], 4, 3);
+        let camera = default_relief_camera(width, height);
+        let out = render_relief_with_pin(&ground, &field, &camera, (0.25, 0.5));
+        let mast_x = out
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .find(|(_, px)| px[0] > 220 && px[1] < 180 && px[2] < 200 && px[0] > px[1] + 40)
+            .map(|(i, _)| (i as u32 % width) as f32);
+        let x = mast_x.expect("mast should draw at the shifted pin");
+        assert!(x < width as f32 / 2.0, "mast x was {x}");
     }
 
     #[test]

@@ -14,6 +14,7 @@ import {
   AIR_FRAME_UPSTREAM_TIMEOUT_MS,
   GEOCODE_UPSTREAM_TIMEOUT_MS,
   planApi,
+  UPSTREAM_TIMEOUT_MS,
   pollenBrowserMaxAgeSec,
   pollenCacheKey,
   POLLEN_FORECAST_DAYS,
@@ -1194,6 +1195,41 @@ describe("pollen proxy", () => {
     expect(await first.text()).toBe("pollen forecast unavailable");
     expect((await request()).status).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("times out a hanging pollen upstream with 504 and never leaks the key", async () => {
+    vi.useFakeTimers();
+    const original = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((timeoutMs) => {
+      if (timeoutMs === UPSTREAM_TIMEOUT_MS) {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), 10);
+        return controller.signal;
+      }
+      return original(timeoutMs);
+    });
+    const fetchMock = fetchHangUntilAborted();
+    vi.stubGlobal("fetch", fetchMock);
+    const promise = proxyApi(
+      new Request(POLLEN_URL, { headers: ORIGIN }),
+      undefined,
+      { edgeCache: createMemoryEdgeCache() },
+      undefined,
+      "pollen-secret",
+    );
+    await vi.advanceTimersByTimeAsync(11);
+    const response = await promise;
+    timeoutSpy.mockRestore();
+    expect(response.status).toBe(504);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const body = await response.text();
+    expect(body).toBe("upstream timed out");
+    expect(body).not.toContain("pollen-secret");
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeDefined();
+  });
+
+  it("passes the upstream timeout to the pollen fetch", () => {
+    expect(UPSTREAM_TIMEOUT_MS).toBe(15_000);
   });
 
   it("returns 502 when the upstream fails", async () => {

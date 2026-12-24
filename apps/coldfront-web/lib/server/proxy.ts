@@ -585,12 +585,14 @@ export async function servePollen(
     const response = await fetch(upstreamUrl, {
       headers: { "user-agent": USER_AGENT, accept: "application/json", "x-api-key": atmosporeKey },
       redirect: "follow",
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
     if (!response.ok) return pollenUnavailable(response.status === 429 ? 429 : 502);
     body = await response.text();
     const parsed = JSON.parse(body) as { data?: unknown };
     if (!Array.isArray(parsed.data) || parsed.data.length === 0) return pollenUnavailable(502);
-  } catch {
+  } catch (error: unknown) {
+    if (upstreamTimedOut(error)) return upstreamTimeoutResponse();
     return pollenUnavailable(502);
   }
 

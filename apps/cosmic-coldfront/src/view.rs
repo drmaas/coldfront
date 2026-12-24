@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use cosmic::iced::core::text::EllipsizeHeightLimit;
 use cosmic::iced::mouse;
-use cosmic::iced::widget::canvas::{self, Geometry, Path, Stroke};
+use cosmic::iced::widget::canvas::{self, Geometry};
 use cosmic::iced::widget::image::FilterMethod;
 use cosmic::iced::widget::scrollable::{Direction as ScrollDir, Scrollbar};
 use cosmic::iced::widget::text::Ellipsize;
@@ -2104,11 +2104,11 @@ impl canvas::Program<Message, cosmic::Theme> for TileStage {
         for tile in self.plan.basemap.iter().chain(self.plan.radar.iter()) {
             draw_tile(&mut tiles, tile);
         }
-        // iced draws mesh shapes before image draws in one geometry, so a pin in
-        // the tile frame would sit under the radar tiles. Give it its own layer.
-        let mut pin = canvas::Frame::new(renderer, bounds.size());
-        draw_stage_pin(&mut pin, self.plan.pin);
-        vec![tiles.into_geometry(), pin.into_geometry()]
+        // iced wgpu draws every mesh before every image in a layer, across
+        // geometries, so a vector pin sits under the tile images. Draw the pin
+        // as an image after the tiles so it paints on top.
+        draw_stage_pin(&mut tiles, self.plan.pin);
+        vec![tiles.into_geometry()]
     }
 }
 
@@ -2128,34 +2128,102 @@ fn draw_tile(frame: &mut canvas::Frame, tile: &DrawTile) {
     }
 }
 
+/// Bounds of the pin image in stage CSS pixels, with the tip at the bottom center.
+const PIN_WIDTH: f32 = 28.0;
+const PIN_HEIGHT: f32 = 28.0;
+const PIN_TIP_X: f32 = 14.0;
+const PIN_TIP_Y: f32 = 26.0;
+
+/// Red teardrop pin like the web canvas pin, with a white outline and hole.
+fn stage_pin_handle() -> &'static cosmic::iced::widget::image::Handle {
+    static PIN: std::sync::OnceLock<cosmic::iced::widget::image::Handle> =
+        std::sync::OnceLock::new();
+    PIN.get_or_init(build_pin_handle)
+}
+
+fn build_pin_handle() -> cosmic::iced::widget::image::Handle {
+    const RES: u32 = 4;
+    let width = (PIN_WIDTH * RES as f32) as u32;
+    let height = (PIN_HEIGHT * RES as f32) as u32;
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for py in 0..height {
+        for px in 0..width {
+            let mut sum = [0u32; 4];
+            let mut covered = 0u32;
+            for sy in 0..2 {
+                for sx in 0..2 {
+                    let ix = (px as f32 + (sx as f32 + 0.5) / 2.0) / RES as f32 - PIN_TIP_X;
+                    let iy = (py as f32 + (sy as f32 + 0.5) / 2.0) / RES as f32 - PIN_TIP_Y;
+                    let hole = ix * ix + (iy + 13.0) * (iy + 13.0) <= 3.2 * 3.2;
+                    let color: [u32; 4] = if hole {
+                        [255, 255, 255, 255]
+                    } else {
+                        let distance = pin_signed_distance(ix, iy);
+                        if distance <= 0.0 {
+                            [225, 29, 72, 255]
+                        } else if distance <= 2.0 {
+                            [255, 255, 255, 255]
+                        } else {
+                            [0, 0, 0, 0]
+                        }
+                    };
+                    if color[3] > 0 {
+                        covered += 1;
+                        for (slot, value) in sum.iter_mut().zip(color) {
+                            *slot += value;
+                        }
+                    }
+                }
+            }
+            let divisor = covered.max(1);
+            let index = ((py * width + px) * 4) as usize;
+            for channel in 0..3 {
+                pixels[index + channel] = (sum[channel] / divisor) as u8;
+            }
+            pixels[index + 3] = (covered * 255 / 4) as u8;
+        }
+    }
+    cosmic::iced::widget::image::Handle::from_rgba(width, height, pixels)
+}
+
+/// Signed distance to the teardrop: head circle at y = -13 with radius 8.5
+/// and a tangent tip at the origin. Negative is inside.
+fn pin_signed_distance(x: f32, y: f32) -> f32 {
+    let circle = (x * x + (y + 13.0) * (y + 13.0)).sqrt() - 8.5;
+    let triangle = triangle_signed_distance(x, y, [(0.0, 0.0), (6.43, -7.44), (-6.43, -7.44)]);
+    circle.min(triangle)
+}
+
+fn triangle_signed_distance(x: f32, y: f32, vertices: [(f32, f32); 3]) -> f32 {
+    let mut distance = f32::MAX;
+    let mut inside = true;
+    for index in 0..3 {
+        let (ax, ay) = vertices[index];
+        let (bx, by) = vertices[(index + 1) % 3];
+        let (ex, ey) = (bx - ax, by - ay);
+        let (px, py) = (x - ax, y - ay);
+        if ex * py - ey * px > 0.0 {
+            inside = false;
+        }
+        let length_sq = ex * ex + ey * ey;
+        let t = if length_sq > 0.0 {
+            ((px * ex + py * ey) / length_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (dx, dy) = (px - ex * t, py - ey * t);
+        distance = distance.min((dx * dx + dy * dy).sqrt());
+    }
+    if inside { -distance } else { distance }
+}
+
 fn draw_stage_pin(frame: &mut canvas::Frame, pin: Point) {
-    frame.with_save(|frame| {
-        frame.translate(Vector::new(pin.x, pin.y));
-        let path = Path::new(|builder| {
-            builder.move_to(Point::new(0.0, 0.0));
-            builder.bezier_curve_to(
-                Point::new(-11.0, -8.0),
-                Point::new(-9.0, -22.0),
-                Point::new(0.0, -22.0),
-            );
-            builder.bezier_curve_to(
-                Point::new(9.0, -22.0),
-                Point::new(11.0, -8.0),
-                Point::new(0.0, 0.0),
-            );
-            builder.close();
-        });
-        frame.stroke(
-            &path,
-            Stroke::default().with_width(4.0).with_color(Color::WHITE),
-        );
-        frame.fill(&path, Color::from_rgb(0.882, 0.114, 0.282));
-        frame.stroke(
-            &path,
-            Stroke::default().with_width(2.0).with_color(Color::WHITE),
-        );
-        frame.fill(&Path::circle(Point::new(0.0, -13.0), 3.2), Color::WHITE);
-    });
+    let bounds = Rectangle::new(
+        Point::new(pin.x - PIN_TIP_X, pin.y - PIN_TIP_Y),
+        Size::new(PIN_WIDTH, PIN_HEIGHT),
+    );
+    let image = canvas::Image::new(stage_pin_handle()).filter_method(FilterMethod::Linear);
+    frame.draw_image(bounds, image);
 }
 
 /// Draws the last settled relief bitmap with the live pan/zoom affine.

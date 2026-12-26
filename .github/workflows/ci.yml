@@ -42,6 +42,50 @@ jobs:
       - name: Build
         run: pnpm run build
 
+  e2e:
+    name: Web end-to-end tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/coldfront-web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install pnpm and Node
+        uses: pnpm/setup@v3
+        with:
+          working-directory: apps/coldfront-web
+          runtime: node@lts
+          cache: true
+          require-lockfile: true
+
+      - name: Read Playwright version
+        id: playwright
+        run: |
+          version=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).devDependencies.playwright")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright Chromium
+        timeout-minutes: 10
+        run: |
+          # The Ubuntu image sends apt to azure.archive.ubuntu.com. DNS for
+          # that host failed for the whole job, and apt exited 100.
+          files=$(grep -l azure.archive.ubuntu.com /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true)
+          if [ -n "$files" ]; then
+            sudo sed -i 's/azure\\.archive\\.ubuntu\\.com/archive.ubuntu.com/g' $files
+          fi
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Test
+        run: pnpm test:e2e
+
   rust:
     name: Rust format, lint, and test
     runs-on: ubuntu-24.04
@@ -116,6 +160,7 @@ jobs:
     name: Deploy Worker
     needs:
       - web
+      - e2e
       - rust
       - secrets
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

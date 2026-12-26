@@ -51,6 +51,9 @@ async function mockForecastApi(route: Route) {
   if (url.includes("/api/air-now")) {
     return route.fulfill({ status: 404, body: "air quality observations unavailable" });
   }
+  if (url.includes("/api/pollen")) {
+    return route.fulfill({ status: 404, body: "pollen forecast unavailable" });
+  }
   return route.continue();
 }
 

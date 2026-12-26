@@ -728,7 +728,7 @@ pub fn compose_viewport(
     radar: &[Option<DecodedTile>],
     background: Rgba<u8>,
 ) -> Result<Raster, Error> {
-    let mut output = compose_viewport_layers(viewport, basemap, radar, background, true)?;
+    let mut output = compose_viewport_layers(viewport, basemap, radar, background)?;
     draw_pin(&mut output, viewport.pin_x, viewport.pin_y);
     Ok(Raster {
         width: output.width(),
@@ -745,8 +745,7 @@ pub fn compose_viewport_ground(
     basemap: &[Option<DecodedTile>],
     background: Rgba<u8>,
 ) -> Result<Raster, Error> {
-    let empty: Vec<Option<DecodedTile>> = vec![None; basemap.len().max(1)];
-    let output = compose_viewport_layers(viewport, basemap, &empty, background, true)?;
+    let output = compose_viewport_layers(viewport, basemap, &[], background)?;
     Ok(Raster {
         width: output.width(),
         height: output.height(),
@@ -759,8 +758,7 @@ pub fn compose_viewport_radar_layer(
     viewport: &MapViewport,
     radar: &[Option<DecodedTile>],
 ) -> Result<Raster, Error> {
-    let empty: Vec<Option<DecodedTile>> = vec![None; radar.len().max(1)];
-    let output = compose_viewport_layers(viewport, &empty, radar, Rgba([0, 0, 0, 0]), false)?;
+    let output = compose_viewport_layers(viewport, &[], radar, Rgba([0, 0, 0, 0]))?;
     Ok(Raster {
         width: output.width(),
         height: output.height(),
@@ -773,7 +771,6 @@ fn compose_viewport_layers(
     basemap: &[Option<DecodedTile>],
     radar: &[Option<DecodedTile>],
     clear: Rgba<u8>,
-    blit_basemap: bool,
 ) -> Result<RgbaImage, Error> {
     let grid = viewport.as_tile_window();
     let width = grid.span_x.saturating_mul(TILE_SIZE);
@@ -781,24 +778,24 @@ fn compose_viewport_layers(
     if width == 0 || height == 0 || viewport.view_width == 0 || viewport.view_height == 0 {
         return Err(Error::Parse("map viewport is empty".into()));
     }
-    let mut image = RgbaImage::from_pixel(width, height, clear);
-    if blit_basemap {
-        blit_tiles(&mut image, &grid, basemap);
-    }
-    blit_overlay_tiles(&mut image, &grid, radar);
-
     let crop_w = viewport.view_width.min(width);
     let crop_h = viewport.view_height.min(height);
     let max_left = width.saturating_sub(crop_w);
     let max_top = height.saturating_sub(crop_h);
     let left = viewport.crop_x.min(max_left);
     let top = viewport.crop_y.min(max_top);
-    let cropped = imageops::crop(&mut image, left, top, crop_w, crop_h).to_image();
+    // Allocate only the visible crop; blits clip against the buffer bounds.
+    let mut image = RgbaImage::from_pixel(crop_w, crop_h, clear);
+    let offset_x = i64::from(left);
+    let offset_y = i64::from(top);
+    blit_tiles(&mut image, &grid, basemap, offset_x, offset_y);
+    blit_overlay_tiles(&mut image, &grid, radar, offset_x, offset_y);
+
     if crop_w == viewport.view_width && crop_h == viewport.view_height {
-        Ok(cropped)
+        Ok(image)
     } else {
         Ok(imageops::resize(
-            &cropped,
+            &image,
             viewport.view_width,
             viewport.view_height,
             imageops::FilterType::Triangle,
@@ -827,35 +824,37 @@ pub fn compose_radar_map(
     if width == 0 || height == 0 {
         return Err(Error::Parse("map grid is empty".into()));
     }
-    let mut image = RgbaImage::from_pixel(width, height, Rgba([213, 227, 236, 255]));
-    blit_tiles(&mut image, grid, &basemap_decoded);
-    blit_overlay_tiles(&mut image, grid, &radar_decoded);
-
     let crop_w = 512.min(width);
     let crop_h = 340.min(height);
     let pin_x = grid.pin_x.min(width.saturating_sub(1));
     let pin_y = grid.pin_y.min(height.saturating_sub(1));
     let left = (pin_x as i32 - crop_w as i32 / 2).clamp(0, (width - crop_w) as i32) as u32;
     let top = (pin_y as i32 - crop_h as i32 / 2).clamp(0, (height - crop_h) as i32) as u32;
-    let cropped = imageops::crop(&mut image, left, top, crop_w, crop_h).to_image();
     let local_x = pin_x as i32 - left as i32;
     let local_y = pin_y as i32 - top as i32;
-    let mut output = imageops::resize(
-        &cropped,
-        MAP_DISPLAY_WIDTH,
-        MAP_DISPLAY_HEIGHT,
-        imageops::FilterType::Triangle,
-    );
     let scale_x = f64::from(MAP_DISPLAY_WIDTH) / f64::from(crop_w);
     let scale_y = f64::from(MAP_DISPLAY_HEIGHT) / f64::from(crop_h);
     let draw_x = (f64::from(local_x) * scale_x).round() as i32;
     let draw_y = (f64::from(local_y) * scale_y).round() as i32;
-    draw_pin(&mut output, draw_x, draw_y);
-    Ok(Raster {
-        width: output.width(),
-        height: output.height(),
-        pixels: output.into_raw(),
-    })
+    let viewport = MapViewport {
+        zoom: grid.zoom,
+        origin_x: grid.origin_x,
+        origin_y: grid.origin_y,
+        span_x: grid.span_x,
+        span_y: grid.span_y,
+        crop_x: left,
+        crop_y: top,
+        view_width: MAP_DISPLAY_WIDTH,
+        view_height: MAP_DISPLAY_HEIGHT,
+        pin_x: draw_x,
+        pin_y: draw_y,
+    };
+    compose_viewport(
+        &viewport,
+        &basemap_decoded,
+        &radar_decoded,
+        map_background(false),
+    )
 }
 
 fn frame(offset_minutes: u32, now: Timestamp) -> RadarFrame {
@@ -884,7 +883,13 @@ fn clamp_pixel(value: f64) -> u32 {
     round_half_away_from_zero(value).clamp(0, 255) as u32
 }
 
-fn blit_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<DecodedTile>]) {
+fn blit_tiles(
+    image: &mut RgbaImage,
+    grid: &TileWindow,
+    tiles: &[Option<DecodedTile>],
+    offset_x: i64,
+    offset_y: i64,
+) {
     for row in 0..grid.span_y {
         for col in 0..grid.span_x {
             let index = (row * grid.span_x + col) as usize;
@@ -894,8 +899,8 @@ fn blit_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<DecodedT
             imageops::overlay(
                 image,
                 tile.as_ref(),
-                i64::from(col * TILE_SIZE),
-                i64::from(row * TILE_SIZE),
+                i64::from(col * TILE_SIZE) - offset_x,
+                i64::from(row * TILE_SIZE) - offset_y,
             );
         }
     }
@@ -909,41 +914,95 @@ fn overlay_base() -> Rgba<u8> {
     map_background(false)
 }
 
-/// Resolve one radar tile's translucency against [`overlay_base`].
+/// Blend one color channel over the light radar fill. `alpha` is not zero.
+#[inline]
+fn flatten_overlay_channel(value: u8, alpha: u32, base: u8) -> u8 {
+    ((u32::from(value) * alpha + u32::from(base) * (255 - alpha)) / 255) as u8
+}
+
+/// Resolve one radar pixel against [`overlay_base`]. `None` means transparent.
 ///
 /// Wet pixels come out opaque, so the basemap under them cannot tint them.
 /// Clear pixels stay transparent, so the basemap still shows through.
+#[cfg(test)]
+#[inline]
+fn flatten_overlay_pixel(source: Rgba<u8>, base: Rgba<u8>) -> Option<Rgba<u8>> {
+    let alpha = u32::from(source[3]);
+    if alpha == 0 {
+        return None;
+    }
+    let mut out = [0u8; 4];
+    for channel in 0..3 {
+        out[channel] = flatten_overlay_channel(source[channel], alpha, base[channel]);
+    }
+    out[3] = 255;
+    Some(Rgba(out))
+}
+
+#[cfg(test)]
 fn flatten_overlay_tile(tile: &RgbaImage) -> RgbaImage {
     let base = overlay_base();
     let mut out = tile.clone();
     for pixel in out.pixels_mut() {
-        let alpha = u32::from(pixel[3]);
-        if alpha == 0 {
-            continue;
+        if let Some(flat) = flatten_overlay_pixel(*pixel, base) {
+            *pixel = flat;
         }
-        for channel in 0..3 {
-            let source = u32::from(pixel[channel]);
-            let under = u32::from(base[channel]);
-            pixel[channel] = ((source * alpha + under * (255 - alpha)) / 255) as u8;
-        }
-        pixel[3] = 255;
     }
     out
 }
 
-fn blit_overlay_tiles(image: &mut RgbaImage, grid: &TileWindow, tiles: &[Option<DecodedTile>]) {
+/// Blend one radar tile over the light fill into the cropped output, without a temp copy.
+fn blend_overlay_tile(image: &mut RgbaImage, tile: &RgbaImage, x: i64, y: i64, base: Rgba<u8>) {
+    let tile_w = tile.width();
+    let img_w = image.width();
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    let x1 = (x + i64::from(tile_w)).min(i64::from(img_w));
+    let y1 = (y + i64::from(tile.height())).min(i64::from(image.height()));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let tile_raw = tile.as_raw();
+    let out_raw = image.as_mut();
+    for dy in y0..y1 {
+        let sy = (dy - y) as u32;
+        let row = (dy as u32 * img_w) as usize;
+        for dx in x0..x1 {
+            let sx = (dx - x) as u32;
+            let src = (sy * tile_w + sx) as usize * 4;
+            let alpha = u32::from(tile_raw[src + 3]);
+            if alpha == 0 {
+                continue;
+            }
+            let dst = (row + dx as usize) * 4;
+            out_raw[dst] = flatten_overlay_channel(tile_raw[src], alpha, base[0]);
+            out_raw[dst + 1] = flatten_overlay_channel(tile_raw[src + 1], alpha, base[1]);
+            out_raw[dst + 2] = flatten_overlay_channel(tile_raw[src + 2], alpha, base[2]);
+            out_raw[dst + 3] = 255;
+        }
+    }
+}
+
+fn blit_overlay_tiles(
+    image: &mut RgbaImage,
+    grid: &TileWindow,
+    tiles: &[Option<DecodedTile>],
+    offset_x: i64,
+    offset_y: i64,
+) {
+    let base = overlay_base();
     for row in 0..grid.span_y {
         for col in 0..grid.span_x {
             let index = (row * grid.span_x + col) as usize;
             let Some(tile) = tiles.get(index).and_then(Option::as_ref) else {
                 continue;
             };
-            let flat = flatten_overlay_tile(tile.as_ref());
-            imageops::overlay(
+            blend_overlay_tile(
                 image,
-                &flat,
-                i64::from(col * TILE_SIZE),
-                i64::from(row * TILE_SIZE),
+                tile.as_ref(),
+                i64::from(col * TILE_SIZE) - offset_x,
+                i64::from(row * TILE_SIZE) - offset_y,
+                base,
             );
         }
     }

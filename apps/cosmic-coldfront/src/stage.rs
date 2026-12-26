@@ -2,13 +2,11 @@
 
 //! Plan per-tile draws for the Flat radar canvas at the live camera.
 
-use coldfront_core::{
-    GestureCamera, Place, TILE_SIZE, tile_camera, tile_fallbacks, world_to_screen,
-};
+use coldfront_core::{GestureCamera, Place, TILE_SIZE, pin_mercator, tile_camera, tile_fallbacks};
 use cosmic::iced::widget::image::Handle;
 use cosmic::iced::{Point, Rectangle, Size};
 
-use crate::mapload::{BasemapKind, TileCache, TileLayer};
+use crate::mapload::{BasemapKind, TileCache, TileLayer, basemap_layer};
 
 /// One image draw for the tile stage.
 #[derive(Clone, Debug)]
@@ -56,33 +54,31 @@ pub fn plan_tiles(
     );
     let width = f64::from(view_width);
     let height = f64::from(view_height);
-    let gesture = GestureCamera {
-        zoom: camera.zoom,
-        pan_x: camera.pan_x,
-        pan_y: camera.pan_y,
-    };
     let tiles = 1u32 << tile.zoom;
     let screen_tile = f64::from(TILE_SIZE) * tile.scale;
 
-    let mut basemap = Vec::new();
-    let mut radar = Vec::new();
+    // One mercator lookup and one linear transform for the whole plan. The pin
+    // sits at the view center plus pan; tiles are spaced by `screen_tile`.
+    let (pmx, pmy) = pin_mercator(place.latitude, place.longitude);
+    let world_tile = f64::from(TILE_SIZE) * 2f64.powf(camera.zoom);
+    let tile_scale = 2f64.powf(f64::from(tile.zoom));
+    let tile_per_screen = tile_scale / world_tile;
+    let start_x = pmx * tile_scale - (width / 2.0 + camera.pan_x) * tile_per_screen;
+    let start_y = pmy * tile_scale - (height / 2.0 + camera.pan_y) * tile_per_screen;
+    let right = (start_x + width * tile_per_screen).floor() as i32;
+    let bottom = (start_y + height * tile_per_screen).floor() as i32;
+    let left = start_x.floor() as i32;
+    let top = start_y.floor() as i32;
+    let origin_x = width / 2.0 + camera.pan_x - pmx * world_tile;
+    let origin_y = height / 2.0 + camera.pan_y - pmy * world_tile;
+    let dest_tile = world_tile / tile_scale;
+
+    let visible = ((right - left + 1).max(1) as usize) * ((bottom - top + 1).max(1) as usize);
+    let mut basemap = Vec::with_capacity(visible);
+    let mut radar = Vec::with_capacity(visible);
     let mut radar_tiles = 0usize;
 
-    // Visible integer tiles (no margin) — draw what covers the stage.
-    let (left, top) = {
-        let (mx0, my0) = screen_to_tile_xy(place, gesture, width, height, 0.0, 0.0, tile.zoom);
-        (mx0.floor() as i32, my0.floor() as i32)
-    };
-    let (right, bottom) = {
-        let (mx1, my1) = screen_to_tile_xy(place, gesture, width, height, width, height, tile.zoom);
-        (mx1.floor() as i32, my1.floor() as i32)
-    };
-
-    let basemap_layer = match kind {
-        BasemapKind::MapTiler { .. } => Some(TileLayer::MapTiler),
-        BasemapKind::Osm => Some(TileLayer::Osm),
-        BasemapKind::None => None,
-    };
+    let base_layer = basemap_layer(kind);
     let radar_layer = TileLayer::Radar { offset_minutes };
 
     for ty in top..=bottom {
@@ -92,21 +88,19 @@ pub fn plan_tiles(
             }
             let x = tx as u32;
             let y = ty as u32;
-            let dest = tile_dest(place, gesture, width, height, tile.zoom, x, y, screen_tile);
-            if let Some(layer) = basemap_layer {
-                basemap.extend(resolve_draws(
-                    cache,
-                    layer,
-                    tile.zoom,
-                    x,
-                    y,
-                    dest,
-                    screen_tile,
-                    true,
-                ));
+            let dest = Rectangle::new(
+                Point::new(
+                    (origin_x + f64::from(x) * dest_tile) as f32,
+                    (origin_y + f64::from(y) * dest_tile) as f32,
+                ),
+                Size::new(screen_tile as f32, screen_tile as f32),
+            );
+            if let Some(layer) = base_layer {
+                let (draws, _) =
+                    resolve_draws(cache, layer, tile.zoom, x, y, dest, screen_tile, true);
+                basemap.extend(draws);
             }
-            let before = radar.len();
-            radar.extend(resolve_draws(
+            let (draws, exact_radar) = resolve_draws(
                 cache,
                 radar_layer,
                 tile.zoom,
@@ -115,26 +109,16 @@ pub fn plan_tiles(
                 dest,
                 screen_tile,
                 radar_fallbacks,
-            ));
-            if radar.len() > before {
-                // Count exact radar hits only for readiness.
-                if cache.lookup_xy(radar_layer, tile.zoom, x, y).is_some() {
-                    radar_tiles += 1;
-                }
+            );
+            if exact_radar {
+                radar_tiles += 1;
             }
+            radar.extend(draws);
         }
     }
 
-    let (pmx, pmy) = coldfront_core::pin_mercator(place.latitude, place.longitude);
-    let (pin_x, pin_y) = world_to_screen(
-        place.latitude,
-        place.longitude,
-        gesture,
-        width,
-        height,
-        pmx,
-        pmy,
-    );
+    let pin_x = width / 2.0 + camera.pan_x;
+    let pin_y = height / 2.0 + camera.pan_y;
 
     StagePlan {
         basemap,
@@ -142,52 +126,6 @@ pub fn plan_tiles(
         pin: Point::new(pin_x as f32, pin_y as f32),
         radar_tiles,
     }
-}
-
-fn screen_to_tile_xy(
-    place: &Place,
-    camera: GestureCamera,
-    width: f64,
-    height: f64,
-    sx: f64,
-    sy: f64,
-    tile_zoom: u32,
-) -> (f64, f64) {
-    let (pin_x, pin_y) = coldfront_core::pin_mercator(place.latitude, place.longitude);
-    let tiles = 2f64.powf(camera.zoom);
-    let mx = pin_x + (sx - width / 2.0 - camera.pan_x) / (f64::from(TILE_SIZE) * tiles);
-    let my = pin_y + (sy - height / 2.0 - camera.pan_y) / (f64::from(TILE_SIZE) * tiles);
-    let scale = 2f64.powf(f64::from(tile_zoom));
-    (mx * scale, my * scale)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn tile_dest(
-    place: &Place,
-    camera: GestureCamera,
-    width: f64,
-    height: f64,
-    tile_zoom: u32,
-    x: u32,
-    y: u32,
-    screen_tile: f64,
-) -> Rectangle {
-    let scale = 2f64.powf(f64::from(tile_zoom));
-    let mx = f64::from(x) / scale;
-    let my = f64::from(y) / scale;
-    let (dx, dy) = world_to_screen(
-        place.latitude,
-        place.longitude,
-        camera,
-        width,
-        height,
-        mx,
-        my,
-    );
-    Rectangle::new(
-        Point::new(dx as f32, dy as f32),
-        Size::new(screen_tile as f32, screen_tile as f32),
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -200,17 +138,20 @@ fn resolve_draws(
     dest: Rectangle,
     screen_tile: f64,
     allow_fallbacks: bool,
-) -> Vec<DrawTile> {
+) -> (Vec<DrawTile>, bool) {
     if let Some(tile) = cache.lookup_xy(layer, zoom, x, y) {
-        return vec![DrawTile {
-            handle: tile.handle.clone(),
-            dest,
-            clip: None,
-            smooth: (screen_tile - f64::from(TILE_SIZE)).abs() > 0.5,
-        }];
+        return (
+            vec![DrawTile {
+                handle: tile.handle.clone(),
+                dest,
+                clip: None,
+                smooth: (screen_tile - f64::from(TILE_SIZE)).abs() > 0.5,
+            }],
+            true,
+        );
     }
     if !allow_fallbacks {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let fallbacks = tile_fallbacks(zoom, x, y);
     for fb in &fallbacks {
@@ -225,15 +166,18 @@ fn resolve_draws(
             f64::from(dest.x) - f64::from(fb.src_x) / f64::from(TILE_SIZE) * parent_screen;
         let parent_dy =
             f64::from(dest.y) - f64::from(fb.src_y) / f64::from(TILE_SIZE) * parent_screen;
-        return vec![DrawTile {
-            handle: tile.handle.clone(),
-            dest: Rectangle::new(
-                Point::new(parent_dx as f32, parent_dy as f32),
-                Size::new(parent_screen as f32, parent_screen as f32),
-            ),
-            clip: Some(dest),
-            smooth: true,
-        }];
+        return (
+            vec![DrawTile {
+                handle: tile.handle.clone(),
+                dest: Rectangle::new(
+                    Point::new(parent_dx as f32, parent_dy as f32),
+                    Size::new(parent_screen as f32, parent_screen as f32),
+                ),
+                clip: Some(dest),
+                smooth: true,
+            }],
+            false,
+        );
     }
     let mut children = Vec::new();
     for fb in &fallbacks {
@@ -261,7 +205,7 @@ fn resolve_draws(
             smooth: true,
         });
     }
-    children
+    (children, false)
 }
 
 #[cfg(test)]
@@ -347,6 +291,71 @@ mod tests {
             assert!((tile.dest.width - 256.0).abs() < 0.5);
             assert!((tile.dest.height - 256.0).abs() < 0.5);
         }
+    }
+
+    #[test]
+    fn plan_tiles_dest_matches_world_to_screen_at_fractional_zoom_and_pan() {
+        let mut cache = TileCache::default();
+        let image = Arc::new(image::RgbaImage::from_pixel(
+            256,
+            256,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        for x in 24..40 {
+            for y in 40..56 {
+                cache.insert_ok(
+                    TileKey {
+                        layer: TileLayer::Radar { offset_minutes: 0 },
+                        zoom: 7,
+                        x,
+                        y,
+                    },
+                    Arc::clone(&image),
+                );
+            }
+        }
+        let place = place();
+        let camera = GestureCamera {
+            zoom: 7.35,
+            pan_x: 37.5,
+            pan_y: -21.25,
+        };
+        let plan = plan_tiles(
+            &cache,
+            &BasemapKind::None,
+            &place,
+            camera,
+            416,
+            220,
+            0,
+            true,
+        );
+        assert!(!plan.radar.is_empty());
+        let (pmx, pmy) = coldfront_core::pin_mercator(place.latitude, place.longitude);
+        for tile in &plan.radar {
+            // Recover the tile index from its exact destination position.
+            let world_tile = f64::from(TILE_SIZE) * 2f64.powf(camera.zoom);
+            let tile_scale = 2f64.powf(7.0);
+            let origin_x = 416.0 / 2.0 + camera.pan_x - pmx * world_tile;
+            let origin_y = 220.0 / 2.0 + camera.pan_y - pmy * world_tile;
+            let dest_tile = world_tile / tile_scale;
+            let x = ((f64::from(tile.dest.x) - origin_x) / dest_tile).round();
+            let y = ((f64::from(tile.dest.y) - origin_y) / dest_tile).round();
+            assert!(x >= 0.0 && y >= 0.0);
+            let (dx, dy) = coldfront_core::world_to_screen(
+                place.latitude,
+                place.longitude,
+                camera,
+                416.0,
+                220.0,
+                x / tile_scale,
+                y / tile_scale,
+            );
+            assert!((f64::from(tile.dest.x) - dx).abs() < 0.01);
+            assert!((f64::from(tile.dest.y) - dy).abs() < 0.01);
+        }
+        assert!((plan.pin.x - (416.0 / 2.0 + camera.pan_x) as f32).abs() < 0.01);
+        assert!((plan.pin.y - (220.0 / 2.0 + camera.pan_y) as f32).abs() < 0.01);
     }
 
     #[test]

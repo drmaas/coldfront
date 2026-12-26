@@ -123,20 +123,34 @@ pub struct TileKey {
     pub y: u32,
 }
 
+/// Eviction class for a cached tile. Radar and basemap keep separate LRU caps.
+#[derive(Clone, Copy)]
+enum TileLru {
+    Radar,
+    Basemap,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TileCache {
     tiles: HashMap<TileKey, Option<CachedTile>>,
-    /// Insertion order for denoised radar tiles (LRU eviction at [`DENOISE_CAP`]).
-    denoise_order: VecDeque<TileKey>,
-    /// Insertion order for basemap tiles (LRU eviction at [`BASEMAP_CAP`]).
-    basemap_order: VecDeque<TileKey>,
+    /// Touch stamp for each live radar tile, used for LRU eviction.
+    denoise_stamp: HashMap<TileKey, u64>,
+    /// Touch stamp for each live basemap tile, used for LRU eviction.
+    basemap_stamp: HashMap<TileKey, u64>,
+    /// Touch history, oldest first. Stale entries are skipped during eviction.
+    denoise_history: VecDeque<(u64, TileKey)>,
+    basemap_history: VecDeque<(u64, TileKey)>,
+    next_stamp: u64,
 }
 
 impl TileCache {
     pub fn clear(&mut self) {
         self.tiles.clear();
-        self.denoise_order.clear();
-        self.basemap_order.clear();
+        self.denoise_stamp.clear();
+        self.basemap_stamp.clear();
+        self.denoise_history.clear();
+        self.basemap_history.clear();
+        self.next_stamp = 0;
     }
 
     /// Drop radar tiles and keep basemap tiles.
@@ -147,7 +161,8 @@ impl TileCache {
     pub fn clear_radar(&mut self) {
         self.tiles
             .retain(|key, _| !matches!(key.layer, TileLayer::Radar { .. }));
-        self.denoise_order.clear();
+        self.denoise_stamp.clear();
+        self.denoise_history.clear();
     }
 
     /// Keep successful tiles from `other` without dropping entries already cached.
@@ -201,24 +216,47 @@ impl TileCache {
     }
 
     fn touch_denoise(&mut self, key: TileKey) {
-        self.denoise_order.retain(|item| *item != key);
-        self.denoise_order.push_back(key);
-        while self.denoise_order.len() > DENOISE_CAP {
-            let Some(oldest) = self.denoise_order.pop_front() else {
-                break;
-            };
-            self.tiles.remove(&oldest);
-        }
+        self.touch(TileLru::Radar, key);
     }
 
     fn touch_basemap(&mut self, key: TileKey) {
-        self.basemap_order.retain(|item| *item != key);
-        self.basemap_order.push_back(key);
-        while self.basemap_order.len() > BASEMAP_CAP {
-            let Some(oldest) = self.basemap_order.pop_front() else {
+        self.touch(TileLru::Basemap, key);
+    }
+
+    /// Record a tile touch in amortized O(1) and evict the oldest live key over cap.
+    fn touch(&mut self, class: TileLru, key: TileKey) {
+        self.next_stamp = self.next_stamp.wrapping_add(1);
+        let stamp = self.next_stamp;
+        let (cap, stamps, history) = match class {
+            TileLru::Radar => (
+                DENOISE_CAP,
+                &mut self.denoise_stamp,
+                &mut self.denoise_history,
+            ),
+            TileLru::Basemap => (
+                BASEMAP_CAP,
+                &mut self.basemap_stamp,
+                &mut self.basemap_history,
+            ),
+        };
+        stamps.insert(key, stamp);
+        history.push_back((stamp, key));
+        if history.len() > cap.saturating_mul(2) {
+            let live: &HashMap<TileKey, u64> = stamps;
+            history.retain(|(entry_stamp, entry_key)| {
+                live.get(entry_key)
+                    .is_some_and(|current| current == entry_stamp)
+            });
+        }
+        while stamps.len() > cap {
+            let Some((entry_stamp, entry_key)) = history.pop_front() else {
                 break;
             };
-            self.tiles.remove(&oldest);
+            if stamps.get(&entry_key) != Some(&entry_stamp) {
+                continue;
+            }
+            stamps.remove(&entry_key);
+            self.tiles.remove(&entry_key);
         }
     }
 
@@ -245,18 +283,24 @@ impl TileCache {
     #[must_use]
     pub fn radar_tile_count(&self, viewport: &MapViewport, offset_minutes: u32) -> usize {
         let layer = TileLayer::Radar { offset_minutes };
-        viewport
-            .tile_coords()
-            .iter()
-            .filter(|&&(x, y)| self.lookup_xy(layer, viewport.zoom, x, y).is_some())
-            .count()
+        let mut count = 0;
+        for row in 0..viewport.span_y {
+            for col in 0..viewport.span_x {
+                let x = viewport.origin_x + col;
+                let y = viewport.origin_y + row;
+                if self.lookup_xy(layer, viewport.zoom, x, y).is_some() {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     /// True when every radar slot for this viewport has an exact cached tile.
     #[must_use]
     pub fn viewport_offset_radar_ready(&self, viewport: &MapViewport, offset_minutes: u32) -> bool {
-        let coords = viewport.tile_coords();
-        !coords.is_empty() && self.radar_tile_count(viewport, offset_minutes) == coords.len()
+        let total = (viewport.span_x as usize) * (viewport.span_y as usize);
+        total > 0 && self.radar_tile_count(viewport, offset_minutes) == total
     }
 }
 
@@ -556,45 +600,8 @@ pub fn compose_cached(
     present: PresentScale,
     offset_minutes: u32,
 ) -> Result<LoadedFrame, Error> {
-    let basemap_layer = match kind {
-        BasemapKind::MapTiler { .. } => Some(TileLayer::MapTiler),
-        BasemapKind::Osm => Some(TileLayer::Osm),
-        BasemapKind::None => None,
-    };
-    let radar_layer = TileLayer::Radar { offset_minutes };
-    let coords = viewport.tile_coords();
-    let mut basemap = Vec::with_capacity(coords.len());
-    let mut radar = Vec::with_capacity(coords.len());
-    let mut radar_tiles = 0usize;
-    for &(x, y) in &coords {
-        if let Some(layer) = basemap_layer {
-            let key = TileKey {
-                layer,
-                zoom: viewport.zoom,
-                x,
-                y,
-            };
-            match cache.get(key) {
-                None | Some(None) => basemap.push(None),
-                Some(Some(tile)) => basemap.push(Some(Arc::clone(&tile.image))),
-            }
-        } else {
-            basemap.push(None);
-        }
-        let key = TileKey {
-            layer: radar_layer,
-            zoom: viewport.zoom,
-            x,
-            y,
-        };
-        match cache.get(key) {
-            None | Some(None) => radar.push(None),
-            Some(Some(tile)) => {
-                radar_tiles += 1;
-                radar.push(Some(Arc::clone(&tile.image)));
-            }
-        }
-    }
+    let (basemap, radar, radar_tiles) =
+        collect_viewport_tiles(cache, kind, viewport, offset_minutes);
     let raster = compose_viewport(viewport, &basemap, &radar, map_background(kind.is_dark()))?;
     let out = present_raster(&raster, present);
     Ok(LoadedFrame {
@@ -614,50 +621,59 @@ pub fn compose_relief_layers(
     present: PresentScale,
     offset_minutes: u32,
 ) -> Result<(Raster, Raster, usize), Error> {
-    let basemap_layer = match kind {
+    let (basemap, radar, radar_tiles) =
+        collect_viewport_tiles(cache, kind, viewport, offset_minutes);
+    let ground = compose_viewport_ground(viewport, &basemap, map_background(kind.is_dark()))?;
+    let radar_layer = compose_viewport_radar_layer(viewport, &radar)?;
+    let ground = present_raster(&ground, present);
+    let radar_layer = present_raster(&radar_layer, present);
+    Ok((ground, radar_layer, radar_tiles))
+}
+
+/// Basemap tile layer for a basemap kind, or `None` when the map has no basemap.
+pub(crate) fn basemap_layer(kind: &BasemapKind) -> Option<TileLayer> {
+    match kind {
         BasemapKind::MapTiler { .. } => Some(TileLayer::MapTiler),
         BasemapKind::Osm => Some(TileLayer::Osm),
         BasemapKind::None => None,
-    };
+    }
+}
+
+fn basemap_tile_url(kind: &BasemapKind, zoom: u32, x: u32, y: u32) -> Option<String> {
+    match kind {
+        BasemapKind::MapTiler { key, dark } => Some(maptiler_tile_url(zoom, x, y, key, *dark)),
+        BasemapKind::Osm => Some(osm_tile_url(zoom, x, y)),
+        BasemapKind::None => None,
+    }
+}
+
+/// Resolve basemap and radar tile slots for a viewport in one pass.
+fn collect_viewport_tiles(
+    cache: &TileCache,
+    kind: &BasemapKind,
+    viewport: &MapViewport,
+    offset_minutes: u32,
+) -> (Vec<Option<DecodedTile>>, Vec<Option<DecodedTile>>, usize) {
+    let base_layer = basemap_layer(kind);
     let radar_layer = TileLayer::Radar { offset_minutes };
     let coords = viewport.tile_coords();
     let mut basemap = Vec::with_capacity(coords.len());
     let mut radar = Vec::with_capacity(coords.len());
     let mut radar_tiles = 0usize;
     for &(x, y) in &coords {
-        if let Some(layer) = basemap_layer {
-            let key = TileKey {
-                layer,
-                zoom: viewport.zoom,
-                x,
-                y,
-            };
-            match cache.get(key) {
-                None | Some(None) => basemap.push(None),
-                Some(Some(tile)) => basemap.push(Some(Arc::clone(&tile.image))),
-            }
-        } else {
-            basemap.push(None);
+        let base = base_layer
+            .and_then(|layer| cache.lookup_xy(layer, viewport.zoom, x, y))
+            .map(|tile| Arc::clone(&tile.image));
+        basemap.push(base);
+        let radar_tile = cache
+            .lookup_xy(radar_layer, viewport.zoom, x, y)
+            .map(|tile| Arc::clone(&tile.image));
+        if radar_tile.is_some() {
+            radar_tiles += 1;
         }
-        let key = TileKey {
-            layer: radar_layer,
-            zoom: viewport.zoom,
-            x,
-            y,
-        };
-        match cache.get(key) {
-            None | Some(None) => radar.push(None),
-            Some(Some(tile)) => {
-                radar_tiles += 1;
-                radar.push(Some(Arc::clone(&tile.image)));
-            }
-        }
+        radar.push(radar_tile);
     }
-    let ground = compose_viewport_ground(viewport, &basemap, map_background(kind.is_dark()))?;
-    let radar_layer = compose_viewport_radar_layer(viewport, &radar)?;
-    let ground = present_raster(&ground, present);
-    let radar_layer = present_raster(&radar_layer, present);
-    Ok((ground, radar_layer, radar_tiles))
+    (basemap, radar, radar_tiles)
 }
 
 fn present_raster(raster: &Raster, present: PresentScale) -> Raster {
@@ -683,44 +699,27 @@ fn missing_for_viewport(
     inflight: Option<&HashSet<TileKey>>,
 ) -> Vec<(TileKey, String, bool)> {
     let mut missing: Vec<(TileKey, String, bool)> = Vec::new();
+    let basemap = basemap_layer(kind);
+    let radar_layer = TileLayer::Radar {
+        offset_minutes: frame.offset_minutes,
+    };
     for (x, y) in viewport.tile_coords() {
-        match kind {
-            BasemapKind::MapTiler { key, dark } => {
-                let tile_key = TileKey {
-                    layer: TileLayer::MapTiler,
-                    zoom: viewport.zoom,
-                    x,
-                    y,
-                };
-                if cache.needs_fetch(tile_key)
-                    && inflight.is_none_or(|set| !set.contains(&tile_key))
-                {
-                    missing.push((
-                        tile_key,
-                        maptiler_tile_url(viewport.zoom, x, y, key, *dark),
-                        false,
-                    ));
-                }
+        if let Some(layer) = basemap {
+            let tile_key = TileKey {
+                layer,
+                zoom: viewport.zoom,
+                x,
+                y,
+            };
+            if cache.needs_fetch(tile_key)
+                && inflight.is_none_or(|set| !set.contains(&tile_key))
+                && let Some(url) = basemap_tile_url(kind, viewport.zoom, x, y)
+            {
+                missing.push((tile_key, url, false));
             }
-            BasemapKind::Osm => {
-                let tile_key = TileKey {
-                    layer: TileLayer::Osm,
-                    zoom: viewport.zoom,
-                    x,
-                    y,
-                };
-                if cache.needs_fetch(tile_key)
-                    && inflight.is_none_or(|set| !set.contains(&tile_key))
-                {
-                    missing.push((tile_key, osm_tile_url(viewport.zoom, x, y), false));
-                }
-            }
-            BasemapKind::None => {}
         }
         let radar_key = TileKey {
-            layer: TileLayer::Radar {
-                offset_minutes: frame.offset_minutes,
-            },
+            layer: radar_layer,
             zoom: viewport.zoom,
             x,
             y,
@@ -736,6 +735,28 @@ fn missing_for_viewport(
     missing
 }
 
+/// Fetch a batch of tiles and store the successful ones. Failures stay absent
+/// so the next settle can retry.
+async fn fetch_tiles(
+    client: &HttpClient,
+    cache: &mut TileCache,
+    jobs: Vec<(TileKey, String, bool)>,
+) {
+    if jobs.is_empty() {
+        return;
+    }
+    let downloads = jobs.into_iter().map(|(key, url, denoise)| {
+        let client = client.clone();
+        async move { (key, client.get_bytes(&url).await.ok(), denoise) }
+    });
+    for (key, bytes, denoise) in futures::future::join_all(downloads).await {
+        let Some(bytes) = bytes else {
+            continue;
+        };
+        cache.store_fetched(key, bytes, denoise);
+    }
+}
+
 async fn fill_viewport_tiles(
     client: &HttpClient,
     cache: &mut TileCache,
@@ -744,20 +765,7 @@ async fn fill_viewport_tiles(
     frame: &RadarFrame,
 ) {
     let missing = missing_for_viewport(cache, kind, viewport, frame, None);
-    if missing.is_empty() {
-        return;
-    }
-    let downloads = missing.into_iter().map(|(key, url, denoise)| {
-        let client = client.clone();
-        async move { (key, client.get_bytes(&url).await.ok(), denoise) }
-    });
-    for (key, bytes, denoise) in futures::future::join_all(downloads).await {
-        // Leave failures absent so the next settle can retry.
-        let Some(bytes) = bytes else {
-            continue;
-        };
-        cache.store_fetched(key, bytes, denoise);
-    }
+    fetch_tiles(client, cache, missing).await;
 }
 
 /// Keys and URLs for a live-fetch batch at the gesture camera.
@@ -802,19 +810,7 @@ pub async fn fetch_tile_jobs(
     cache: &mut TileCache,
     jobs: Vec<(TileKey, String, bool)>,
 ) {
-    if jobs.is_empty() {
-        return;
-    }
-    let downloads = jobs.into_iter().map(|(key, url, denoise)| {
-        let client = client.clone();
-        async move { (key, client.get_bytes(&url).await.ok(), denoise) }
-    });
-    for (key, bytes, denoise) in futures::future::join_all(downloads).await {
-        let Some(bytes) = bytes else {
-            continue;
-        };
-        cache.store_fetched(key, bytes, denoise);
-    }
+    fetch_tiles(client, cache, jobs).await;
 }
 
 #[cfg(test)]
@@ -983,6 +979,25 @@ mod tests {
             Arc::new(image::RgbaImage::from_pixel(256, 256, image::Rgba([2; 4]))),
         );
         assert_eq!(cache.tiles.len(), 2);
+    }
+
+    #[test]
+    fn basemap_lru_refreshes_touched_tile() {
+        let mut cache = TileCache::default();
+        let tile = Arc::new(image::RgbaImage::from_pixel(
+            256,
+            256,
+            image::Rgba([1, 2, 3, 4]),
+        ));
+        for x in 0..BASEMAP_CAP as u32 {
+            cache.insert_ok(basemap_key(x), Arc::clone(&tile));
+        }
+        // Refresh the oldest key, then add one more: the refreshed key must stay.
+        cache.insert_ok(basemap_key(0), Arc::clone(&tile));
+        cache.insert_ok(basemap_key(BASEMAP_CAP as u32), Arc::clone(&tile));
+        assert!(cache.lookup(basemap_key(0)).is_some());
+        assert!(cache.lookup(basemap_key(1)).is_none());
+        assert!(cache.lookup(basemap_key(BASEMAP_CAP as u32)).is_some());
     }
 
     #[test]

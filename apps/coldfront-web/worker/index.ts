@@ -61,17 +61,21 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-function maptilerKey(env: Env): string | undefined {
-  // Optional secret, deliberately absent from cloudflare.config.ts so a deploy works
-  // with no key. Generated Env therefore does not list it.
-  const value = (env as Env & { MAPTILER_API_KEY?: string }).MAPTILER_API_KEY;
+/**
+ * Optional secret, deliberately absent from cloudflare.config.ts so a deploy
+ * works with no key. Generated Env therefore does not list it.
+ */
+function optionalSecret(env: Env, name: string): string | undefined {
+  const value = (env as Env & Record<string, string | undefined>)[name];
   return value && value.length > 0 ? value : undefined;
 }
 
+function maptilerKey(env: Env): string | undefined {
+  return optionalSecret(env, "MAPTILER_API_KEY");
+}
+
 function airnowKey(env: Env): string | undefined {
-  // Optional secret, same pattern as MAPTILER_API_KEY.
-  const value = (env as Env & { AIRNOW_API_KEY?: string }).AIRNOW_API_KEY;
-  return value && value.length > 0 ? value : undefined;
+  return optionalSecret(env, "AIRNOW_API_KEY");
 }
 
 function airFrames(env: Env) {
@@ -79,9 +83,7 @@ function airFrames(env: Env) {
 }
 
 function atmosporeKey(env: Env): string | undefined {
-  // Optional secret, same pattern as MAPTILER_API_KEY.
-  const value = (env as Env & { ATMOSPORE_API_KEY?: string }).ATMOSPORE_API_KEY;
-  return value && value.length > 0 ? value : undefined;
+  return optionalSecret(env, "ATMOSPORE_API_KEY");
 }
 
 function proxyContext(env: Env, ctx: ExecutionContext): ProxyContext {

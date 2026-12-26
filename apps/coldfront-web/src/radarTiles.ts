@@ -85,22 +85,27 @@ export function flattenOverlayPixels(image: ImageData): void {
   }
 }
 
-/** Opaque copy of a decoded radar tile; the source stays raw for Relief sampling. */
-function flattenOverlaySource(source: CanvasImageSource): CanvasImageSource {
-  if (!(source instanceof HTMLCanvasElement)) return source;
-  const hit = flatOverlayCache.get(source);
-  if (hit) return hit;
+/**
+ * Build the opaque copy of a decoded radar tile off the paint path.
+ *
+ * `pixels` is scratch data from decoding; the raw canvas already holds its own
+ * copy, so flattening `pixels` in place keeps raw bytes for Relief sampling.
+ */
+function cacheFlattenedOverlay(source: HTMLCanvasElement, pixels: ImageData): void {
   const canvas = document.createElement("canvas");
   canvas.width = source.width;
   canvas.height = source.height;
   const context = canvas.getContext("2d", { willReadFrequently: true });
-  if (!context) return source;
-  context.drawImage(source, 0, 0);
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  if (!context) return;
   flattenOverlayPixels(pixels);
   context.putImageData(pixels, 0, 0);
   flatOverlayCache.set(source, canvas);
-  return canvas;
+}
+
+/** Opaque copy of a decoded radar tile; the source stays raw for Relief sampling. */
+function flattenOverlaySource(source: CanvasImageSource): CanvasImageSource {
+  if (!(source instanceof HTMLCanvasElement)) return source;
+  return flatOverlayCache.get(source) ?? source;
 }
 
 export interface PlacedTile {
@@ -193,6 +198,7 @@ async function decodeAndDenoise(url: string): Promise<HTMLCanvasElement | null> 
   const pixels = context.getImageData(0, 0, TILE, TILE);
   denoiseRadar(pixels);
   context.putImageData(pixels, 0, 0);
+  cacheFlattenedOverlay(canvas, pixels);
   touchDenoise(url, canvas);
   return canvas;
 }
@@ -263,6 +269,21 @@ function peekSource(url: string, kind: TileKind): CanvasImageSource | null {
   return kind === "radar" ? peekDenoisedRadar(url) : peekResolvedImage(url);
 }
 
+const TILE_URL_CACHE_CAP = 8192;
+const tileUrlCache = new Map<string, Map<number, string>>();
+let tileUrlCacheSize = 0;
+
+function tileUrlKey(
+  kind: TileKind,
+  zoom: number,
+  x: number,
+  y: number,
+  dark: boolean,
+): number {
+  // MAX_ZOOM is 11, so x and y stay below 4096.
+  return ((((y * 4096 + x) * 32 + zoom) * 2 + (dark ? 1 : 0)) * 2) + (kind === "radar" ? 1 : 0);
+}
+
 function tileUrl(
   kind: TileKind,
   zoom: number,
@@ -271,8 +292,31 @@ function tileUrl(
   layer: string,
   dark: boolean,
 ): string {
-  if (kind === "radar") return iemTileUrl(layer, zoom, x, y);
-  return webMapTilePath(zoom, x, y, dark);
+  const bucketKey = kind === "radar" ? layer : "";
+  const key = tileUrlKey(kind, zoom, x, y, dark);
+  const hit = tileUrlCache.get(bucketKey)?.get(key);
+  if (hit !== undefined) return hit;
+  const url = kind === "radar" ? iemTileUrl(layer, zoom, x, y) : webMapTilePath(zoom, x, y, dark);
+  if (tileUrlCacheSize >= TILE_URL_CACHE_CAP) {
+    const oldestBucketKey = tileUrlCache.keys().next().value;
+    const oldestBucket =
+      oldestBucketKey === undefined ? undefined : tileUrlCache.get(oldestBucketKey);
+    const oldestKey = oldestBucket?.keys().next().value;
+    if (oldestBucket && oldestKey !== undefined) {
+      oldestBucket.delete(oldestKey);
+      tileUrlCacheSize -= 1;
+      if (oldestBucket.size === 0) tileUrlCache.delete(oldestBucketKey as string);
+    }
+  }
+  // Eviction can drop this bucket when it was the oldest and became empty.
+  let bucket = tileUrlCache.get(bucketKey);
+  if (!bucket) {
+    bucket = new Map<number, string>();
+    tileUrlCache.set(bucketKey, bucket);
+  }
+  bucket.set(key, url);
+  tileUrlCacheSize += 1;
+  return url;
 }
 
 export function forEachTileUrl(
@@ -292,8 +336,8 @@ export function forEachTileUrl(
   for (let x = x0; x <= x1; x += 1) {
     for (let y = y0; y <= y1; y += 1) {
       if (x < 0 || y < 0 || x >= limit || y >= limit) continue;
-      if (withBasemap) emit(webMapTilePath(view.tileZoom, x, y, dark), x, y, "base");
-      if (includeRadar) emit(iemTileUrl(layer, view.tileZoom, x, y), x, y, "radar");
+      if (withBasemap) emit(tileUrl("base", view.tileZoom, x, y, layer, dark), x, y, "base");
+      if (includeRadar) emit(tileUrl("radar", view.tileZoom, x, y, layer, dark), x, y, "radar");
     }
   }
 }

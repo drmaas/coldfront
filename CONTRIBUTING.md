@@ -34,9 +34,13 @@ pnpm run lint
 pnpm run typecheck
 pnpm run build
 pnpm run preview
+pnpm test:e2e:install
+pnpm test:e2e
 ```
 
 `pnpm test` runs Vitest on `lib/**/*.test.ts` only. It does not boot the Worker.
+
+`pnpm test:e2e` runs Playwright against the dev server with every API route mocked, so it needs no keys or network. Run `pnpm test:e2e:install` once to download Chromium. On Linux CI, use `pnpm exec playwright install --with-deps chromium` to install the browser libraries too.
 
 Worker binding types are generated from `cloudflare.config.ts` into `.cloudflare/types/index.d.ts`. `pnpm run typecheck` runs `pnpm exec cf workers types --include-runtime false` first; dev and build also regenerate the file. `.cloudflare/` is gitignored; do not commit it.
 
@@ -83,13 +87,13 @@ Shared behavior is locked by `fixtures/contract.json`. The Rust test is `crates/
 
 When a shared rule changes, update the fixture and both tests in one change. `just test` must pass before you open a pull request.
 
-CI on pull requests and on `main` runs web, rust, and secret-scan jobs. A push to `main` that passes those three then runs a deploy job in the same workflow. Manual deploys from your machine still work. CI does not build the Arch package.
+CI on pull requests and on `main` runs web, e2e, rust, and secret-scan jobs. A push to `main` that passes those four then runs a deploy job in the same workflow. Manual deploys from your machine still work. CI does not build the Arch package.
 
 ## Deploy the web app
 
 ### From GitHub Actions
 
-A push to `main` that passes web, rust, and gitleaks deploys the Worker. Pull requests and `workflow_dispatch` do not deploy. Set repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` first. Prefer an Account API token with Workers **Editor** scoped to Worker `coldfront` ([Workers roles](https://developers.cloudflare.com/workers/authorization/workers/)). Legacy Workers Scripts Edit still deploys today; no kill date yet. Then:
+A push to `main` that passes web, e2e, rust, and gitleaks deploys the Worker. Pull requests and `workflow_dispatch` do not deploy. Set repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` first. Prefer an Account API token with Workers **Editor** scoped to Worker `coldfront` ([Workers roles](https://developers.cloudflare.com/workers/authorization/workers/)). Legacy Workers Scripts Edit still deploys today; no kill date yet. Then:
 
 ```bash
 gh secret set CLOUDFLARE_API_TOKEN --repo drmaas/coldfront

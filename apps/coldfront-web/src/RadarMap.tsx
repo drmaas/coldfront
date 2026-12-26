@@ -133,8 +133,10 @@ export function RadarMap({
   const flatReadyRef = useRef(false);
   const boardTransformRef = useRef<BoardTransform>({ scale: 1, tx: 0, ty: 0 });
   const reliefBufferRef = useRef<HTMLCanvasElement | null>(null);
+  const reliefRadarCropRef = useRef<HTMLCanvasElement | null>(null);
   const reliefSceneRef = useRef<ReliefScene | null>(null);
   const reliefRecenter = useRef<(() => void) | null>(null);
+  const reliefDrawRef = useRef<(() => void) | null>(null);
   const zoomPrefetchFloor = useRef<number | null>(null);
   // Keep shown offset across lookback changes. Do not sample frames[oldIndex]
   // after the list swaps — that would pick the wrong minute.
@@ -247,14 +249,15 @@ export function RadarMap({
     const stage = stageRef.current;
     if (!board || !stage) {
       boardTransformRef.current = { scale: 1, tx: 0, ty: 0 };
-      return;
+    } else {
+      boardTransformRef.current = snapshotTransform(
+        board,
+        { zoom: zoomRef.current, pan: panRef.current },
+        stage.clientWidth,
+        stage.clientHeight,
+      );
     }
-    boardTransformRef.current = snapshotTransform(
-      board,
-      { zoom: zoomRef.current, pan: panRef.current },
-      stage.clientWidth,
-      stage.clientHeight,
-    );
+    reliefDrawRef.current?.();
   };
 
   const syncPinOverlay = () => {
@@ -291,6 +294,33 @@ export function RadarMap({
       canvas.height = height;
     }
     return canvas;
+  };
+
+  const applyOffsetReadyState = (
+    offsetMinutes: number,
+    offsetReady: boolean,
+    allowGesturePromote: boolean,
+  ) => {
+    if (offsetReady) {
+      if (!flatReadyRef.current) {
+        flatReadyRef.current = true;
+        setReady(true);
+        setFailed(false);
+      }
+      readyOffsetsRef.current.add(offsetMinutes);
+      pendingOffsetsRef.current.delete(offsetMinutes);
+      abandonedOffsetsRef.current.delete(offsetMinutes);
+      return;
+    }
+    readyOffsetsRef.current.delete(offsetMinutes);
+    if (!abandonedOffsetsRef.current.has(offsetMinutes)) {
+      pendingOffsetsRef.current.add(offsetMinutes);
+    }
+    if (allowGesturePromote && gesturingRef.current && !flatReadyRef.current) {
+      flatReadyRef.current = true;
+      setReady(true);
+      setFailed(false);
+    }
   };
 
   const liveView = (): View | null => {
@@ -395,9 +425,7 @@ export function RadarMap({
     let cols = 200;
     let rows = 120;
     if (radarFull) {
-      const radarCrop = document.createElement("canvas");
-      radarCrop.width = viewW;
-      radarCrop.height = viewH;
+      const radarCrop = ensureBuffer(reliefRadarCropRef, viewW, viewH);
       const radarCtx = radarCrop.getContext("2d", { willReadFrequently: true });
       if (radarCtx) {
         radarCtx.drawImage(radarFull.canvas, cropX, cropY, viewW, viewH, 0, 0, viewW, viewH);
@@ -422,26 +450,11 @@ export function RadarMap({
     setEchoRows(rows);
     setGround(ground);
     if (drewRadar) {
-      if (offsetPlaybackReady(true, view, args.layer)) {
-        if (!flatReadyRef.current) {
-          flatReadyRef.current = true;
-          setReady(true);
-          setFailed(false);
-        }
-        readyOffsetsRef.current.add(args.offsetMinutes);
-        pendingOffsetsRef.current.delete(args.offsetMinutes);
-        abandonedOffsetsRef.current.delete(args.offsetMinutes);
-      } else {
-        readyOffsetsRef.current.delete(args.offsetMinutes);
-        if (!abandonedOffsetsRef.current.has(args.offsetMinutes)) {
-          pendingOffsetsRef.current.add(args.offsetMinutes);
-        }
-        if (gesturingRef.current && !flatReadyRef.current) {
-          flatReadyRef.current = true;
-          setReady(true);
-          setFailed(false);
-        }
-      }
+      applyOffsetReadyState(
+        args.offsetMinutes,
+        offsetPlaybackReady(true, view, args.layer),
+        true,
+      );
     } else if (!flatReadyRef.current) {
       setFailed(true);
     }
@@ -489,26 +502,7 @@ export function RadarMap({
     drawPlacedTiles(context, placed, "base");
     // Echoes blend onto the light fill, so dark mode cannot dim the colours.
     const drewRadar = paintRadar ? drawPlacedTiles(context, placed, "radar", true) : false;
-    if (offsetReady) {
-      if (!flatReadyRef.current) {
-        flatReadyRef.current = true;
-        setReady(true);
-        setFailed(false);
-      }
-      readyOffsetsRef.current.add(args.offsetMinutes);
-      pendingOffsetsRef.current.delete(args.offsetMinutes);
-      abandonedOffsetsRef.current.delete(args.offsetMinutes);
-    } else {
-      readyOffsetsRef.current.delete(args.offsetMinutes);
-      if (!abandonedOffsetsRef.current.has(args.offsetMinutes)) {
-        pendingOffsetsRef.current.add(args.offsetMinutes);
-      }
-      if (gesturingRef.current && drewRadar && !flatReadyRef.current) {
-        flatReadyRef.current = true;
-        setReady(true);
-        setFailed(false);
-      }
-    }
+    applyOffsetReadyState(args.offsetMinutes, offsetReady, drewRadar);
     syncPinOverlay();
   };
 
@@ -1020,6 +1014,7 @@ export function RadarMap({
             onRecenterRef={(fn) => {
               reliefRecenter.current = fn;
             }}
+            drawRequestRef={reliefDrawRef}
           />
         )}
         {(!ready || (relief && !ground)) && (

@@ -21,6 +21,8 @@ export interface RadarReliefProps {
   /** Settled scene published sync before the board transform resets. */
   sceneRef?: MutableRefObject<ReliefScene | null>;
   onRecenterRef?: (recenter: () => void) => void;
+  /** Set by the parent to request a redraw after it mutates `boardTransformRef`. */
+  drawRequestRef?: MutableRefObject<(() => void) | null>;
 }
 
 /** Match the Flat stage so a gap does not read as a different map. */
@@ -42,6 +44,7 @@ export function RadarRelief({
   boardTransformRef,
   sceneRef,
   onRecenterRef,
+  drawRequestRef,
 }: RadarReliefProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
@@ -55,6 +58,7 @@ export function RadarRelief({
   const groundRef = useRef(ground);
   const transformRef = useRef(boardTransformRef);
   const sceneRefHold = useRef(sceneRef);
+  const requestDrawRef = useRef<() => void>(() => {});
   echoesRef.current = echoes;
   gridRef.current = { cols, rows };
   groundRef.current = ground;
@@ -70,8 +74,14 @@ export function RadarRelief({
         pitch: DEFAULT_PITCH,
         distance: fitDistance(extent.width, extent.depth),
       };
+      requestDrawRef.current();
     });
   }, [onRecenterRef]);
+
+  // Scene or ground changes are the only prop-driven repaint triggers.
+  useEffect(() => {
+    requestDrawRef.current();
+  }, [echoes, cols, rows, ground]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -92,6 +102,7 @@ export function RadarRelief({
     let lastEchoes: EchoSample[] | null = null;
     let cancelled = false;
     let frame = 0;
+    let resizeObserver: ResizeObserver | null = null;
 
     const resize = () => {
       const ratio = 2;
@@ -108,6 +119,7 @@ export function RadarRelief({
     };
 
     const draw = () => {
+      frame = 0;
       if (cancelled) return;
       resize();
       const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
@@ -189,14 +201,32 @@ export function RadarRelief({
       // Location mast always above echo columns (default locked view included).
       gl.uniform1i(locs.uMode, 2);
       drawMesh(gl, mastMesh);
-
-      frame = window.requestAnimationFrame(draw);
     };
 
-    frame = window.requestAnimationFrame(draw);
+    const requestDraw = () => {
+      if (cancelled || frame) return;
+      frame = window.requestAnimationFrame(draw);
+    };
+    requestDrawRef.current = requestDraw;
+    if (drawRequestRef) drawRequestRef.current = requestDraw;
+
+    const onResize = () => requestDraw();
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(onResize);
+      resizeObserver.observe(canvas);
+    } else {
+      window.addEventListener("resize", onResize);
+    }
+
+    requestDraw();
     return () => {
       cancelled = true;
+      requestDrawRef.current = () => {};
+      if (drawRequestRef) drawRequestRef.current = null;
       window.cancelAnimationFrame(frame);
+      frame = 0;
+      if (resizeObserver) resizeObserver.disconnect();
+      else window.removeEventListener("resize", onResize);
       gl.deleteProgram(program);
       deleteMesh(gl, groundMesh);
       deleteMesh(gl, slabMesh);
@@ -204,7 +234,7 @@ export function RadarRelief({
       deleteMesh(gl, fieldMesh);
       if (groundTexture) gl.deleteTexture(groundTexture);
     };
-  }, []);
+  }, [drawRequestRef]);
 
   return (
     <>
@@ -230,6 +260,7 @@ export function RadarRelief({
           if (!startDrag) return;
           camera.current.yaw = startDrag.yaw + (event.clientX - startDrag.x) * 0.005;
           camera.current.pitch = clamp(startDrag.pitch + (event.clientY - startDrag.y) * 0.004, 0.55, 1.45);
+          requestDrawRef.current();
         }}
         onPointerUp={() => {
           drag.current = null;
@@ -416,8 +447,12 @@ function makeGround(gl: WebGL2RenderingContext): Mesh {
   return meshFrom(gl, data, 6);
 }
 
-/** Unit cube sides (y=0 bottom, y=1 top) stretched by the shader into a thin map slab. */
-function makeSlab(gl: WebGL2RenderingContext): Mesh {
+/** Unit cube mesh (y=0 bottom, y=1 top); the shader stretches it per mode. */
+function boxMesh(
+  gl: WebGL2RenderingContext,
+  color: readonly [number, number, number],
+  includeTop: boolean,
+): Mesh {
   const faces: number[] = [];
   const push = (
     ax: number, ay: number, az: number,
@@ -426,46 +461,29 @@ function makeSlab(gl: WebGL2RenderingContext): Mesh {
     dx: number, dy: number, dz: number,
     nx: number, ny: number, nz: number,
   ) => {
-    const color = [0.35, 0.4, 0.44];
-    faces.push(ax, ay, az, nx, ny, nz, 0, 0, ...color);
-    faces.push(bx, by, bz, nx, ny, nz, 1, 0, ...color);
-    faces.push(cx, cy, cz, nx, ny, nz, 1, 1, ...color);
-    faces.push(ax, ay, az, nx, ny, nz, 0, 0, ...color);
-    faces.push(cx, cy, cz, nx, ny, nz, 1, 1, ...color);
-    faces.push(dx, dy, dz, nx, ny, nz, 0, 1, ...color);
+    faces.push(ax, ay, az, nx, ny, nz, 0, 0, color[0], color[1], color[2]);
+    faces.push(bx, by, bz, nx, ny, nz, 1, 0, color[0], color[1], color[2]);
+    faces.push(cx, cy, cz, nx, ny, nz, 1, 1, color[0], color[1], color[2]);
+    faces.push(ax, ay, az, nx, ny, nz, 0, 0, color[0], color[1], color[2]);
+    faces.push(cx, cy, cz, nx, ny, nz, 1, 1, color[0], color[1], color[2]);
+    faces.push(dx, dy, dz, nx, ny, nz, 0, 1, color[0], color[1], color[2]);
   };
   push(0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, -1);
   push(0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 1);
   push(0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, -1, 0, 0);
   push(1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0);
+  if (includeTop) push(0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0);
   push(0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, -1, 0);
   return meshFrom(gl, new Float32Array(faces), faces.length / 11);
 }
 
+/** Unit cube sides stretched by the shader into a thin map slab. */
+function makeSlab(gl: WebGL2RenderingContext): Mesh {
+  return boxMesh(gl, [0.35, 0.4, 0.44], false);
+}
+
 function makeMast(gl: WebGL2RenderingContext): Mesh {
-  const faces: number[] = [];
-  const push = (
-    ax: number, ay: number, az: number,
-    bx: number, by: number, bz: number,
-    cx: number, cy: number, cz: number,
-    dx: number, dy: number, dz: number,
-    nx: number, ny: number, nz: number,
-  ) => {
-    const color = [0.88, 0.12, 0.3];
-    faces.push(ax, ay, az, nx, ny, nz, 0, 0, ...color);
-    faces.push(bx, by, bz, nx, ny, nz, 1, 0, ...color);
-    faces.push(cx, cy, cz, nx, ny, nz, 1, 1, ...color);
-    faces.push(ax, ay, az, nx, ny, nz, 0, 0, ...color);
-    faces.push(cx, cy, cz, nx, ny, nz, 1, 1, ...color);
-    faces.push(dx, dy, dz, nx, ny, nz, 0, 1, ...color);
-  };
-  push(0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, -1);
-  push(0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 1);
-  push(0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, -1, 0, 0);
-  push(1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0);
-  push(0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 0);
-  push(0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, -1, 0);
-  return meshFrom(gl, new Float32Array(faces), faces.length / 11);
+  return boxMesh(gl, [0.88, 0.12, 0.3], true);
 }
 
 function makeEmptyField(gl: WebGL2RenderingContext): Mesh {
@@ -480,7 +498,6 @@ function uploadField(
 ): void {
   const cols = field.cols;
   const rows = field.rows;
-  const verts: number[] = [];
   const heightAt = (c: number, r: number) => field.height[r * cols + c] ?? 0;
   const colorAt = (c: number, r: number) => {
     const o = (r * cols + c) * 3;
@@ -493,10 +510,12 @@ function uploadField(
   const vertexHeight = new Float32Array(vcols * vrows);
   const vertexWeight = new Float32Array(vcols * vrows);
   const vindex = (c: number, r: number) => r * vcols + c;
+  let activeCells = 0;
   for (let r = 0; r < rows; r += 1) {
     for (let c = 0; c < cols; c += 1) {
       const h = heightAt(c, r);
       if (h <= 0.012) continue;
+      activeCells += 1;
       const y = h * MAX_HEIGHT;
       for (let dr = 0; dr <= 1; dr += 1) {
         for (let dc = 0; dc <= 1; dc += 1) {
@@ -518,46 +537,43 @@ function uploadField(
   };
   const dx = extent.width / cols;
   const dz = extent.depth / rows;
-  const normalAt = (c: number, r: number): readonly [number, number, number] => {
+  const data = new Float32Array(activeCells * 6 * 11);
+  let cursor = 0;
+  const writeCorner = (c: number, r: number, col: readonly [number, number, number]) => {
+    const u = c / cols;
+    const v = r / rows;
+    const x = (u - 0.5) * extent.width;
     const y = sampleHeight(c, r, 0);
+    const z = (v - 0.5) * extent.depth;
     const nx = (sampleHeight(c - 1, r, y) - sampleHeight(c + 1, r, y)) / (2 * dx);
     const nz = (sampleHeight(c, r - 1, y) - sampleHeight(c, r + 1, y)) / (2 * dz);
     const len = Math.hypot(nx, 1, nz) || 1;
-    return [nx / len, 1 / len, nz / len];
-  };
-  const corner = (c: number, r: number) => {
-    const u = c / cols;
-    const v = r / rows;
-    return {
-      x: (u - 0.5) * extent.width,
-      y: sampleHeight(c, r, 0),
-      z: (v - 0.5) * extent.depth,
-      u,
-      v,
-      n: normalAt(c, r),
-    };
-  };
-  const push = (p: ReturnType<typeof corner>, col: readonly [number, number, number]) => {
-    verts.push(p.x, p.y, p.z, p.n[0], p.n[1], p.n[2], p.u, p.v, col[0], col[1], col[2]);
+    data[cursor] = x;
+    data[cursor + 1] = y;
+    data[cursor + 2] = z;
+    data[cursor + 3] = nx / len;
+    data[cursor + 4] = 1 / len;
+    data[cursor + 5] = nz / len;
+    data[cursor + 6] = u;
+    data[cursor + 7] = v;
+    data[cursor + 8] = col[0];
+    data[cursor + 9] = col[1];
+    data[cursor + 10] = col[2];
+    cursor += 11;
   };
   for (let r = 0; r < rows; r += 1) {
     for (let c = 0; c < cols; c += 1) {
       if (heightAt(c, r) <= 0.012) continue;
       const col = colorAt(c, r);
-      const p00 = corner(c, r);
-      const p10 = corner(c + 1, r);
-      const p11 = corner(c + 1, r + 1);
-      const p01 = corner(c, r + 1);
-      push(p00, col);
-      push(p10, col);
-      push(p11, col);
-      push(p00, col);
-      push(p11, col);
-      push(p01, col);
+      writeCorner(c, r, col);
+      writeCorner(c + 1, r, col);
+      writeCorner(c + 1, r + 1, col);
+      writeCorner(c, r, col);
+      writeCorner(c + 1, r + 1, col);
+      writeCorner(c, r + 1, col);
     }
   }
 
-  const data = new Float32Array(verts);
   gl.bindVertexArray(mesh.vao);
   gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
   gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);

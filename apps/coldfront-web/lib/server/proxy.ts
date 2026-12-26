@@ -464,10 +464,7 @@ export async function proxyApi(
       status === 429
         ? "air quality observations rate limited"
         : "air quality observations unavailable";
-    return new Response(body, {
-      status,
-      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-    });
+    return plainTextResponse(status, body);
   }
 
   const headers = new Headers();
@@ -508,10 +505,7 @@ export async function serveAirStations(
 ): Promise<Response> {
   const bbox = parseStationsBbox(requestUrl.searchParams.get("bbox"));
   if (!bbox) {
-    return new Response("bbox=west,south,east,north is required", {
-      status: 400,
-      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-    });
+    return plainTextResponse(400, "bbox=west,south,east,north is required");
   }
   const edgeCache = resolveEdgeCache(context);
   const hourSec = Math.floor(Date.now() / 3_600_000);
@@ -632,20 +626,19 @@ export function pollenCacheKey(requestUrl: URL, day: string): Request {
 }
 
 function pollenUnavailable(status: 404 | 429 | 502): Response {
-  return new Response(
+  return plainTextResponse(
+    status,
     status === 429 ? "pollen forecast rate limited" : "pollen forecast unavailable",
-    {
-      status,
-      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-    },
   );
 }
 
 function airStationsUnavailable(status: 429 | 502): Response {
-  return new Response(status === 429 ? "air quality observations rate limited" : "air quality observations unavailable", {
+  return plainTextResponse(
     status,
-    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-  });
+    status === 429
+      ? "air quality observations rate limited"
+      : "air quality observations unavailable",
+  );
 }
 
 /**
@@ -998,38 +991,23 @@ function publicAirFrame(response: Response): Response {
 }
 
 function airFrameUnavailable(): Response {
-  return new Response("air quality map unavailable", {
-    status: 502,
-    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-  });
+  return plainTextResponse(502, "air quality map unavailable");
 }
 
 function airFrameNotPublished(): Response {
-  return new Response("grid not published", {
-    status: 404,
-    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-  });
+  return plainTextResponse(404, "grid not published");
 }
 
 function airFrameNotArchived(): Response {
-  return new Response("hour not archived", {
-    status: 404,
-    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-  });
+  return plainTextResponse(404, "hour not archived");
 }
 
 function airFrameHourInvalid(): Response {
-  return new Response("hour must be YYYYMMDDHH", {
-    status: 400,
-    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-  });
+  return plainTextResponse(400, "hour must be YYYYMMDDHH");
 }
 
 function airFrameUnknownPollutant(): Response {
-  return new Response("unknown air pollutant", {
-    status: 400,
-    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-  });
+  return plainTextResponse(400, "unknown air pollutant");
 }
 
 /** In-memory Cache API stand-in for tests and runtimes without `caches.default`. */
@@ -1153,6 +1131,11 @@ function defaultContentType(kind: UpstreamKind): string {
 }
 
 function denySameSite(status: 403 | 429, body: string): Response {
+  return plainTextResponse(status, body);
+}
+
+/** Plain-text error response that must never be cached. */
+function plainTextResponse(status: number, body: string): Response {
   return new Response(body, {
     status,
     headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },

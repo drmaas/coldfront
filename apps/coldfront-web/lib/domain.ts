@@ -609,7 +609,7 @@ export interface TileFallback {
   destH: number;
 }
 
-export const IEM_TILE_ORIGIN = "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0";
+export const IEM_TILE_ORIGIN = "https://iem.weather.im/cache/tile.py/1.0.0";
 export const APPLET_ZOOM_MIN = 5;
 export const APPLET_ZOOM_MAX = 11;
 export const TILE_SIZE = 256;

@@ -50,7 +50,7 @@ Forecasts are requested in Celsius and km/h. The app converts them for display. 
 | [api.weather.gov](https://www.weather.gov/documentation/services-web-api) | Active alerts | none; a User-Agent is required |
 | [AirNow](https://www.airnow.gov/) | National AQI heatmap grid (GRIB2) and current observations | grid is public; observations need a key |
 | [Atmospore](https://atmospore.com/) | Point pollen forecast for the Allergies tab and the applet Air & allergies view | optional API key |
-| [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/GIS/ridge.phtml) | MRMS hybrid-scan reflectivity tiles | none |
+| [Iowa Environmental Mesonet](https://iem.weather.im/) | MRMS hybrid-scan reflectivity tiles | none |
 | [MapTiler](https://www.maptiler.com/) | Optional street basemap | optional API key |
 
 Every upstream request from Coldfront sends `Coldfront/0.1 (https://github.com/drmaas/coldfront)`.

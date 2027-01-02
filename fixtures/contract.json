@@ -94,7 +94,8 @@
     "y": 46,
     "pixel_x": 244,
     "pixel_y": 2,
-    "url": "https://iem.weather.im/cache/tile.py/1.0.0/q2-hsr-900913/7/30/46.png"
+    "url": "https://iem.weather.im/cache/tile.py/1.0.0/q2-hsr-900913/7/30/46.png",
+    "retry_url": "https://iem.weather.im/cache/tile.py/1.0.0/q2-hsr-900913/7/30/46.png?retry=1"
   },
   "live_tile_margin": 2,
   "tile_fallbacks": {

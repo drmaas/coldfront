@@ -3,6 +3,7 @@
 import {
   LIVE_TILE_MARGIN,
   TILE_SIZE,
+  iemTileRetryUrl,
   iemTileUrl,
   mapBackgroundCss,
   tileFallbacks,
@@ -171,9 +172,21 @@ export function loadImage(url: string): Promise<HTMLImageElement | null> {
   return pending;
 }
 
-/** Radar source decode only — does not enter the basemap LRU. */
-function loadRadarSourceImage(url: string): Promise<HTMLImageElement | null> {
-  return loadImageBytes(url);
+const RADAR_TILE_ATTEMPTS = 2;
+
+/**
+ * Radar source decode only — does not enter the basemap LRU.
+ *
+ * IEM's edge can cache a 422 response for a fresh archive tile. Retry once
+ * with a unique query token to bypass the cached failure.
+ */
+async function loadRadarSourceImage(url: string): Promise<HTMLImageElement | null> {
+  for (let attempt = 0; attempt < RADAR_TILE_ATTEMPTS; attempt += 1) {
+    const attemptUrl = attempt === 0 ? url : iemTileRetryUrl(url, Date.now());
+    const image = await loadImageBytes(attemptUrl);
+    if (image) return image;
+  }
+  return null;
 }
 
 function touchDenoise(url: string, canvas: HTMLCanvasElement): void {

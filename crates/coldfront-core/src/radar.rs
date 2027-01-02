@@ -360,6 +360,15 @@ pub fn iem_tile_url(layer: &str, zoom: u32, x: u32, y: u32) -> String {
     format!("{IEM_TILE_ORIGIN}/{layer}/{zoom}/{x}/{y}.png")
 }
 
+/// Cache-busting retry URL for a radar tile that hit a cached upstream error.
+///
+/// IEM's tile edge can cache a 422 response for a fresh archive tile, so a
+/// unique query token is needed to reach the origin again.
+#[must_use]
+pub fn iem_tile_retry_url(url: &str, nonce: u64) -> String {
+    format!("{url}?retry={nonce}")
+}
+
 #[must_use]
 pub fn maptiler_style(dark: bool) -> &'static str {
     if dark { "basic-v2-dark" } else { "basic-v2" }

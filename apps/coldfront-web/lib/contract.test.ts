@@ -20,6 +20,7 @@ import {
   formatRadarClock,
   hourLabel,
   nextPlaybackStep,
+  iemTileRetryUrl,
   iemTileUrl,
   isUsZip,
   latLonToTile,
@@ -127,7 +128,7 @@ const contract = fixture("contract.json") as {
     range: { low: number; high: number; scale_min: number; scale_max: number; left: number; width: number };
     equal_range: { low: number; high: number; scale_min: number; scale_max: number; left: number; width: number };
   };
-  tile: { zoom: number; x: number; y: number; pixel_x: number; pixel_y: number; url: string };
+  tile: { zoom: number; x: number; y: number; pixel_x: number; pixel_y: number; url: string; retry_url: string };
   live_tile_margin: number;
   tile_fallbacks: {
     interior: {
@@ -618,6 +619,7 @@ describe("shared fixtures", () => {
     expect(point.pixelX).toBe(contract.tile.pixel_x);
     expect(point.pixelY).toBe(contract.tile.pixel_y);
     expect(iemTileUrl("q2-hsr-900913", point.zoom, point.x, point.y)).toBe(contract.tile.url);
+    expect(iemTileRetryUrl(contract.tile.url, 1)).toBe(contract.tile.retry_url);
     expect(LIVE_TILE_MARGIN).toBe(contract.live_tile_margin);
     const interior = contract.tile_fallbacks.interior;
     const list = tileFallbacks(interior.zoom, interior.x, interior.y);

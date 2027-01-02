@@ -14,8 +14,8 @@ use coldfront_core::{
     Alert, DecodedTile, Error, Forecast, HttpClient, LIVE_TILE_MARGIN, MapCamera, MapViewport,
     Place, RadarFrame, Raster, compose_viewport, compose_viewport_ground,
     compose_viewport_radar_layer, decode_map_tile, denoise_radar_png, has_resolved_coordinates,
-    iem_tile_url, is_us_zip, map_background, map_viewport, maptiler_tile_url, osm_tile_url,
-    radar_frame_at, scale_raster, tile_camera,
+    iem_tile_retry_url, iem_tile_url, is_us_zip, map_background, map_viewport, maptiler_tile_url,
+    osm_tile_url, radar_frame_at, scale_raster, tile_camera,
 };
 use cosmic::iced::widget::image::Handle;
 
@@ -735,6 +735,15 @@ fn missing_for_viewport(
     missing
 }
 
+const RADAR_TILE_ATTEMPTS: u64 = 2;
+
+fn radar_retry_nonce() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
 /// Fetch a batch of tiles and store the successful ones. Failures stay absent
 /// so the next settle can retry.
 async fn fetch_tiles(
@@ -747,7 +756,24 @@ async fn fetch_tiles(
     }
     let downloads = jobs.into_iter().map(|(key, url, denoise)| {
         let client = client.clone();
-        async move { (key, client.get_bytes(&url).await.ok(), denoise) }
+        async move {
+            // IEM's edge can cache a 422 for a fresh archive tile. Retry once
+            // with a unique query token to bypass that cache.
+            let attempts = if denoise { RADAR_TILE_ATTEMPTS } else { 1 };
+            let mut bytes = None;
+            for attempt in 0..attempts {
+                let fetch_url = if attempt == 0 {
+                    url.clone()
+                } else {
+                    iem_tile_retry_url(&url, radar_retry_nonce())
+                };
+                if let Ok(body) = client.get_bytes(&fetch_url).await {
+                    bytes = Some(body);
+                    break;
+                }
+            }
+            (key, bytes, denoise)
+        }
     });
     for (key, bytes, denoise) in futures::future::join_all(downloads).await {
         let Some(bytes) = bytes else {

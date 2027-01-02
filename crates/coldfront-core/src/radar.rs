@@ -12,7 +12,7 @@ use crate::units::round_half_away_from_zero;
 use image::{Rgba, RgbaImage, imageops};
 use jiff::{Timestamp, ToSpan};
 
-pub const IEM_TILE_ORIGIN: &str = "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0";
+pub const IEM_TILE_ORIGIN: &str = "https://iem.weather.im/cache/tile.py/1.0.0";
 pub const MAP_DISPLAY_WIDTH: u32 = 400;
 pub const MAP_DISPLAY_HEIGHT: u32 = 260;
 pub const APPLET_ZOOM_MIN: u32 = 5;

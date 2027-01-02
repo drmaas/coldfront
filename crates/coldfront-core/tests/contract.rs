@@ -18,13 +18,14 @@ use coldfront_core::{
     daytime_display_condition, daytime_summary, describe, display_icon, display_temperature,
     display_wind_mph, dominant_pollutant, fit_ortho_half_extents, forecast_url, format_alert_time,
     format_as_of, format_clock_time, format_pollen_grains, format_radar_clock,
-    hour_display_condition, hour_label, iem_tile_url, is_us_zip, is_zip_lookup, lat_lon_to_tile,
-    location_path, next_hours, nighttime_summary, parse_air_now, parse_air_quality, parse_alerts,
-    parse_geocode_search, parse_open_meteo, parse_pollen, parse_route_path, parse_zippopotam,
-    place_from_geocode_hit, pollen_band, pollen_species_has_signal, pollen_url, pollen_worst_band,
-    range_placement, round_air_coordinates, round_aqi, round_half_away_from_zero,
-    round_pollen_grains, tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for,
-    web_radar_interval_ms, wind_vane_rotation_degrees,
+    hour_display_condition, hour_label, iem_tile_retry_url, iem_tile_url, is_us_zip, is_zip_lookup,
+    lat_lon_to_tile, location_path, next_hours, nighttime_summary, parse_air_now,
+    parse_air_quality, parse_alerts, parse_geocode_search, parse_open_meteo, parse_pollen,
+    parse_route_path, parse_zippopotam, place_from_geocode_hit, pollen_band,
+    pollen_species_has_signal, pollen_url, pollen_worst_band, range_placement,
+    round_air_coordinates, round_aqi, round_half_away_from_zero, round_pollen_grains,
+    tile_fallbacks, tile_window, web_radar_frames_at, web_radar_frames_for, web_radar_interval_ms,
+    wind_vane_rotation_degrees,
 };
 use serde_json::Value;
 
@@ -517,6 +518,10 @@ fn radar_tiles_and_frames_match_the_contract() {
     assert_eq!(
         iem_tile_url("q2-hsr-900913", point.zoom, point.x, point.y),
         tile["url"].as_str().unwrap()
+    );
+    assert_eq!(
+        iem_tile_retry_url(tile["url"].as_str().unwrap(), 1),
+        tile["retry_url"].as_str().unwrap()
     );
     assert_eq!(
         LIVE_TILE_MARGIN,

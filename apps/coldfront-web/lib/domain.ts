@@ -1196,6 +1196,16 @@ export function iemTileUrl(layer: string, zoom: number, x: number, y: number): s
   return `${IEM_TILE_ORIGIN}/${layer}/${zoom}/${x}/${y}.png`;
 }
 
+/**
+ * Cache-busting retry URL for a radar tile that hit a cached upstream error.
+ *
+ * IEM's tile edge can cache a 422 response for a fresh archive tile, so a
+ * unique query token is needed to reach the origin again.
+ */
+export function iemTileRetryUrl(url: string, nonce: number): string {
+  return `${url}?retry=${nonce}`;
+}
+
 export function iemTileTemplate(layer: string): string {
   return `${IEM_TILE_ORIGIN}/${layer}/{z}/{x}/{y}.png`;
 }
